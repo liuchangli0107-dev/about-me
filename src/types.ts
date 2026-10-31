@@ -1,3 +1,4 @@
+// Force cache invalidation
 import type { ElementType } from 'react';
 
 export interface Experience {
@@ -6,6 +7,11 @@ export interface Experience {
   period: string;
   description: string;
   tags: string[];
+}
+
+export interface Skill {
+  name: string;
+  level: number;
 }
 
 export interface Education {

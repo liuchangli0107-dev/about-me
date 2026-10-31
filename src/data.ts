@@ -3,18 +3,18 @@ import type { Experience, Education, Philosophy, Framework } from './types';
 
 export const experiences: Experience[] = [
   {
-    company: '異奇網股份有限公司',
-    role: '網頁工程師',
-    period: '2011/12 - 2013/12',
-    description: '這是我第一份網路相關工作，公司營運業務為客製化APP為主，同時提供用戶網頁與APP(Android與iOS)，其中包含 華人星光大道2 的歌手APP與大量的婚禮和店家APP。現在如果使用AI開發稍微懂一點的人都可以嘗試，但是當時對非工程師來說程式碼如同無字天書。',
-    tags: []
+    company: '瑞保網路科技股份有限公司',
+    role: '資深後端工程師',
+    period: '2026/07 - 至今',
+    description: 'P2P借貸平台後台維護與產品開發。',
+    tags: ['PHP', 'Laravel', 'MySQL', '金流']
   },
   {
-    company: '新加坡商葆光資訊 (uitox)',
-    role: 'ERP 後端工程師',
-    period: '2013/12 - 2017/01',
-    description: '這是我第一份大型購物平台的工作，參與 ASAP 閃電購物、跨境電商（天貓、飛牛網）之 ERP 系統整合。工作內容涵蓋訂單流、倉儲管理、財務對帳及 PDA 行動裝置介面。系統賣給華碩後，完成交接並協助華碩系統的早期除錯與修復。',
-    tags: ['Oracle', 'RabbitMQ', '國泰世華 API']
+    company: '神樂科技有限公司',
+    role: '資深後端工程師',
+    period: '2022/07 - 2025/12',
+    description: '負責開發與維護加密貨幣交易所延伸業務，包含開發多功能的 Telegram Bot 應用（含錢包、記帳、抽獎及其他自動化管理功能），用戶端利用類似空投(幣安等交易所常用的做法)吸引新用戶與增加用戶的黏著度，後台部分提供營運人員 Telegram 即時通知與操作。',
+    tags: ['Symfony', 'Phalcon', 'ThinkPHP', 'RabbitMQ', 'Telegram API']
   },
   {
     company: '星羅顧問 / 光曳資訊',
@@ -24,11 +24,18 @@ export const experiences: Experience[] = [
     tags: ['CodeIgniter', 'Laravel', 'Gearman', 'WebSocket', 'SSE']
   },
   {
-    company: '神樂科技有限公司',
-    role: '資深後端工程師',
-    period: '2022/07 - 2025/12',
-    description: '負責開發與維護加密貨幣交易所延伸業務，包含開發多功能的 Telegram Bot 應用（含錢包、記帳、抽獎及其他自動化管理功能），用戶端利用類似空投(幣安等交易所常用的做法)吸引新用戶與增加用戶的黏著度，後台部分提供營運人員 Telegram 即時通知與操作。',
-    tags: ['Symfony', 'Phalcon', 'ThinkPHP', 'RabbitMQ', 'Telegram API']
+    company: '新加坡商葆光資訊 (uitox)',
+    role: 'ERP 後端工程師',
+    period: '2013/12 - 2017/01',
+    description: '這是我第一份大型購物平台的工作，參與 ASAP 閃電購物、跨境電商（天貓、飛牛網）之 ERP 系統整合。工作內容涵蓋訂單流、倉儲管理、財務對帳及 PDA 行動裝置介面。系統賣給華碩後，完成交接並協助華碩系統的早期除錯與修復。',
+    tags: ['Oracle', 'RabbitMQ', '國泰世華 API']
+  },
+  {
+    company: '異奇網股份有限公司',
+    role: '網頁工程師',
+    period: '2011/12 - 2013/12',
+    description: '這是我第一份網路相關工作，公司營運業務為客製化APP為主，同時提供用戶網頁與APP(Android與iOS)，其中包含 華人星光大道2 的歌手APP與大量的婚禮和店家APP。現在如果使用AI開發稍微懂一點的人都可以嘗試，但是當時對非工程師來說程式碼如同無字天書。',
+    tags: []
   }
 ];
 

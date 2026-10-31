@@ -5,7 +5,7 @@
   channel = "stable-24.05"; # or "unstable"
   # Use https://search.nixos.org/packages to find packages
   packages = [
-    pkgs.nodejs_20
+    pkgs.nodejs_22
     # 只保留您確定需要的 PHP 擴充，移除 protobuf 如果也沒用到
     (pkgs.php83.withExtensions ({ enabled, all }: enabled ++ [ all.protobuf ]))
     pkgs.php83Packages.composer
