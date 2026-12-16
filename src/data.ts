@@ -4,9 +4,9 @@ import type { Experience, Education, Philosophy, Framework } from './types';
 export const experiences: Experience[] = [
   {
     company: '瑞保網路科技股份有限公司',
-    role: '資深後端工程師',
-    period: '2026/07 - 至今',
-    description: 'P2P借貸平台後台維護與產品開發。',
+    role: '工程師',
+    period: '2026/7~2026/12',
+    description: 'P2P借貸平台系統維護與產品開發。平台主要是審核借貸人資格後，向投資人募集資金，平台扮演第三方角色符合資格就放款。1.開發自動投資新產品，基於民法債權讓與相關法規設計，將投資人的投入帳戶資金透過演算法分散投資與債權讓與。2.系統維護與優化，調整原有流程與建立警報系統，與銀行端 API 出錯時建立日誌與防止重複扣款。',
     tags: ['PHP', 'Laravel', 'MySQL', '金流']
   },
   {

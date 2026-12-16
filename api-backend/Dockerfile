@@ -5,6 +5,8 @@ RUN apt-get update && apt-get install -y \
     git unzip libzip-dev nginx sqlite3 libsqlite3-dev \
     && docker-php-ext-install pdo pdo_sqlite pdo_mysql zip
 
+RUN echo "expose_php = Off" > /usr/local/etc/php/conf.d/disable-expose-php.ini
+
 WORKDIR /var/www
 COPY . .
 

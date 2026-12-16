@@ -12,6 +12,7 @@
     pkgs.openssl
     # 在 Nixpkgs 中，sqlite-interactive 通常就包含 sqlite3 指令
     pkgs.sqlite-interactive
+    pkgs.openssh
   ];
   # Sets environment variables in the workspace
   env = {};
