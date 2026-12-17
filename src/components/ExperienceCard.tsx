@@ -15,7 +15,7 @@ const ExperienceCard: React.FC<ExperienceCardProps> = ({ experience }) => {
       </div>
       <div className="text-blue-600 font-bold mb-4">{experience.role}</div>
       <p className="text-slate-600 mb-6 leading-relaxed italic">
-        &quot;{experience.description}&quot;
+        {experience.description}
       </p>
       <div className="flex flex-wrap gap-2">
         {experience.tags.map(tag => (

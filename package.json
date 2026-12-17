@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy:about": "firebase deploy --only hosting:about-me-90967468-c73aa --project about-me-90967468-c73aa",
+    "deploy:dns": "firebase deploy --only hosting:home-dns-manager --project home-dns-manager",
+    "deploy": "npm run build && npm run deploy:about && npm run deploy:dns"
   },
   "dependencies": {
     "date-fns": "^4.1.0",
@@ -19,6 +22,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.1",
     "@tailwindcss/postcss": "^4.2.1",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
