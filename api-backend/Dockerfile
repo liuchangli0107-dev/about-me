@@ -34,5 +34,5 @@ RUN nginx -t
 
 EXPOSE 8080
 
-# 5. 確保 PHP-FPM 與 Nginx 同時啟動
-CMD ["sh", "-c", "php-fpm -D && nginx -g 'daemon off;'"]
+# 5. 容器啟動時自動套用待執行 SQLite 遷移，並啟動 PHP-FPM 與 Nginx
+CMD ["sh", "-c", "php artisan migrate --force && php-fpm -D && nginx -g 'daemon off;'"]

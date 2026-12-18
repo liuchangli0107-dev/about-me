@@ -7,8 +7,12 @@ import { TIME_OF_DAY_LABELS, TIME_OF_DAY_ORDER, type TimeOfDay } from './combat'
 import { FACTION_PRESETS, RACES, type FactionPresetId, type RaceId } from './factions';
 import { isInBounds } from './hex';
 import { TERRAINS, type TerrainId } from './map';
-import type { FactionId } from './pathfinding';
+import { ALL_FACTION_IDS, type FactionId } from './pathfinding';
 import {
+  DEFAULT_FACTION_MATCHUP,
+  FACTION_SHORT_LABELS,
+  INITIAL_GOLD,
+  getActiveSides,
   getSideLabel,
   type FallenUnitRecord,
   type GameState,
@@ -24,34 +28,49 @@ export type SideControlMap = Readonly<Record<FactionId, SideControlMode>>;
 export const DEFAULT_SIDE_CONTROL: SideControlMap = {
   player: 'manual',
   enemy: 'ai',
+  side3: 'ai',
+  side4: 'ai',
 };
 
 export function normalizeSideControl(
-  input: SideControlMap | boolean,
+  input: Partial<Record<FactionId, SideControlMode>> | boolean,
 ): SideControlMap {
   if (typeof input === 'boolean') {
     return {
       player: 'manual',
       enemy: input ? 'ai' : 'manual',
+      side3: 'ai',
+      side4: 'ai',
     };
   }
   return {
     player: input.player === 'ai' ? 'ai' : 'manual',
     enemy: input.enemy === 'ai' ? 'ai' : 'manual',
+    side3: input.side3 === 'manual' ? 'manual' : 'ai',
+    side4: input.side4 === 'manual' ? 'manual' : 'ai',
   };
 }
 
-export function formatSideControlLabel(control: SideControlMap): string {
-  if (control.player === 'manual' && control.enemy === 'ai') {
-    return '藍手動 vs 紅自動';
+export function formatSideControlLabel(
+  control: SideControlMap,
+  activeSides: readonly FactionId[] = ['player', 'enemy'],
+): string {
+  if (activeSides.length <= 2) {
+    if (control.player === 'manual' && control.enemy === 'ai') {
+      return '藍手動 vs 紅自動';
+    }
+    if (control.player === 'manual' && control.enemy === 'manual') {
+      return '雙方手動（熱座）';
+    }
+    if (control.player === 'ai' && control.enemy === 'manual') {
+      return '藍自動 vs 紅手動';
+    }
+    return '雙方自動（AI 觀戰）';
   }
-  if (control.player === 'manual' && control.enemy === 'manual') {
-    return '雙方手動（熱座）';
-  }
-  if (control.player === 'ai' && control.enemy === 'manual') {
-    return '藍自動 vs 紅手動';
-  }
-  return '雙方自動（AI 觀戰）';
+  const parts = activeSides.map(
+    (s) => `${FACTION_SHORT_LABELS[s]}${control[s] === 'ai' ? '自動' : '手動'}`,
+  );
+  return `${activeSides.length}人：${parts.join('/')}`;
 }
 
 export interface WesnothSaveSummary {
@@ -86,6 +105,7 @@ const VALID_TERRAINS = new Set<string>(Object.keys(TERRAINS));
 const VALID_FACTIONS = new Set<string>(Object.keys(FACTION_PRESETS));
 const VALID_RACES = new Set<string>(Object.keys(RACES));
 const VALID_TIMES = new Set<string>(TIME_OF_DAY_ORDER);
+const VALID_SIDE_IDS = new Set<string>(ALL_FACTION_IDS);
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -93,9 +113,10 @@ function isRecord(val: unknown): val is Record<string, unknown> {
 
 export function buildSaveSummary(
   state: GameState,
-  controlInput: SideControlMap | boolean,
+  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
 ): WesnothSaveSummary {
   const sideControl = normalizeSideControl(controlInput);
+  const activeSides = getActiveSides(state);
   return {
     turn: state.turn,
     timeOfDayLabel: TIME_OF_DAY_LABELS[state.timeOfDay],
@@ -107,19 +128,23 @@ export function buildSaveSummary(
     enemyGold: state.gold.enemy,
     vsAi: sideControl.enemy === 'ai',
     sideControl,
-    modeLabel: formatSideControlLabel(sideControl),
+    modeLabel: formatSideControlLabel(sideControl, activeSides),
   };
 }
 
 export function createSavePayload(
   state: GameState,
-  controlInput: SideControlMap | boolean,
+  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
   customLabel?: string,
   savedAt: string = new Date().toISOString(),
 ): WesnothSavePayload {
   const sideControl = normalizeSideControl(controlInput);
   const summary = buildSaveSummary(state, sideControl);
-  const defaultLabel = `第 ${state.turn} 回合（${summary.timeOfDayLabel}）· ${summary.playerLabel} vs ${summary.enemyLabel}`;
+  const activeSides = getActiveSides(state);
+  const defaultLabel =
+    activeSides.length > 2
+      ? `第 ${state.turn} 回合（${summary.timeOfDayLabel}）· ${activeSides.length}人混戰`
+      : `第 ${state.turn} 回合（${summary.timeOfDayLabel}）· ${summary.playerLabel} vs ${summary.enemyLabel}`;
   return {
     version: SAVE_SCHEMA_VERSION,
     savedAt,
@@ -133,7 +158,7 @@ export function createSavePayload(
 
 export function serializeGameSave(
   state: GameState,
-  controlInput: SideControlMap | boolean,
+  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
   customLabel?: string,
   savedAt?: string,
 ): string {
@@ -168,7 +193,9 @@ function validateGameState(raw: unknown): raw is GameState {
 
   // Validate turn / faction / timeOfDay / gold / factions
   if (typeof raw.turn !== 'number' || raw.turn < 1) return false;
-  if (raw.activeFaction !== 'player' && raw.activeFaction !== 'enemy') return false;
+  if (typeof raw.activeFaction !== 'string' || !VALID_SIDE_IDS.has(raw.activeFaction)) {
+    return false;
+  }
   if (typeof raw.timeOfDay !== 'string' || !VALID_TIMES.has(raw.timeOfDay as TimeOfDay)) {
     return false;
   }
@@ -194,8 +221,7 @@ function validateGameState(raw: unknown): raw is GameState {
   }
   if (
     raw.winner !== null &&
-    raw.winner !== 'player' &&
-    raw.winner !== 'enemy'
+    (typeof raw.winner !== 'string' || !VALID_SIDE_IDS.has(raw.winner))
   ) {
     return false;
   }
@@ -209,7 +235,8 @@ function validateGameState(raw: unknown): raw is GameState {
     if (
       typeof u.id !== 'string' ||
       typeof u.name !== 'string' ||
-      (u.faction !== 'player' && u.faction !== 'enemy') ||
+      typeof u.faction !== 'string' ||
+      !VALID_SIDE_IDS.has(u.faction) ||
       typeof u.race !== 'string' ||
       !VALID_RACES.has(u.race as RaceId) ||
       typeof u.hp !== 'number' ||
@@ -240,7 +267,8 @@ function validateGameState(raw: unknown): raw is GameState {
         typeof f.id !== 'string' ||
         typeof f.typeId !== 'string' ||
         typeof f.name !== 'string' ||
-        (f.faction !== 'player' && f.faction !== 'enemy') ||
+        typeof f.faction !== 'string' ||
+        !VALID_SIDE_IDS.has(f.faction) ||
         typeof f.race !== 'string' ||
         !VALID_RACES.has(f.race as RaceId) ||
         typeof f.level !== 'number' ||
@@ -258,7 +286,8 @@ function validateGameState(raw: unknown): raw is GameState {
     const pa = raw.pendingAdvancement;
     if (
       typeof pa.unitId !== 'string' ||
-      (pa.faction !== 'player' && pa.faction !== 'enemy') ||
+      typeof pa.faction !== 'string' ||
+      !VALID_SIDE_IDS.has(pa.faction) ||
       typeof pa.fromTypeId !== 'string' ||
       !Array.isArray(pa.options) ||
       !pa.options.every((opt) => typeof opt === 'string')
@@ -294,28 +323,34 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
   }
 
   const fallbackVsAi = typeof parsed.vsAi === 'boolean' ? parsed.vsAi : true;
-  const sideControl: SideControlMap =
-    isRecord(parsed.sideControl) &&
-    (parsed.sideControl.player === 'manual' || parsed.sideControl.player === 'ai') &&
-    (parsed.sideControl.enemy === 'manual' || parsed.sideControl.enemy === 'ai')
-      ? {
-          player: parsed.sideControl.player,
-          enemy: parsed.sideControl.enemy,
-        }
-      : normalizeSideControl(fallbackVsAi);
+  const sideControl: SideControlMap = isRecord(parsed.sideControl)
+    ? normalizeSideControl(parsed.sideControl as Partial<Record<FactionId, SideControlMode>>)
+    : normalizeSideControl(fallbackVsAi);
   const state = parsed.state as GameState;
   const savedAt =
     typeof parsed.savedAt === 'string' && parsed.savedAt
       ? parsed.savedAt
       : new Date().toISOString();
-  const label =
-    typeof parsed.label === 'string' && parsed.label.trim()
-      ? parsed.label.trim()
-      : createSavePayload(state, sideControl, undefined, savedAt).label;
 
   // Ensure unit & fallenUnits array typing is strictly preserved (default [] for legacy saves)
   const validatedState: GameState = {
     ...state,
+    activeSides:
+      Array.isArray(state.activeSides) && state.activeSides.length >= 2
+        ? (state.activeSides as readonly FactionId[])
+        : ['player', 'enemy'],
+    factions: {
+      player: state.factions.player,
+      enemy: state.factions.enemy,
+      side3: state.factions.side3 ?? DEFAULT_FACTION_MATCHUP.side3,
+      side4: state.factions.side4 ?? DEFAULT_FACTION_MATCHUP.side4,
+    },
+    gold: {
+      player: state.gold.player,
+      enemy: state.gold.enemy,
+      side3: typeof state.gold.side3 === 'number' ? state.gold.side3 : INITIAL_GOLD,
+      side4: typeof state.gold.side4 === 'number' ? state.gold.side4 : INITIAL_GOLD,
+    },
     units: state.units as readonly GameUnit[],
     fallenUnits: Array.isArray(state.fallenUnits)
       ? (state.fallenUnits as readonly FallenUnitRecord[])
@@ -325,6 +360,11 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
         ? (state.pendingAdvancement as PendingAdvancement | null)
         : null,
   };
+
+  const label =
+    typeof parsed.label === 'string' && parsed.label.trim()
+      ? parsed.label.trim()
+      : createSavePayload(validatedState, sideControl, undefined, savedAt).label;
 
   return {
     ok: true,

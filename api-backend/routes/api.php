@@ -1,10 +1,34 @@
 <?php
-use Illuminate\Support\Facades\Route;
-use App\Http\Controllers\Api\DnsController;
 
-Route::get('/debug-php', function() {
-    return response()->json(['status' => 'PHP 8.4 is Alive!']);
+use App\Http\Controllers\Api\AdminUserController;
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\DnsController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/debug-php', function () {
+    return response()->json(['status' => 'PHP 8.3+ is Alive!']);
 });
 
+// 會員帳密登入（僅管理員於後台建立帳號，不開放自助註冊）
+Route::post('/auth/login', [AuthController::class, 'login']);
+
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/auth/me', [AuthController::class, 'me']);
+    Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::post('/auth/change-password', [AuthController::class, 'changePassword']);
+
+    // 管理後台 API（內部驗證 role === 'admin'）
+    Route::prefix('admin')->group(function () {
+        Route::get('/dashboard', [AdminUserController::class, 'dashboard']);
+        Route::get('/users', [AdminUserController::class, 'index']);
+        Route::post('/users', [AdminUserController::class, 'store']);
+        Route::patch('/users/{user}', [AdminUserController::class, 'update']);
+        Route::post('/users/{user}/reset-password', [AdminUserController::class, 'resetPassword']);
+        Route::delete('/users/{user}', [AdminUserController::class, 'destroy']);
+    });
+});
+
+// DNS 監控查詢（改由 Sanctum 會員 Token + can_access_dns 權限控制）
 Route::get('/dns', [DnsController::class, 'index']);
+// 遠端設備 RSA 加密上傳（維持設備端免登入直傳）
 Route::post('/dns', [DnsController::class, 'store']);

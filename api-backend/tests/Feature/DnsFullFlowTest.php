@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -9,9 +10,19 @@ class DnsFullFlowTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_store_and_then_index_flow(): void
+    public function test_store_and_then_index_flow_with_authorized_member(): void
     {
-        config(['services.dns_monitor.view_token' => 'test-secret-token']);
+        $admin = User::create([
+            'username' => 'admin_test',
+            'name' => 'Admin Test',
+            'email' => 'admin@test.local',
+            'password' => 'secret123',
+            'role' => 'admin',
+            'is_active' => true,
+            'can_access_dns' => true,
+            'can_access_wesnoth' => true,
+        ]);
+        $token = $admin->createToken('test')->plainTextToken;
 
         $storeResponse = $this->postJson('/api/dns', [
             'device_id' => 'iMac-Home',
@@ -28,9 +39,7 @@ class DnsFullFlowTest extends TestCase
             ->assertJsonPath('status', '處理成功')
             ->assertJsonPath('count', 1);
 
-        $indexResponse = $this->withHeaders([
-            'X-Monitor-Token' => 'test-secret-token',
-        ])->getJson('/api/dns');
+        $indexResponse = $this->withToken($token)->getJson('/api/dns');
 
         $indexResponse->assertStatus(200)
             ->assertJsonCount(1)
@@ -39,25 +48,22 @@ class DnsFullFlowTest extends TestCase
             ->assertJsonPath('0.count', 12);
     }
 
-    public function test_index_rejects_missing_or_invalid_token(): void
+    public function test_index_rejects_unauthenticated_and_unauthorized_members(): void
     {
-        config(['services.dns_monitor.view_token' => 'test-secret-token']);
-
         $this->getJson('/api/dns')->assertStatus(401);
 
-        $this->withHeaders([
-            'X-Monitor-Token' => 'wrong-token',
-        ])->getJson('/api/dns')->assertStatus(401);
-    }
+        $memberWithoutDns = User::create([
+            'username' => 'gamer01',
+            'name' => 'Gamer 01',
+            'email' => 'gamer01@test.local',
+            'password' => 'secret123',
+            'role' => 'member',
+            'is_active' => true,
+            'can_access_dns' => false,
+            'can_access_wesnoth' => true,
+        ]);
+        $token = $memberWithoutDns->createToken('test')->plainTextToken;
 
-    public function test_index_rejects_requests_when_server_token_not_configured(): void
-    {
-        config(['services.dns_monitor.view_token' => null]);
-        $this->getJson('/api/dns')->assertStatus(401);
-
-        config(['services.dns_monitor.view_token' => '']);
-        $this->withHeaders([
-            'X-Monitor-Token' => '',
-        ])->getJson('/api/dns')->assertStatus(401);
+        $this->withToken($token)->getJson('/api/dns')->assertStatus(403);
     }
 }

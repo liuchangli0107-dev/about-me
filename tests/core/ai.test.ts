@@ -20,7 +20,7 @@ function makeAiState(overrides: Partial<GameState> & Pick<GameState, 'map' | 'un
     timeOfDay: 'night',
     villageOwners: {},
     castleOwners: buildDefaultCastleOwners(overrides.map),
-    gold: { player: 20, enemy: 0 },
+    gold: { player: 20, enemy: 0, side3: 20, side4: 20 },
     nextUnitSeq: 1,
     winner: null,
     rngSeed: 10,
@@ -36,10 +36,10 @@ describe('Scoring AI decision making', () => {
       'GGVGGG',
       'GGGGGG',
     ]);
-    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 0, row: 1 }, {
+    const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 0, row: 1 }, {
       alignment: 'chaotic',
     });
-    const farPlayer = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 });
+    const farPlayer = createGameUnit('p1', 'warrior', 'player', { col: 5, row: 1 });
 
     const state = makeAiState({ map, units: [aiUnit, farPlayer] });
 
@@ -56,14 +56,14 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
       'GGGGGG',
     ]);
-    const aiArcher = createGameUnit('e-bow', 'bowman', 'enemy', { col: 2, row: 0 }, {
+    const aiArcher = createGameUnit('e-bow', 'hunter', 'enemy', { col: 2, row: 0 }, {
       alignment: 'chaotic',
     });
-    const lowHpCavalry = createGameUnit('p-low', 'cavalryman', 'player', { col: 3, row: 0 }, {
+    const lowHpCavalry = createGameUnit('p-low', 'warrior', 'player', { col: 3, row: 0 }, {
       hp: 6,
     });
-    const healthyBowman = createGameUnit('p-full', 'bowman', 'player', { col: 1, row: 0 }, {
-      hp: 33,
+    const healthyBowman = createGameUnit('p-full', 'hunter', 'player', { col: 1, row: 0 }, {
+      hp: 32,
     });
 
     const state = makeAiState({
@@ -76,7 +76,7 @@ describe('Scoring AI decision making', () => {
     expect(action?.kind).toBe('move_and_attack');
     if (action?.kind === 'move_and_attack') {
       expect(action.targetId).toBe('p-low');
-      expect(action.weaponId).toBe('longbow');
+      expect(action.weaponId).toBe('concussive-shot');
     }
   });
 
@@ -85,12 +85,12 @@ describe('Scoring AI decision making', () => {
       'CGGGGG',
       'GGGGGG',
     ]);
-    const woundedAi = createGameUnit('e1', 'spearman', 'enemy', { col: 2, row: 0 }, {
+    const woundedAi = createGameUnit('e1', 'warrior', 'enemy', { col: 2, row: 0 }, {
       hp: 8,
       alignment: 'chaotic',
     });
-    const healthyPlayer = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 }, {
-      hp: 36,
+    const healthyPlayer = createGameUnit('p1', 'warrior', 'player', { col: 5, row: 1 }, {
+      hp: 38,
     });
 
     const state = makeAiState({
@@ -112,15 +112,15 @@ describe('Scoring AI decision making', () => {
       'CGGGGC',
       'GGGGGG',
     ]);
-    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 4, row: 0 }, {
+    const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 4, row: 0 }, {
       alignment: 'chaotic',
     });
-    const playerUnit = createGameUnit('p1', 'spearman', 'player', { col: 1, row: 1 });
+    const playerUnit = createGameUnit('p1', 'warrior', 'player', { col: 1, row: 1 });
 
     const state = makeAiState({
       map,
       units: [aiUnit, playerUnit],
-      gold: { player: 20, enemy: 18 },
+      gold: { player: 20, enemy: 18, side3: 20, side4: 20 },
     });
 
     const step = stepAiRecruit(state);
@@ -134,10 +134,10 @@ describe('Scoring AI decision making', () => {
       'GGVGGG',
       'GGGGGG',
     ]);
-    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 0, row: 0 }, {
+    const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 0, row: 0 }, {
       alignment: 'chaotic',
     });
-    const playerUnit = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 });
+    const playerUnit = createGameUnit('p1', 'warrior', 'player', { col: 5, row: 1 });
 
     const state = makeAiState({
       map,
@@ -159,14 +159,17 @@ describe('Scoring AI decision making', () => {
       'CGVGGGVC',
       'GGGGGGGG',
     ]);
-    const blueUnit = createGameUnit('p1', 'spearman', 'player', { col: 1, row: 0 });
-    const redUnit = createGameUnit('e1', 'orc-grunt', 'enemy', { col: 6, row: 0 });
+    const blueUnit = createGameUnit('p1', 'warrior', 'player', { col: 1, row: 0 });
+    const redUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 0 }, {
+      race: 'orc',
+      alignment: 'chaotic',
+    });
 
     const initial = makeAiState({
       map,
       units: [blueUnit, redUnit],
       activeFaction: 'player',
-      gold: { player: 20, enemy: 20 },
+      gold: { player: 20, enemy: 20, side3: 20, side4: 20 },
     });
 
     // Blue AI takes turn -> moves/captures, recruits at blue castle (0,0), hands turn to enemy

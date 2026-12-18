@@ -2,6 +2,7 @@ import React from 'react';
 import { RACES } from '../core/factions';
 import type { FactionId } from '../core/pathfinding';
 import {
+  getActiveSides,
   getFactionIncome,
   getSideLabel,
   type FallenUnitRecord,
@@ -35,8 +36,36 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   isAiTurn,
   onSelectUnit,
 }) => {
+  const SIDE_THEMES: Readonly<
+    Record<
+      FactionId,
+      { readonly border: string; readonly headerBg: string; readonly title: string }
+    >
+  > = {
+    player: {
+      border: 'border-sky-500/35',
+      headerBg: 'bg-sky-950/35',
+      title: 'text-sky-300',
+    },
+    enemy: {
+      border: 'border-rose-500/35',
+      headerBg: 'bg-rose-950/35',
+      title: 'text-rose-300',
+    },
+    side3: {
+      border: 'border-emerald-500/35',
+      headerBg: 'bg-emerald-950/35',
+      title: 'text-emerald-300',
+    },
+    side4: {
+      border: 'border-amber-500/35',
+      headerBg: 'bg-amber-950/35',
+      title: 'text-amber-300',
+    },
+  };
+
   const renderSideTable = (side: FactionId) => {
-    const isBlue = side === 'player';
+    const theme = SIDE_THEMES[side];
     const aliveUnits = state.units.filter((u) => u.faction === side);
     const fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits.filter(
       (u) => u.faction === side,
@@ -46,12 +75,13 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
     const canPickUnit =
       !isAiTurn && state.winner === null && state.activeFaction === side;
 
-    const accentBorder = isBlue ? 'border-sky-500/35' : 'border-rose-500/35';
-    const accentHeaderBg = isBlue ? 'bg-sky-950/35' : 'bg-rose-950/35';
-    const accentTitle = isBlue ? 'text-sky-300' : 'text-rose-300';
+    const accentBorder = theme.border;
+    const accentHeaderBg = theme.headerBg;
+    const accentTitle = theme.title;
 
     return (
       <div
+        key={side}
         className={`rounded-xl bg-slate-950/70 border ${accentBorder} overflow-hidden flex flex-col`}
       >
         {/* Side Header */}
@@ -71,7 +101,9 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
             <span className="text-amber-300">
               🪙 {gold}G (+{income.totalIncome})
             </span>
-            <span className="text-slate-400">{income.villageCount}村</span>
+            <span className="text-slate-400">
+              {income.villageCount}村{income.townCount > 0 ? `·${income.townCount}鎮` : ''}
+            </span>
           </div>
         </div>
 
@@ -128,7 +160,14 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                               : ''
                         }`}
                       >
-                        <td className="py-1.5 pr-2 font-sans whitespace-nowrap">
+                        <td
+                          className="py-1.5 pr-2 font-sans whitespace-nowrap"
+                          title={
+                            u.stackedSkills?.length
+                              ? `雙頭疊加技能：${u.stackedSkills.join('、')}`
+                              : undefined
+                          }
+                        >
                           <span className="font-semibold text-slate-100">
                             {u.unique ? '★' : ''}
                             {u.name}
@@ -136,12 +175,22 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                           <span className="ml-1 text-[10px] font-mono text-amber-300">
                             Lv{u.level}
                           </span>
+                          {u.stackedSkills && u.stackedSkills.length > 0 && (
+                            <span className="ml-1 px-1 py-0.2 rounded bg-violet-950 text-violet-300 border border-violet-500/40 text-[9px]">
+                              +{u.stackedSkills.length}技
+                            </span>
+                          )}
                         </td>
                         <td className="py-1.5 px-1.5 whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             {u.poisoned && (
                               <span className="px-1 py-0.2 rounded bg-lime-950 text-lime-300 border border-lime-500/40 text-[10px]">
                                 毒
+                              </span>
+                            )}
+                            {u.slowed && (
+                              <span className="px-1 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-500/40 text-[10px]">
+                                緩
                               </span>
                             )}
                             {hasSupportAbility(u) && (
@@ -251,19 +300,20 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
     );
   };
 
+  const activeSides = getActiveSides(state);
+
   return (
     <div className="mt-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <h3 className="text-xs font-bold text-slate-300">
-          📊 雙方兵力統計（存活單位 / 陣亡單位）
+          📊 各方兵力統計（{activeSides.length}人 · 存活單位 / 陣亡單位）
         </h3>
         <span className="text-[11px] font-mono text-slate-400">
           總存活 {state.units.length} · 總陣亡 {state.fallenUnits.length}
         </span>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {renderSideTable('player')}
-        {renderSideTable('enemy')}
+        {activeSides.map((side) => renderSideTable(side))}
       </div>
     </div>
   );

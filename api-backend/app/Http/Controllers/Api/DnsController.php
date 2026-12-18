@@ -22,11 +22,13 @@ class DnsController extends Controller
             chmod($dbPath, 0666); // 確保 PHP 程序有讀寫權限
         }
 
-        // 1. 安全驗證（使用 config 與 hash_equals，避免空環境變數或 config:cache 繞過驗證）
-        $expectedToken = config('services.dns_monitor.view_token');
-        $token = $request->header('X-Monitor-Token');
-        if (!is_string($expectedToken) || $expectedToken === '' || !is_string($token) || !hash_equals($expectedToken, $token)) {
+        // 1. 會員 Sanctum Bearer Token + DNS 監控權限驗證（取代舊版暗號）
+        $user = $request->user('sanctum');
+        if (!$user || !$user->is_active) {
             return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        if (!$user->canAccessDns()) {
+            return response()->json(['error' => '您尚未獲得 DNS 監控檢視權限，請聯繫管理員'], 403);
         }
 
         try {

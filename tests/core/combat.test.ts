@@ -349,6 +349,98 @@ describe('Faction-unique weapon specials (magical, marksman, poison, berserk)', 
     expect(res.strikes.length).toBe(8); // 2 full rounds of 4 strikes
   });
 
+  it('slow halves defender counter-attack damage immediately upon hit and marks defenderSlowed', () => {
+    const frostbolt: Weapon = {
+      id: 'frostbolt',
+      name: '寒冰箭',
+      damage: 6,
+      strikes: 2,
+      range: 'ranged',
+      type: 'fire',
+      specials: ['magical', 'slow'],
+    };
+    const enemyBow: Weapon = {
+      id: 'bow',
+      name: '長弓',
+      damage: 10,
+      strikes: 2,
+      range: 'ranged',
+      type: 'pierce',
+    };
+    const mage = makeCombatUnit({
+      id: 'p-mage',
+      alignment: 'neutral',
+      hp: 30,
+      weapons: [frostbolt],
+    });
+    const archer = makeCombatUnit({
+      id: 'e-archer',
+      faction: 'enemy',
+      alignment: 'neutral',
+      hp: 30,
+      weapons: [enemyBow],
+    });
+
+    // All rolls hit (0.05 < 60% and 70%): mage hits first -> defender slowed -> defender counter deals 5 instead of 10!
+    const res = resolveCombat(
+      {
+        attacker: mage,
+        defender: archer,
+        attackerWeapon: frostbolt,
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'dawn',
+      },
+      createFixedRng([0.05]),
+    );
+
+    expect(res.defenderSlowed).toBe(true);
+    expect(res.totalDamageToDefender).toBe(12); // 6 * 2
+    expect(res.totalDamageToAttacker).toBe(10); // 5 * 2 (halved from 10!)
+  });
+
+  it('drain heals the striker for 50% of actual damage dealt, capped at maxHp', () => {
+    const drainLife: Weapon = {
+      id: 'drain-life',
+      name: '吸取生命',
+      damage: 8,
+      strikes: 2,
+      range: 'ranged',
+      type: 'fire',
+      specials: ['magical', 'drain'],
+    };
+    const warlock = makeCombatUnit({
+      id: 'p-lock',
+      alignment: 'neutral',
+      hp: 20,
+      maxHp: 30,
+      weapons: [drainLife],
+    });
+    const dummy = makeCombatUnit({
+      id: 'e-dummy',
+      faction: 'enemy',
+      alignment: 'neutral',
+      hp: 30,
+      weapons: [],
+    });
+
+    const res = resolveCombat(
+      {
+        attacker: warlock,
+        defender: dummy,
+        attackerWeapon: drainLife,
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'dawn',
+      },
+      createFixedRng([0.05]),
+    );
+
+    expect(res.totalDamageToDefender).toBe(16); // 8 * 2
+    expect(res.attackerDrainedHp).toBe(8); // floor(8/2) * 2 = 8
+    expect(res.attackerHpAfter).toBe(28); // 20 + 8 <= 30
+  });
+
   it('applies +25% leadership damage bonus to adjacent lower-level allies only', () => {
     const captain = makeCombatUnit({
       id: 'p-cap',

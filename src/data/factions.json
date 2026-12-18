@@ -1,72 +1,348 @@
 {
+  "camps": {
+    "alliance": {
+      "id": "alliance",
+      "name": "聯盟",
+      "englishName": "Alliance",
+      "motto": "為了聯盟！聖光、秩序與艾澤拉斯的守護者。"
+    },
+    "horde": {
+      "id": "horde",
+      "name": "部落",
+      "englishName": "Horde",
+      "motto": "為了部落！榮耀、元素與不屈的戰魂。"
+    },
+    "neutral": {
+      "id": "neutral",
+      "name": "中立",
+      "englishName": "Neutral",
+      "motto": "不受盟約束縛的艾澤拉斯自由種族與商會。"
+    }
+  },
   "races": {
     "human": {
       "id": "human",
       "name": "人類",
-      "traitSummary": "全地形均衡、騎兵機動高",
-      "terrainOverrides": {}
-    },
-    "elf": {
-      "id": "elf",
-      "name": "精靈",
-      "traitSummary": "森林移動僅耗 1、森林閃避 70%",
+      "camp": "alliance",
+      "traitSummary": "據點守護（城堡／村莊防禦 70%）、全地形均衡",
       "terrainOverrides": {
-        "forest": { "moveCost": 1, "defense": 70 }
+        "castle": { "defense": 70 },
+        "village": { "defense": 70 }
       }
     },
-    "orc": {
-      "id": "orc",
-      "name": "獸人",
-      "traitSummary": "丘陵移動僅耗 1、丘陵閃避 60%",
+    "night-elf": {
+      "id": "night-elf",
+      "name": "暗夜精靈",
+      "camp": "alliance",
+      "traitSummary": "影遁（森林移動僅耗 1、森林閃避 70%）",
       "terrainOverrides": {
-        "hills": { "moveCost": 1, "defense": 60 }
+        "forest": { "moveCost": 1, "defense": 70 }
       }
     },
     "dwarf": {
       "id": "dwarf",
       "name": "矮人",
-      "traitSummary": "丘陵移動僅耗 1、丘陵閃避 70%、重甲抗性",
+      "camp": "alliance",
+      "traitSummary": "石像形態（丘陵移動僅耗 1、丘陵閃避 70%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1, "defense": 70 }
+      }
+    },
+    "draenei": {
+      "id": "draenei",
+      "name": "德萊尼",
+      "camp": "alliance",
+      "traitSummary": "那魯的祝福（城堡／村莊防禦 70%、河流消耗 2）",
+      "terrainOverrides": {
+        "castle": { "defense": 70 },
+        "village": { "defense": 70 },
+        "river": { "moveCost": 2 }
+      }
+    },
+    "worgen": {
+      "id": "worgen",
+      "name": "狼人",
+      "camp": "alliance",
+      "traitSummary": "暗夜奔襲（森林消耗 1 且閃避 60%、草地閃避 50%）",
+      "terrainOverrides": {
+        "forest": { "moveCost": 1, "defense": 60 },
+        "grassland": { "defense": 50 }
+      }
+    },
+    "gnome": {
+      "id": "gnome",
+      "name": "地精",
+      "camp": "alliance",
+      "traitSummary": "逃脫大師（丘陵消耗 1、村莊防禦 70%、草地閃避 50%）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1 },
+        "village": { "defense": 70 },
+        "grassland": { "defense": 50 }
+      }
+    },
+    "orc": {
+      "id": "orc",
+      "name": "獸人",
+      "camp": "horde",
+      "traitSummary": "血性狂怒（丘陵移動僅耗 1、丘陵閃避 60%）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1, "defense": 60 }
+      }
+    },
+    "tauren": {
+      "id": "tauren",
+      "name": "牛頭人",
+      "camp": "horde",
+      "traitSummary": "大地祝福（草地閃避 50%、森林與丘陵消耗 1）",
+      "terrainOverrides": {
+        "grassland": { "defense": 50 },
+        "forest": { "moveCost": 1 },
+        "hills": { "moveCost": 1 }
+      }
+    },
+    "undead": {
+      "id": "undead",
+      "name": "不死族",
+      "camp": "horde",
+      "traitSummary": "被遺忘者意志（河流消耗 2 且閃避 50%、森林閃避 60%）",
+      "terrainOverrides": {
+        "river": { "moveCost": 2, "defense": 50 },
+        "forest": { "defense": 60 }
+      }
+    },
+    "blood-elf": {
+      "id": "blood-elf",
+      "name": "血精靈",
+      "camp": "horde",
+      "traitSummary": "秘法洪流（城堡／村莊防禦 70%、森林閃避 60%）",
+      "terrainOverrides": {
+        "castle": { "defense": 70 },
+        "village": { "defense": 70 },
+        "forest": { "defense": 60 }
+      }
+    },
+    "troll": {
+      "id": "troll",
+      "name": "暗矛食人妖",
+      "camp": "horde",
+      "traitSummary": "叢林獵手（森林消耗 1 且閃避 70%、河流消耗 2）",
+      "terrainOverrides": {
+        "forest": { "moveCost": 1, "defense": 70 },
+        "river": { "moveCost": 2 }
+      }
+    },
+    "nightborne": {
+      "id": "nightborne",
+      "name": "夜裔精靈",
+      "camp": "horde",
+      "traitSummary": "秘法障壁（城堡防禦 70%、森林消耗 1 且閃避 60%）",
+      "terrainOverrides": {
+        "castle": { "defense": 70 },
+        "forest": { "moveCost": 1, "defense": 60 }
+      }
+    },
+    "pandaren": {
+      "id": "pandaren",
+      "name": "熊貓人",
+      "camp": "neutral",
+      "traitSummary": "迷蹤禪意（村莊防禦 70%、森林消耗 1 且閃避 60%）",
+      "terrainOverrides": {
+        "village": { "defense": 70 },
+        "forest": { "moveCost": 1, "defense": 60 }
+      }
+    },
+    "goblin": {
+      "id": "goblin",
+      "name": "哥布林",
+      "camp": "neutral",
+      "traitSummary": "火箭跳躍（丘陵消耗 1、河流消耗 2、村莊防禦 70%）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1 },
+        "river": { "moveCost": 2 },
+        "village": { "defense": 70 }
+      }
+    },
+    "earthen": {
+      "id": "earthen",
+      "name": "土靈",
+      "camp": "neutral",
+      "traitSummary": "泰坦石膚（丘陵消耗 1 且閃避 70%、城堡防禦 70%）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1, "defense": 70 },
+        "castle": { "defense": 70 }
+      }
+    },
+    "ogre": {
+      "id": "ogre",
+      "name": "巨魔族",
+      "camp": "neutral",
+      "traitSummary": "雙頭覺醒（丘陵消耗 1、草地閃避 50%；升級變身雙頭食人魔並隨機疊加 3 種職業技能）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1 },
+        "grassland": { "defense": 50 }
       }
     }
   },
   "factions": {
-    "loyalists": {
-      "id": "loyalists",
-      "name": "皇家軍團",
+    "human": {
+      "id": "human",
+      "name": "暴風城人類",
+      "camp": "alliance",
       "raceId": "human",
       "alignment": "lawful",
-      "description": "守序人類正規軍，白天作戰 +25%，兼具刺客劇毒與牧師單體強效急救。",
-      "recruitIds": ["spearman", "bowman", "cavalryman", "royal-assassin", "royal-cleric"],
-      "starterIds": ["spearman", "bowman", "cavalryman"]
+      "description": "聯盟核心主力，守序陣營白天 +25%，擅長城堡村莊防守，集結聖騎士、法師、牧師與術士的均衡戰力。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["warrior", "hunter", "paladin"]
     },
-    "rebels": {
-      "id": "rebels",
-      "name": "反抗軍",
-      "raceId": "elf",
+    "night-elf": {
+      "id": "night-elf",
+      "name": "達納蘇斯暗夜精靈",
+      "camp": "alliance",
+      "raceId": "night-elf",
       "alignment": "neutral",
-      "description": "森林精靈聯軍，不受晝夜影響，森林閃避 70%，並配備精靈牧師與秘法法師。",
-      "recruitIds": ["elvish-fighter", "elvish-archer", "elvish-scout", "elvish-cleric", "elvish-mage"],
-      "starterIds": ["elvish-fighter", "elvish-archer", "elvish-scout"]
+      "description": "聯盟森林守護者，中立全時段穩定，森林閃避高達 70%，以德魯伊、獵人與盜賊主宰林地游擊。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock", "druid"],
+      "starterIds": ["warrior", "hunter", "druid"]
     },
-    "northerners": {
-      "id": "northerners",
-      "name": "北方部落",
+    "dwarf": {
+      "id": "dwarf",
+      "name": "鐵爐堡矮人",
+      "camp": "alliance",
+      "raceId": "dwarf",
+      "alignment": "lawful",
+      "description": "聯盟重裝山地壁壘，守序白天 +25%，丘陵 70% 閃避，結合聖騎士、火槍獵人與蠻錘薩滿。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage"],
+      "starterIds": ["warrior", "hunter", "paladin"]
+    },
+    "draenei": {
+      "id": "draenei",
+      "name": "艾克索達德萊尼",
+      "camp": "alliance",
+      "raceId": "draenei",
+      "alignment": "lawful",
+      "description": "聯盟聖光與元素雙修先鋒，守序白天 +25%，據點防禦 70% 且擅長涉水，同時擁有聖騎士與薩滿。",
+      "recruitIds": ["warrior", "paladin", "hunter", "priest", "shaman", "mage", "warlock"],
+      "starterIds": ["warrior", "paladin", "shaman"]
+    },
+    "worgen": {
+      "id": "worgen",
+      "name": "吉爾尼斯狼人",
+      "camp": "alliance",
+      "raceId": "worgen",
+      "alignment": "chaotic",
+      "description": "聯盟少見的混亂夜戰猛獸，黑夜爆發 +25%，擅長森林與草地奔襲，結合盜賊、德魯伊與獵人突擊。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock", "druid"],
+      "starterIds": ["warrior", "rogue", "druid"]
+    },
+    "gnome": {
+      "id": "gnome",
+      "name": "諾姆瑞根地精",
+      "camp": "alliance",
+      "raceId": "gnome",
+      "alignment": "neutral",
+      "description": "聯盟秘法工程天才，中立全時段穩定，嬌小靈活具高草地與村莊閃避，以法師、術士與盜賊控場。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["warrior", "mage", "warlock"]
+    },
+    "orc": {
+      "id": "orc",
+      "name": "奧格瑪獸人",
+      "camp": "horde",
       "raceId": "orc",
       "alignment": "chaotic",
-      "description": "混亂獸人部落，黑夜爆發 +25%，低價高血量人海搭配刺客劇毒與薩滿群補。",
-      "recruitIds": ["orc-grunt", "orc-archer", "wolf-rider", "orc-assassin", "orc-shaman"],
-      "starterIds": ["orc-grunt", "orc-archer", "wolf-rider"]
+      "description": "部落鐵血前鋒，混亂陣營黑夜爆發 +25%，丘陵機動靈活，融合薩滿群補、術士吸血與狂戰突擊。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock"],
+      "starterIds": ["warrior", "hunter", "shaman"]
     },
-    "knalgans": {
-      "id": "knalgans",
-      "name": "克納根同盟",
-      "raceId": "dwarf",
+    "tauren": {
+      "id": "tauren",
+      "name": "雷霆崖牛頭人",
+      "camp": "horde",
+      "raceId": "tauren",
       "alignment": "neutral",
-      "description": "中立矮人重裝軍團，丘陵 70% 閃避與重甲抗性，配備狂戰士與符文師破甲解毒。",
-      "recruitIds": ["dwarvish-fighter", "dwarvish-thunderer", "dwarvish-guardsman", "dwarvish-ulfserker", "dwarvish-runesmith"],
-      "starterIds": ["dwarvish-fighter", "dwarvish-thunderer", "dwarvish-guardsman"]
+      "description": "部落大地守護者，中立穩定作戰，草原閃避 50% 且無視林丘減速，兼具德魯伊、薩滿與烈日聖騎士。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "druid"],
+      "starterIds": ["warrior", "shaman", "druid"]
+    },
+    "undead": {
+      "id": "undead",
+      "name": "幽暗城不死族",
+      "camp": "horde",
+      "raceId": "undead",
+      "alignment": "chaotic",
+      "description": "部落暗影軍團，混亂黑夜 +25%，擅長涉水與林地埋伏，以術士吸血、盜賊劇毒與冰法緩速消耗敵軍。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["warrior", "rogue", "warlock"]
+    },
+    "blood-elf": {
+      "id": "blood-elf",
+      "name": "銀月城血精靈",
+      "camp": "horde",
+      "raceId": "blood-elf",
+      "alignment": "lawful",
+      "description": "部落少見的守序秘法貴族，白天作戰 +25%，據點防禦 70%，兼具聖騎士、法師與術士的華麗陣容。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["paladin", "mage", "warlock"]
+    },
+    "troll": {
+      "id": "troll",
+      "name": "暗矛食人妖",
+      "camp": "horde",
+      "raceId": "troll",
+      "alignment": "chaotic",
+      "description": "部落叢林霸主，混亂黑夜 +25%，森林消耗 1 且閃避高達 70%，坐擁全遊戲最多的 8 大職業招募池。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid"],
+      "starterIds": ["hunter", "shaman", "druid"]
+    },
+    "nightborne": {
+      "id": "nightborne",
+      "name": "蘇拉瑪爾夜裔精靈",
+      "camp": "horde",
+      "raceId": "nightborne",
+      "alignment": "neutral",
+      "description": "部落古老秘法帝國，中立穩定作戰，城堡防禦 70% 且林地穿梭自如，以法師、牧師與術士主宰戰場。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["warrior", "mage", "priest"]
+    },
+    "pandaren": {
+      "id": "pandaren",
+      "name": "迷蹤島熊貓人",
+      "camp": "neutral",
+      "raceId": "pandaren",
+      "alignment": "neutral",
+      "description": "中立隱世武道家，全時段穩定作戰，擅長林地穿梭與村莊駐守，融合薩滿、德魯伊與法師的多元戰術。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "druid"],
+      "starterIds": ["warrior", "shaman", "mage"]
+    },
+    "goblin": {
+      "id": "goblin",
+      "name": "藏寶海灣哥布林",
+      "camp": "neutral",
+      "raceId": "goblin",
+      "alignment": "chaotic",
+      "description": "中立熱砂企業商會，混亂黑夜爆發 +25%，火箭機動跨越丘陵河流，以盜賊、獵人與術士打游擊戰。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock"],
+      "starterIds": ["rogue", "hunter", "warlock"]
+    },
+    "earthen": {
+      "id": "earthen",
+      "name": "多恩島土靈",
+      "camp": "neutral",
+      "raceId": "earthen",
+      "alignment": "lawful",
+      "description": "中立泰坦造物衛士，守序白天 +25%，丘陵與城堡防禦高達 70%，以聖騎士、薩滿與重裝戰士構築防線。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage"],
+      "starterIds": ["warrior", "paladin", "shaman"]
+    },
+    "ogre": {
+      "id": "ogre",
+      "name": "巨魔族",
+      "camp": "neutral",
+      "raceId": "ogre",
+      "alignment": "neutral",
+      "description": "中立遠古食人魔部族，專精戰士、法師、牧師三職業；單位升級時將覺醒變身為「雙頭食人魔」，隨機疊加 3 種跨職業技能。",
+      "recruitIds": ["warrior", "mage", "priest"],
+      "starterIds": ["warrior", "mage", "priest"]
     }
   }
 }

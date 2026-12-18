@@ -145,6 +145,9 @@ const CombatModal: React.FC<CombatModalProps> = ({
             </div>
             <div className="text-xs text-slate-400 mb-3">
               HP {attacker.hp}/{attacker.maxHp} · {attackerTerrain.name}（防禦 {effectiveAtkDef}%）
+              {attacker.slowed && (
+                <span className="ml-1.5 text-sky-300 font-semibold">❄️ 緩速(傷害減半)</span>
+              )}
             </div>
 
             <div className="space-y-1.5 text-xs font-mono">
@@ -199,6 +202,9 @@ const CombatModal: React.FC<CombatModalProps> = ({
             </div>
             <div className="text-xs text-slate-400 mb-3">
               HP {defender.hp}/{defender.maxHp} · {defenderTerrain.name}（防禦 {effectiveDefDef}%）
+              {defender.slowed && (
+                <span className="ml-1.5 text-sky-300 font-semibold">❄️ 緩速(傷害減半)</span>
+              )}
             </div>
 
             {prediction.defender.canStrike && prediction.defender.weapon ? (

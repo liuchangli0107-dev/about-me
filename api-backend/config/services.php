@@ -39,4 +39,11 @@ return [
         'view_token' => env('MONITOR_VIEW_TOKEN'),
     ],
 
+    'admin' => [
+        'username' => env('ADMIN_USERNAME', 'admin'),
+        'name' => env('ADMIN_NAME', '系統管理員'),
+        'email' => env('ADMIN_EMAIL', 'admin@example.com'),
+        'password' => env('ADMIN_PASSWORD'),
+    ],
+
 ];

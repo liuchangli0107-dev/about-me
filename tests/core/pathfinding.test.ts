@@ -54,10 +54,10 @@ describe('Terrain definitions and map helpers', () => {
     expect(getHitChanceFromDefense(TERRAINS.river.defense)).toBe(80);
   });
 
-  it('builds a 12x10 Stage 2 test map containing all 6 terrains', () => {
+  it('builds a 26x16 Stage 2 test map containing all 7 terrains', () => {
     const map = createStage2TestMap();
-    expect(map.cols).toBe(12);
-    expect(map.rows).toBe(10);
+    expect(map.cols).toBe(26);
+    expect(map.rows).toBe(16);
 
     const seen = new Set<TerrainId>();
     for (let col = 0; col < map.cols; col++) {
@@ -69,7 +69,7 @@ describe('Terrain definitions and map helpers', () => {
         }
       }
     }
-    expect(seen.size).toBe(6);
+    expect(seen.size).toBe(7);
     expect(getMoveCost(map, { col: -1, row: 0 })).toBe(Number.POSITIVE_INFINITY);
     expect(getTerrainDefense(map, { col: 99, row: 99 })).toBe(0);
   });

@@ -17,11 +17,19 @@ import {
 } from '../core/factions';
 import { hexDistance, hexEquals, hexKey, type OffsetCoord } from '../core/hex';
 import {
+  DEFAULT_MAP_PRESET_ID,
+  MAP_PRESETS,
+  MAP_PRESET_IDS,
   TERRAINS,
   getHitChanceFromDefense,
   getTerrainAt,
+  type MapPresetId,
 } from '../core/map';
-import { computeReachableHexes, type FactionId } from '../core/pathfinding';
+import {
+  computeReachableHexes,
+  type FactionId,
+  type PlayerCount,
+} from '../core/pathfinding';
 import {
   DEFAULT_SIDE_CONTROL,
   parseGameSave,
@@ -31,6 +39,7 @@ import {
 } from '../core/save';
 import {
   DEFAULT_FACTION_MATCHUP,
+  FACTION_SHORT_LABELS,
   advanceUnit,
   attackUnit,
   canUndo,
@@ -38,6 +47,7 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  getActiveSides,
   getFactionIncome,
   getMinRecruitCost,
   getRecruitableCastleHexes,
@@ -54,12 +64,8 @@ import {
   type CameraState,
 } from '../renderer/camera';
 import { renderHexGrid } from '../renderer/hexRenderer';
-import {
-  clearMonitorToken,
-  readValidMonitorToken,
-  saveMonitorToken,
-  verifyMonitorToken,
-} from '../utils/monitorAuth';
+import LoginCard from '../components/LoginCard';
+import { useAuth } from '../context/AuthContext';
 import {
   deleteSlot,
   downloadSaveFile,
@@ -75,8 +81,8 @@ import RecruitModal from './RecruitModal';
 import SaveLoadModal from './SaveLoadModal';
 import UnitCodexModal from './UnitCodexModal';
 
-const BASE_HEX_SIZE = 34;
-const CANVAS_MAX_HEIGHT = 640;
+const BASE_HEX_SIZE = 44;
+const CANVAS_MAX_HEIGHT = 960;
 
 interface PendingCombat {
   readonly attackerId: string;
@@ -85,21 +91,20 @@ interface PendingCombat {
 }
 
 const WesnothView: React.FC = () => {
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(
-    () => readValidMonitorToken() !== null,
+  const { user, isBootstrapping, logout } = useAuth();
+  const isUnlocked = Boolean(
+    user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),
   );
-  const [password, setPassword] = useState<string>('');
-  const [error, setError] = useState<string>('');
-  const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
   const [sideControl, setSideControl] = useState<SideControlMap>({
     ...DEFAULT_SIDE_CONTROL,
   });
   const [aiStepTick, setAiStepTick] = useState<number>(0);
-  const [factionDraft, setFactionDraft] = useState<{
-    player: FactionPresetId;
-    enemy: FactionPresetId;
-  }>({ ...DEFAULT_FACTION_MATCHUP });
+  const [factionDraft, setFactionDraft] = useState<
+    Record<FactionId, FactionPresetId>
+  >({ ...DEFAULT_FACTION_MATCHUP });
+  const [mapDraft, setMapDraft] = useState<MapPresetId>(DEFAULT_MAP_PRESET_ID);
+  const [playerCountDraft, setPlayerCountDraft] = useState<PlayerCount>(2);
   const [showFactionModal, setShowFactionModal] = useState<boolean>(false);
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
@@ -131,10 +136,12 @@ const WesnothView: React.FC = () => {
   const [pendingCombat, setPendingCombat] = useState<PendingCombat | null>(null);
   const [recruitCastle, setRecruitCastle] = useState<OffsetCoord | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
-    width: 720,
-    height: 600,
+    width: 1120,
+    height: 700,
   });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef<CameraState | null>(null);
@@ -211,18 +218,15 @@ const WesnothView: React.FC = () => {
     return reachableResult.getPathTo(hoveredHex);
   }, [reachableResult, hoveredHex]);
 
-  const handleLogout = useCallback((reason = '') => {
-    clearMonitorToken();
-    setIsUnlocked(false);
-    setPassword('');
+  const handleLogout = useCallback(() => {
     setHoveredHex(null);
     setPendingCombat(null);
     setRecruitCastle(null);
     setShowFactionModal(false);
     setShowSaveModal(false);
     setShowCodexModal(false);
-    setError(reason);
-  }, []);
+    void logout();
+  }, [logout]);
 
   const handleSetSideControl = (side: FactionId, mode: SideControlMode) => {
     aiProcessedRef.current.clear();
@@ -246,7 +250,50 @@ const WesnothView: React.FC = () => {
 
   const handleRestartMatch = () => {
     aiProcessedRef.current.clear();
-    const fresh = createInitialSkirmishState(undefined, undefined, gameState.factions);
+    const activeMapId = gameState.mapId ?? DEFAULT_MAP_PRESET_ID;
+    const activeCount = getActiveSides(gameState).length as PlayerCount;
+    const fresh = createInitialSkirmishState(
+      undefined,
+      activeMapId,
+      gameState.factions,
+      activeCount,
+    );
+    setHistory(createHistoryState(fresh));
+    setSelectedUnitId(
+      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+    );
+    setPendingCombat(null);
+    setRecruitCastle(null);
+  };
+
+  const handleQuickSwitchMap = (nextMapId: MapPresetId) => {
+    aiProcessedRef.current.clear();
+    setMapDraft(nextMapId);
+    const activeCount = getActiveSides(gameState).length as PlayerCount;
+    const fresh = createInitialSkirmishState(
+      undefined,
+      nextMapId,
+      gameState.factions,
+      activeCount,
+    );
+    setHistory(createHistoryState(fresh));
+    setSelectedUnitId(
+      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+    );
+    setPendingCombat(null);
+    setRecruitCastle(null);
+  };
+
+  const handleQuickSwitchPlayerCount = (nextCount: PlayerCount) => {
+    aiProcessedRef.current.clear();
+    setPlayerCountDraft(nextCount);
+    const activeMapId = gameState.mapId ?? DEFAULT_MAP_PRESET_ID;
+    const fresh = createInitialSkirmishState(
+      undefined,
+      activeMapId,
+      gameState.factions,
+      nextCount,
+    );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
       sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
@@ -257,7 +304,12 @@ const WesnothView: React.FC = () => {
 
   const handleApplyFactions = () => {
     aiProcessedRef.current.clear();
-    const fresh = createInitialSkirmishState(undefined, undefined, factionDraft);
+    const fresh = createInitialSkirmishState(
+      undefined,
+      mapDraft,
+      factionDraft,
+      playerCountDraft,
+    );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
       sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
@@ -293,6 +345,8 @@ const WesnothView: React.FC = () => {
     setHistory(createHistoryState(payload.state));
     setSideControl({ ...payload.sideControl });
     setFactionDraft({ ...payload.state.factions });
+    setMapDraft(payload.state.mapId ?? DEFAULT_MAP_PRESET_ID);
+    setPlayerCountDraft(getActiveSides(payload.state).length as PlayerCount);
     setPendingCombat(null);
     setRecruitCastle(null);
     setShowSaveModal(false);
@@ -534,18 +588,28 @@ const WesnothView: React.FC = () => {
     handleUndo,
   ]);
 
-  // Re-check 1-hour TTL periodically while unlocked
+  // Track browser fullscreen state
   useEffect(() => {
-    if (!isUnlocked) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (!readValidMonitorToken()) {
-        handleLogout('登入憑證已過期，請重新輸入訪問暗號');
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (sectionRef.current?.requestFullscreen) {
+        await sectionRef.current.requestFullscreen();
       }
-    }, 30000);
-    return () => window.clearInterval(timer);
-  }, [isUnlocked, handleLogout]);
+    } catch {
+      // Ignore if browser blocks fullscreen request
+    }
+  };
 
   // Observe container size
   useEffect(() => {
@@ -559,9 +623,11 @@ const WesnothView: React.FC = () => {
 
     const updateSize = () => {
       const rect = container.getBoundingClientRect();
-      const width = Math.max(300, Math.floor(rect.width));
-      const aspectHeight = Math.round(width * 0.88);
-      const height = Math.max(320, Math.min(CANVAS_MAX_HEIGHT, aspectHeight));
+      const width = Math.max(320, Math.floor(rect.width));
+      const screenTarget = Math.round(
+        window.innerHeight * (document.fullscreenElement ? 0.84 : 0.76),
+      );
+      const height = Math.max(460, Math.min(CANVAS_MAX_HEIGHT, screenTarget));
       setViewport((prev) =>
         prev.width === width && prev.height === height ? prev : { width, height },
       );
@@ -571,10 +637,12 @@ const WesnothView: React.FC = () => {
     const observer = new ResizeObserver(updateSize);
     observer.observe(container);
     window.addEventListener('resize', updateSize);
+    document.addEventListener('fullscreenchange', updateSize);
 
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', updateSize);
+      document.removeEventListener('fullscreenchange', updateSize);
     };
   }, [isUnlocked]);
 
@@ -631,36 +699,6 @@ const WesnothView: React.FC = () => {
     attackableUnitIds,
     hoveredPath,
   ]);
-
-  const handleUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isVerifying) {
-      return;
-    }
-    const trimmed = password.trim();
-    if (!trimmed) {
-      setError('請輸入有效的訪問暗號');
-      return;
-    }
-
-    setIsVerifying(true);
-    setError('');
-
-    try {
-      const result = await verifyMonitorToken(trimmed);
-      if (result.ok) {
-        saveMonitorToken(trimmed);
-        setPassword('');
-        setIsUnlocked(true);
-      } else {
-        setError(result.message);
-      }
-    } catch {
-      setError('驗證過程發生錯誤，請重試');
-    } finally {
-      setIsVerifying(false);
-    }
-  };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -778,39 +816,43 @@ const WesnothView: React.FC = () => {
     setPendingCombat(null);
   };
 
-  // --- 暗號鎖定介面 ---
+  // --- 會員帳密登入與權限驗證介面 ---
+  if (isBootstrapping) {
+    return (
+      <section id="wesnoth" className="pt-28 pb-20 px-6 bg-ivory">
+        <div className="max-w-md mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center text-slate-300 text-sm">
+          正在驗證會員權限...
+        </div>
+      </section>
+    );
+  }
+
+  if (!user) {
+    return (
+      <section id="wesnoth" className="pt-28 pb-20 px-6 bg-ivory">
+        <LoginCard
+          title="六角戰棋 · 會員登入"
+          subtitle="請使用管理員核發的會員帳密登入以進入六角戰棋對戰區"
+        />
+      </section>
+    );
+  }
+
   if (!isUnlocked) {
     return (
       <section id="wesnoth" className="pt-28 pb-20 px-6 bg-ivory">
-        <div className="max-w-lg mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-slate-800 rounded-full mb-4">
-            <svg className="w-8 h-8 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-            </svg>
-          </div>
-          <h2 className="text-xl font-bold text-slate-100 mb-2">六角戰棋已鎖定</h2>
-          <p className="text-slate-400 text-sm mb-6">
-            請輸入 X-Monitor-Token 以進入遊戲開發測試區（與 DNS 狀態共用 1 小時憑證）
+        <div className="max-w-lg mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl text-slate-100">
+          <h2 className="text-xl font-bold text-amber-300 mb-2">權限不足</h2>
+          <p className="text-sm text-slate-400 mb-6">
+            目前登入帳號「{user.name}（@{user.username}）」尚未開通六角戰棋權限，請聯繫管理員於後台開啟。
           </p>
-
-          <form onSubmit={handleUnlock} className="max-w-xs mx-auto">
-            <input
-              type="password"
-              className="w-full bg-slate-800 text-white p-3 rounded-lg border border-slate-600 focus:border-amber-400 focus:ring-1 focus:ring-amber-400 outline-none transition-all mb-3 text-center"
-              placeholder="輸入訪問暗號..."
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              disabled={isVerifying}
-            />
-            {error && <p className="text-red-400 text-xs mb-3">{error}</p>}
-            <button
-              type="submit"
-              disabled={isVerifying}
-              className="w-full bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:text-slate-400 text-white font-bold py-3 rounded-lg transition-colors"
-            >
-              {isVerifying ? '驗證中...' : '確認解鎖'}
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={() => handleLogout()}
+            className="px-5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
+          >
+            切換其他帳號
+          </button>
         </div>
       </section>
     );
@@ -832,8 +874,33 @@ const WesnothView: React.FC = () => {
       ? reachableResult.reachable.get(hexKey(hoveredHex))
       : null;
 
-  const playerCount = gameState.units.filter((u) => u.faction === 'player').length;
-  const enemyCount = gameState.units.filter((u) => u.faction === 'enemy').length;
+  const activeSides = getActiveSides(gameState);
+  const currentPlayerCount = activeSides.length as PlayerCount;
+
+  const SIDE_PILL_STYLES: Readonly<
+    Record<FactionId, { readonly badge: string; readonly label: string; readonly activeBtn: string }>
+  > = {
+    player: {
+      badge: 'bg-sky-500/20 text-sky-300 border-sky-400/40',
+      label: 'text-sky-300',
+      activeBtn: 'bg-sky-600 text-white',
+    },
+    enemy: {
+      badge: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
+      label: 'text-rose-300',
+      activeBtn: 'bg-rose-600 text-white',
+    },
+    side3: {
+      badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
+      label: 'text-emerald-300',
+      activeBtn: 'bg-emerald-600 text-white',
+    },
+    side4: {
+      badge: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
+      label: 'text-amber-300',
+      activeBtn: 'bg-amber-600 text-white',
+    },
+  };
 
   const modalAttacker = pendingCombat
     ? gameState.units.find((u) => u.id === pendingCombat.attackerId) ?? null
@@ -843,8 +910,14 @@ const WesnothView: React.FC = () => {
     : null;
 
   return (
-    <section id="wesnoth" className="pt-28 pb-20 px-6 bg-ivory">
-      <div className="max-w-5xl mx-auto p-6 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl">
+    <section
+      ref={sectionRef}
+      id="wesnoth"
+      className={`w-full min-h-screen bg-slate-950 ${
+        isFullscreen ? 'pt-3 pb-6 px-3 sm:px-5 overflow-y-auto' : 'pt-20 pb-10 px-2 sm:px-4'
+      }`}
+    >
+      <div className="w-full mx-auto p-4 sm:p-5 bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl">
         {/* Top Turn & Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -856,9 +929,7 @@ const WesnothView: React.FC = () => {
             </span>
             <span
               className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                gameState.activeFaction === 'player'
-                  ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
-                  : 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                SIDE_PILL_STYLES[gameState.activeFaction].badge
               }`}
             >
               {isAiTurn
@@ -869,75 +940,102 @@ const WesnothView: React.FC = () => {
               {TIME_OF_DAY_LABELS[gameState.timeOfDay]}
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-yellow-500/15 text-yellow-200 border border-yellow-500/35">
-              🪙 {activeGold}G（+{activeIncome.totalIncome}/回合 · {activeIncome.villageCount}村）
+              🪙 {activeGold}G（+{activeIncome.totalIncome}/回合 · {activeIncome.villageCount}村{activeIncome.townCount > 0 ? ` ${activeIncome.townCount}鎮` : ''}）
             </span>
             <span className="text-xs font-mono text-slate-400">
-              藍 {playerCount} vs 紅 {enemyCount}
+              {activeSides
+                .map(
+                  (side) =>
+                    `${FACTION_SHORT_LABELS[side]} ${
+                      gameState.units.filter((u) => u.faction === side).length
+                    }`,
+                )
+                .join(' · ')}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Independent Blue & Red Manual / Auto (AI) Toggles */}
+            {/* Independent Manual / Auto (AI) Toggles for all active players */}
             <div
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2 py-0.5 border border-slate-700 text-xs"
-              aria-label="藍紅雙方手動與自動模式切換"
+              className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-800/90 px-2 py-0.5 border border-slate-700 text-xs"
+              aria-label="各方手動與自動模式切換"
             >
-              <span className="text-sky-300 font-bold">藍</span>
-              <div className="inline-flex rounded bg-slate-900 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleSetSideControl('player', 'manual')}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sideControl.player === 'manual'
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  手動
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetSideControl('player', 'ai')}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sideControl.player === 'ai'
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  自動
-                </button>
-              </div>
-              <span className="text-slate-600">|</span>
-              <span className="text-rose-300 font-bold">紅</span>
-              <div className="inline-flex rounded bg-slate-900 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleSetSideControl('enemy', 'manual')}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sideControl.enemy === 'manual'
-                      ? 'bg-rose-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  手動
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetSideControl('enemy', 'ai')}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sideControl.enemy === 'ai'
-                      ? 'bg-rose-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  自動
-                </button>
-              </div>
+              {activeSides.map((side, idx) => (
+                <React.Fragment key={side}>
+                  {idx > 0 && <span className="text-slate-600">|</span>}
+                  <span className={`${SIDE_PILL_STYLES[side].label} font-bold`}>
+                    {FACTION_SHORT_LABELS[side]}
+                  </span>
+                  <div className="inline-flex rounded bg-slate-900 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSetSideControl(side, 'manual')}
+                      className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                        sideControl[side] === 'manual'
+                          ? SIDE_PILL_STYLES[side].activeBtn
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      手動
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetSideControl(side, 'ai')}
+                      className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                        sideControl[side] === 'ai'
+                          ? SIDE_PILL_STYLES[side].activeBtn
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      自動
+                    </button>
+                  </div>
+                </React.Fragment>
+              ))}
             </div>
+            <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2.5 py-1 border border-slate-700 text-xs text-slate-200">
+              <span>👥</span>
+              <select
+                aria-label="快速切換玩家人數"
+                value={currentPlayerCount}
+                onChange={(e) =>
+                  handleQuickSwitchPlayerCount(Number(e.target.value) as PlayerCount)
+                }
+                className="bg-transparent text-xs font-semibold text-sky-200 focus:outline-none cursor-pointer"
+              >
+                <option value={2} className="bg-slate-900 text-slate-100">
+                  2 人對戰
+                </option>
+                <option value={3} className="bg-slate-900 text-slate-100">
+                  3 人混戰
+                </option>
+                <option value={4} className="bg-slate-900 text-slate-100">
+                  4 人混戰
+                </option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2.5 py-1 border border-slate-700 text-xs text-slate-200">
+              <span>🗺️</span>
+              <select
+                aria-label="快速切換戰場地圖"
+                value={gameState.mapId ?? DEFAULT_MAP_PRESET_ID}
+                onChange={(e) => handleQuickSwitchMap(e.target.value as MapPresetId)}
+                className="bg-transparent text-xs font-semibold text-amber-200 focus:outline-none cursor-pointer"
+              >
+                {MAP_PRESET_IDS.map((id) => {
+                  const preset = MAP_PRESETS[id];
+                  return (
+                    <option key={id} value={id} className="bg-slate-900 text-slate-100">
+                      {preset.name}（{preset.sizeLabel}）
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
             <button
               type="button"
               onClick={() => setShowCodexModal(true)}
-              title="查看 4 大陣營 20 支 Lv1 兵種、40 支 Lv2 轉職分支與特技說明"
+              title="查看聯盟／部落／中立 16 大種族、9 大魔獸職業、18 支 Lv2 專精與特技說明"
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 transition-colors"
             >
               📖 兵種說明
@@ -954,6 +1052,8 @@ const WesnothView: React.FC = () => {
               type="button"
               onClick={() => {
                 setFactionDraft({ ...gameState.factions });
+                setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
+                setPlayerCountDraft(currentPlayerCount);
                 setShowFactionModal(true);
               }}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 transition-colors"
@@ -989,6 +1089,14 @@ const WesnothView: React.FC = () => {
               className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white shadow-sm transition-colors"
             >
               結束回合
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              title={isFullscreen ? '退出全螢幕（Esc）' : '切換瀏覽器全螢幕模式'}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-600 transition-colors"
+            >
+              {isFullscreen ? '⤢ 退出全螢幕' : '⛶ 全螢幕'}
             </button>
             <button
               type="button"
@@ -1033,6 +1141,14 @@ const WesnothView: React.FC = () => {
                 共歷經 {gameState.turn} 回合完成對戰。
               </p>
             </div>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              title={isFullscreen ? '退出全螢幕（Esc）' : '切換瀏覽器全螢幕模式'}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-600 transition-colors"
+            >
+              {isFullscreen ? '⤢ 退出全螢幕' : '⛶ 全螢幕'}
+            </button>
             <button
               type="button"
               onClick={handleRestartMatch}
@@ -1204,13 +1320,13 @@ const WesnothView: React.FC = () => {
       {/* Faction & Race Setup Modal */}
       {showFactionModal && (
         <FactionSetupModal
-          playerFaction={factionDraft.player}
-          enemyFaction={factionDraft.enemy}
-          onSelectPlayerFaction={(id) =>
-            setFactionDraft((prev) => ({ ...prev, player: id }))
-          }
-          onSelectEnemyFaction={(id) =>
-            setFactionDraft((prev) => ({ ...prev, enemy: id }))
+          playerCount={playerCountDraft}
+          selectedMapId={mapDraft}
+          factions={factionDraft}
+          onSelectPlayerCount={setPlayerCountDraft}
+          onSelectMapId={setMapDraft}
+          onSelectFaction={(side, id) =>
+            setFactionDraft((prev) => ({ ...prev, [side]: id }))
           }
           onApply={handleApplyFactions}
           onCancel={() => setShowFactionModal(false)}

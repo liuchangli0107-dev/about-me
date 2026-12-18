@@ -44,9 +44,18 @@
     "color": "#4f5869",
     "accentColor": "#758299"
   },
+  "town": {
+    "id": "town",
+    "name": "城鎮",
+    "moveCost": 1,
+    "defense": 65,
+    "healAmount": 8,
+    "color": "#6b543b",
+    "accentColor": "#d4a359"
+  },
   "village": {
     "id": "village",
-    "name": "村莊",
+    "name": "村落",
     "moveCost": 1,
     "defense": 60,
     "healAmount": 8,

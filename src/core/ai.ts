@@ -118,15 +118,30 @@ function scoreAttackCandidate(
   const killBonus = pred.attacker.killChance * 1.25;
   const deathPenalty = -pred.defender.killChance * 1.7;
   const noRetaliationBonus = pred.defender.canStrike ? 0 : 18;
+  const slowBonus =
+    !defender.slowed && weapon.specials?.includes('slow')
+      ? pred.attacker.hitChance * 0.14
+      : 0;
+  const drainBonus =
+    weapon.specials?.includes('drain') && attacker.hp < attacker.maxHp
+      ? Math.min(
+          attacker.maxHp - attacker.hp,
+          pred.attacker.expectedEffectiveDamage * 0.5,
+        ) * 1.4
+      : 0;
   const lowHpTargetBonus =
     ((defender.maxHp - defender.hp) / Math.max(1, defender.maxHp)) * 25;
   const terrainBonus = atkDefense * 0.25;
 
   const destKey = hexKey(dest);
   const capturesVillage =
-    atkTerrain.id === 'village' &&
+    (atkTerrain.id === 'village' || atkTerrain.id === 'town') &&
     state.villageOwners[destKey] !== attacker.faction;
-  const villageBonus = capturesVillage ? 35 : 0;
+  const villageBonus = capturesVillage
+    ? atkTerrain.id === 'town'
+      ? 45
+      : 35
+    : 0;
 
   return (
     20 +
@@ -135,6 +150,8 @@ function scoreAttackCandidate(
     killBonus +
     deathPenalty +
     noRetaliationBonus +
+    slowBonus +
+    drainBonus +
     lowHpTargetBonus +
     terrainBonus +
     villageBonus
@@ -154,11 +171,12 @@ function scoreMoveCandidate(
 
   let score = 0;
 
-  // 1. Strongly value capturing unowned / enemy villages
-  const capturesVillage =
-    terrain.id === 'village' && state.villageOwners[destKey] !== unit.faction;
-  if (capturesVillage) {
-    score += 58;
+  // 1. Strongly value capturing unowned / enemy villages and towns
+  const capturesSettlement =
+    (terrain.id === 'village' || terrain.id === 'town') &&
+    state.villageOwners[destKey] !== unit.faction;
+  if (capturesSettlement) {
+    score += terrain.id === 'town' ? 72 : 58;
   }
 
   // 2. Low-HP units prioritize retreating onto healing terrain (village / castle)

@@ -7,12 +7,14 @@ import {
   type DamageType,
 } from '../core/combat';
 import {
+  CAMPS,
   FACTION_PRESETS,
   FACTION_PRESET_IDS,
   RACES,
   type FactionPresetId,
 } from '../core/factions';
 import {
+  OGRE_UPGRADE_SKILL_POOL,
   UNIT_TEMPLATES,
   getAdvancementOptions,
   type UnitTemplate,
@@ -70,7 +72,17 @@ const WEAPON_SPECIAL_DOCS: ReadonlyArray<{
   {
     code: 'berserk',
     name: '狂暴死戰',
-    desc: '近戰交鋒次數倍增，最多連續戰鬥 5 輪直到其中一方倒下，專殺脆皮法師與弓手。',
+    desc: '近戰交鋒次數倍增，最多連續戰鬥 5 輪直到其中一方倒下，專殺脆皮法師與射手。',
+  },
+  {
+    code: 'slow',
+    name: '緩速',
+    desc: '命中且目標存活時附加緩速狀態：目標在自身回合結束前，攻擊與反擊傷害減半且下回合移動力減半。',
+  },
+  {
+    code: 'drain',
+    name: '吸血',
+    desc: '命中造成實際傷害時，攻擊者立即回復造成傷害 50% 的生命值（向下取整，不超過最大 HP）。',
   },
 ];
 
@@ -87,22 +99,22 @@ const UNIT_ABILITY_DOCS: ReadonlyArray<{
   {
     code: 'heal-single-plus',
     name: '單體聖療（35% · Lv2）',
-    desc: '白袍主教專屬：回合開始為相鄰傷勢最重的 1 名友軍回復 35% 最大生命並解毒。',
+    desc: '神聖牧師專屬：回合開始為相鄰傷勢最重的 1 名友軍回復 35% 最大生命並解毒。',
   },
   {
     code: 'heals',
     name: '鄰格群體治療（+6 HP）',
-    desc: '回合開始自動治療所有相鄰友軍 +6 HP 並解除劇毒。',
+    desc: '薩滿／德魯伊：回合開始自動治療所有相鄰友軍 +6 HP 並解除劇毒。',
   },
   {
     code: 'heals-8',
     name: '進階群體治療（+8 HP · Lv2）',
-    desc: '精靈德魯伊與部落大薩滿專屬：回合開始治療所有相鄰友軍 +8 HP 並解除劇毒。',
+    desc: '恢復薩滿與恢復德魯伊專屬：回合開始治療所有相鄰友軍 +8 HP 並解除劇毒。',
   },
   {
     code: 'cures',
-    name: '符文淨化（+3 HP）',
-    desc: '回合開始自動解除所有相鄰友軍的劇毒狀態，並微量回復 +3 HP。',
+    name: '清潔術淨化（+3 HP）',
+    desc: '聖騎士專屬：回合開始自動解除所有相鄰友軍的劇毒狀態，並微量回復 +3 HP。',
   },
   {
     code: 'leadership',
@@ -155,6 +167,36 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </div>
           <p className="text-xs text-slate-300">{preset.description}</p>
         </div>
+
+        {/* Ogre-exclusive Two-Headed Ogre Evolution Showcase */}
+        {factionId === 'ogre' && UNIT_TEMPLATES['two-headed-ogre'] && (
+          <div className="p-4 rounded-xl bg-violet-950/30 border border-violet-500/45 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-extrabold text-violet-200">
+                  ⚡ 種族專屬進化：Lv2 雙頭食人魔
+                </span>
+                <span className="text-[11px] font-mono text-slate-300">
+                  基礎 HP {UNIT_TEMPLATES['two-headed-ogre'].maxHp} · MP {UNIT_TEMPLATES['two-headed-ogre'].maxMoves}
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold text-amber-300">
+                Lv1 滿 16 XP 自動變身 · 隨機疊加 3 項職業技能
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {OGRE_UPGRADE_SKILL_POOL.map((skill) => (
+                <div
+                  key={skill.id}
+                  className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/80 text-[11px]"
+                >
+                  <div className="font-bold text-violet-200 mb-0.5">{skill.name}</div>
+                  <div className="text-slate-400">{skill.description}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 5 Lv1 Units + their 2 Lv2 Advancement Branches */}
         <div className="space-y-4">
@@ -378,9 +420,9 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-bold">📖 兵種單位與進階圖鑑</h3>
+            <h3 className="text-lg font-bold">📖 魔獸職業與進階圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄 4 大陣營 × 5 支 Lv1 兵種與全 40 支 Lv2 雙分支轉職路線、武器特技與規則說明
+              收錄聯盟／部落／中立 3 大陣營共 16 大種族、9 大經典魔獸職業、18 支 Lv2 專精與雙頭食人魔覺醒進化
             </p>
           </div>
           <button
@@ -397,8 +439,15 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         <div className="px-6 pt-3 pb-2 bg-slate-900 border-b border-slate-800 flex flex-wrap gap-2 shrink-0">
           {FACTION_PRESET_IDS.map((id) => {
             const preset = FACTION_PRESETS[id];
+            const camp = CAMPS[preset.camp];
             const race = RACES[preset.raceId];
             const active = activeTab === id;
+            const activeStyle =
+              preset.camp === 'alliance'
+                ? 'bg-sky-600/25 border-sky-400 text-sky-200'
+                : preset.camp === 'horde'
+                  ? 'bg-rose-600/25 border-rose-400 text-rose-200'
+                  : 'bg-emerald-600/25 border-emerald-400 text-emerald-200';
             return (
               <button
                 key={id}
@@ -406,11 +455,11 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 onClick={() => setActiveTab(id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
                   active
-                    ? 'bg-sky-600/25 border-sky-400 text-sky-200'
+                    ? activeStyle
                     : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
                 }`}
               >
-                {preset.name}（{race.name}）
+                {camp.name}·{race.name}
               </button>
             );
           })}

@@ -17,13 +17,16 @@ import { experiences, education, philosophies, frameworks } from './data';
 import ExperienceCard from './components/ExperienceCard';
 import TodoList from './components/TodoList';
 import DnsMonitor from './components/DnsMonitor';
+import AdminPortal from './components/AdminPortal';
 import Icon from './components/Icon';
+import { AuthProvider, useAuth } from './context/AuthContext';
 
 const WesnothView = lazy(() => import('./ui/WesnothView'));
 
-const App: React.FC = () => {
+const AppContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState('about');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const { user } = useAuth();
 
   const handleTabClick = (tab: string) => {
     setActiveTab(tab);
@@ -176,6 +179,12 @@ const App: React.FC = () => {
             <WesnothView />
           </Suspense>
         );
+      case 'admin':
+        return (
+          <AdminPortal
+            onNavigateSection={(section) => handleTabClick(section)}
+          />
+        );
       default:
         return null;
     }
@@ -190,7 +199,7 @@ const App: React.FC = () => {
             <Code />
             <span>劉長利</span>
           </div>
-          <div className="hidden md:flex space-x-8 font-medium text-slate-800">
+          <div className="hidden md:flex space-x-6 font-medium text-slate-800">
             <button onClick={() => handleTabClick('about')} className={`hover:text-sky-500 transition-colors ${activeTab === 'about' ? 'text-sky-500' : ''}`}>關於我</button>
             <button onClick={() => handleTabClick('skills')} className={`hover:text-sky-500 transition-colors ${activeTab === 'skills' ? 'text-sky-500' : ''}`}>框架與技術</button>
             <button onClick={() => handleTabClick('experience')} className={`hover:text-sky-500 transition-colors ${activeTab === 'experience' ? 'text-sky-500' : ''}`}>工作經歷</button>
@@ -199,10 +208,22 @@ const App: React.FC = () => {
             <button onClick={() => handleTabClick('dns-monitor')} className={`hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
             <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
           </div>
-          <div className="flex items-center">
-            <a href="mailto:liuchangli0107@gmail.com" className="hidden md:block bg-sky-500 text-white px-5 py-2 rounded-full text-sm font-semibold hover:bg-sky-600 transition-all shadow-sm shadow-sky-900/40">
-              聯繫我
-            </a>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleTabClick('admin')}
+              className={`hidden md:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition-all border ${
+                activeTab === 'admin'
+                  ? 'bg-slate-900 text-sky-300 border-sky-500'
+                  : user
+                    ? 'bg-slate-900 text-slate-100 border-slate-700 hover:border-sky-400'
+                    : 'bg-sky-500 text-white border-sky-500 hover:bg-sky-600'
+              }`}
+            >
+              {user
+                ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
+                : '🔐 會員登入'}
+            </button>
             <button
               className="md:hidden ml-4 text-slate-800"
               onClick={() => setIsMenuOpen(!isMenuOpen)}
@@ -221,9 +242,15 @@ const App: React.FC = () => {
               <button onClick={() => handleTabClick('todo')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
               <button onClick={() => handleTabClick('dns-monitor')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
               <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
-              <a href="mailto:liuchangli0107@gmail.com" className="bg-sky-500 text-white px-5 py-2 rounded-full text-sm font-semibold hover:bg-sky-600 transition-all shadow-sm text-center shadow-sky-900/40">
-                聯繫我
-              </a>
+              <button
+                type="button"
+                onClick={() => handleTabClick('admin')}
+                className="bg-slate-900 text-sky-300 px-5 py-2 rounded-full text-sm font-semibold hover:bg-slate-800 transition-all text-center"
+              >
+                {user
+                  ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
+                  : '🔐 會員登入 / 後台'}
+              </button>
             </div>
           </div>
         )}
@@ -260,5 +287,11 @@ const App: React.FC = () => {
     </div>
   );
 };
+
+const App: React.FC = () => (
+  <AuthProvider>
+    <AppContent />
+  </AuthProvider>
+);
 
 export default App;

@@ -14,7 +14,16 @@ import {
 } from './hex';
 import type { GameMap } from './map';
 
-export type FactionId = 'player' | 'enemy';
+export type FactionId = 'player' | 'enemy' | 'side3' | 'side4';
+
+export const ALL_FACTION_IDS: readonly FactionId[] = [
+  'player',
+  'enemy',
+  'side3',
+  'side4',
+] as const;
+
+export type PlayerCount = 2 | 3 | 4;
 
 export interface PathUnit {
   readonly id: string;

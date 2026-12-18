@@ -55,7 +55,7 @@ export function createFittedCamera(
 
   const availW = Math.max(1, safeWidth - padding * 2);
   const availH = Math.max(1, safeHeight - padding * 2);
-  const zoom = Math.min(1, availW / rect.width, availH / rect.height);
+  const zoom = Math.min(2.2, availW / rect.width, availH / rect.height);
 
   const scaledW = rect.width * zoom;
   const scaledH = rect.height * zoom;

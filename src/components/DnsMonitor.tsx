@@ -1,11 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { getApiEndpoint } from '../utils/auth';
+import LoginCard from './LoginCard';
 import TimeAgo from './TimeAgo';
-import {
-  clearMonitorToken,
-  getDnsApiUrl,
-  readValidMonitorToken,
-  saveMonitorToken,
-} from '../utils/monitorAuth';
 
 interface DeviceStatus {
   id?: number;
@@ -18,25 +15,17 @@ interface DeviceStatus {
 }
 
 const DnsMonitor: React.FC = () => {
+  const { user, token, isBootstrapping, logout } = useAuth();
   const [statuses, setStatuses] = useState<DeviceStatus[]>([]);
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => readValidMonitorToken() !== null);
-  const [password, setPassword] = useState<string>('');
-  const [error, setError] = useState<string>('');
   const [fetchError, setFetchError] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const handleLogout = useCallback((reason = '') => {
-    clearMonitorToken();
-    setIsLoggedIn(false);
-    setStatuses([]);
-    setPassword('');
-    setFetchError('');
-    setError(reason);
-    setIsLoading(true);
-  }, []);
+  const canViewDns = Boolean(
+    user && token && user.is_active && (user.role === 'admin' || user.can_access_dns),
+  );
 
   useEffect(() => {
-    if (!isLoggedIn) {
+    if (!canViewDns || !token) {
       return;
     }
 
@@ -44,21 +33,15 @@ const DnsMonitor: React.FC = () => {
     let activeController: AbortController | null = null;
 
     const fetchStatus = async () => {
-      const token = readValidMonitorToken();
-      if (!token) {
-        handleLogout('登入憑證已過期，請重新輸入訪問暗號');
-        return;
-      }
-
       activeController?.abort();
       const controller = new AbortController();
       activeController = controller;
 
       try {
-        const response = await fetch(getDnsApiUrl(), {
+        const response = await fetch(getApiEndpoint('/api/dns'), {
           cache: 'no-store',
           headers: {
-            'X-Monitor-Token': token,
+            Authorization: `Bearer ${token}`,
             Accept: 'application/json',
           },
           signal: controller.signal,
@@ -69,7 +52,12 @@ const DnsMonitor: React.FC = () => {
         }
 
         if (response.status === 401) {
-          handleLogout('訪問暗號錯誤或已失效，請重新輸入');
+          await logout();
+          return;
+        }
+
+        if (response.status === 403) {
+          setFetchError('您的帳號尚未開通 DNS 監控權限，請聯繫管理員於後台開啟');
           return;
         }
 
@@ -124,58 +112,53 @@ const DnsMonitor: React.FC = () => {
       activeController?.abort();
       clearInterval(timer);
     };
-  }, [isLoggedIn, handleLogout]);
+  }, [canViewDns, token, logout]);
 
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = password.trim();
-    if (trimmed) {
-      saveMonitorToken(trimmed);
-      setIsLoading(true);
-      setFetchError('');
-      setError('');
-      setIsLoggedIn(true);
-    } else {
-      setError('請輸入有效的訪問暗號');
-    }
-  };
-
-  // --- 登入介面 ---
-  if (!isLoggedIn) {
+  if (isBootstrapping) {
     return (
       <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
-        <div className="max-w-lg mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-slate-800 rounded-full mb-4">
-            <svg className="w-8 h-8 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-            </svg>
-          </div>
-          <h2 className="text-xl font-bold text-slate-100 mb-2">監控系統已鎖定</h2>
-          <p className="text-slate-400 text-sm mb-6">請輸入 X-Monitor-Token 以解鎖數據</p>
-
-          <form onSubmit={handleLogin} className="max-w-xs mx-auto">
-            <input
-              type="password"
-              className="w-full bg-slate-800 text-white p-3 rounded-lg border border-slate-600 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 outline-none transition-all mb-3 text-center"
-              placeholder="輸入訪問暗號..."
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            {error && <p className="text-red-400 text-xs mb-3">{error}</p>}
-            <button type="submit" className="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-3 rounded-lg transition-colors">
-              確認解鎖
-            </button>
-          </form>
+        <div className="max-w-md mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center text-slate-300 text-sm">
+          正在驗證會員權限...
         </div>
       </section>
     );
   }
 
-  // --- 數據面板 ---
+  if (!user) {
+    return (
+      <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
+        <LoginCard
+          title="DNS 監控系統 · 會員登入"
+          subtitle="請使用管理員核發的會員帳密登入以檢視即時 DNS 設備狀態"
+        />
+      </section>
+    );
+  }
+
+  if (!canViewDns) {
+    return (
+      <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
+        <div className="max-w-lg mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl text-slate-100">
+          <h2 className="text-xl font-bold text-amber-300 mb-2">權限不足</h2>
+          <p className="text-sm text-slate-400 mb-6">
+            目前登入帳號「{user.name}（@{user.username}）」尚未開通 DNS 監控權限，請聯繫管理員於後台開啟。
+          </p>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="px-5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
+          >
+            切換其他帳號
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
       <div className="max-w-5xl mx-auto p-6 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl">
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
           <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
             <span className="relative flex h-3 w-3 mt-1">
               <span className="animate-ping absolute inline-flex h-3 w-3 rounded-full bg-sky-400 opacity-75"></span>
@@ -183,12 +166,18 @@ const DnsMonitor: React.FC = () => {
             </span>
             系統網路狀態
           </h2>
-          <button
-            onClick={() => handleLogout()}
-            className="text-xs text-slate-400 hover:text-slate-200 transition-colors"
-          >
-            登出系統
-          </button>
+          <div className="flex items-center gap-3 text-xs">
+            <span className="text-slate-400 font-mono">
+              {user.name}（@{user.username}）
+            </span>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
+              登出系統
+            </button>
+          </div>
         </div>
 
         {fetchError && (
@@ -202,41 +191,58 @@ const DnsMonitor: React.FC = () => {
             <div className="col-span-full text-center py-4 text-slate-400 text-sm italic">
               正在獲取安全數據中...
             </div>
-          ) : statuses.length > 0 ? statuses.map((device) => {
-            const hasLegacyStatus = typeof device.status === 'string' && device.status.length > 0;
-            const badgeLabel = hasLegacyStatus ? device.status : 'ACTIVE';
-            const isHealthy = hasLegacyStatus ? device.status === 'online' : true;
+          ) : statuses.length > 0 ? (
+            statuses.map((device) => {
+              const hasLegacyStatus =
+                typeof device.status === 'string' && device.status.length > 0;
+              const badgeLabel = hasLegacyStatus ? device.status : 'ACTIVE';
+              const isHealthy = hasLegacyStatus ? device.status === 'online' : true;
 
-            return (
-              <div key={device.id ?? device.device_name} className="group p-4 bg-slate-800/50 border border-slate-700 hover:border-sky-500/50 transition-all rounded-xl">
-                <div className="flex justify-between items-start mb-2">
-                  <span className="text-slate-200 font-medium">{device.device_name}</span>
-                  <div className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                    isHealthy ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400'
-                  }`}>
-                    {badgeLabel}
+              return (
+                <div
+                  key={device.id ?? device.device_name}
+                  className="group p-4 bg-slate-800/50 border border-slate-700 hover:border-sky-500/50 transition-all rounded-xl"
+                >
+                  <div className="flex justify-between items-start mb-2">
+                    <span className="text-slate-200 font-medium">
+                      {device.device_name}
+                    </span>
+                    <div
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        isHealthy
+                          ? 'bg-green-500/10 text-green-400'
+                          : 'bg-red-500/10 text-red-400'
+                      }`}
+                    >
+                      {badgeLabel}
+                    </div>
+                  </div>
+                  {device.domain && (
+                    <p
+                      className="text-xs text-sky-400/90 font-mono truncate mb-2"
+                      title={device.domain}
+                    >
+                      {device.domain}
+                    </p>
+                  )}
+                  <div className="flex items-end justify-between">
+                    {typeof device.count === 'number' ? (
+                      <span className="text-2xl font-mono font-light text-slate-100">
+                        {device.count}
+                        <span className="text-xs text-slate-400 ml-1">次</span>
+                      </span>
+                    ) : (
+                      <span className="text-2xl font-mono font-light text-slate-100">
+                        {device.latency ?? '--'}
+                        <span className="text-xs text-slate-400 ml-1">ms</span>
+                      </span>
+                    )}
+                    <TimeAgo timestamp={device.recorded_at} />
                   </div>
                 </div>
-                {device.domain && (
-                  <p className="text-xs text-sky-400/90 font-mono truncate mb-2" title={device.domain}>
-                    {device.domain}
-                  </p>
-                )}
-                <div className="flex items-end justify-between">
-                  {typeof device.count === 'number' ? (
-                    <span className="text-2xl font-mono font-light text-slate-100">
-                      {device.count}<span className="text-xs text-slate-400 ml-1">次</span>
-                    </span>
-                  ) : (
-                    <span className="text-2xl font-mono font-light text-slate-100">
-                      {device.latency ?? '--'}<span className="text-xs text-slate-400 ml-1">ms</span>
-                    </span>
-                  )}
-                  <TimeAgo timestamp={device.recorded_at} />
-                </div>
-              </div>
-            );
-          }) : (
+              );
+            })
+          ) : (
             <div className="col-span-full text-center py-4 text-slate-400 text-sm italic">
               暫無數據，或所有監控裝置皆離線。
             </div>

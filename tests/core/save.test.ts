@@ -15,13 +15,13 @@ import {
 describe('Save/Load serialization and validation', () => {
   it('round-trips a full mid-game state including factions, gold, villages, and recruited units', () => {
     let state = createInitialSkirmishState(12345, undefined, {
-      player: 'rebels',
-      enemy: 'knalgans',
+      player: 'night-elf',
+      enemy: 'tauren',
     });
 
-    // Recruit an Elvish Cleric at blue castle & advance turn
+    // Recruit a Druid at blue castle & advance turn
     const castle = getRecruitableCastleHexes(state, 'player')[0];
-    const rec = recruitUnit(state, 'elvish-cleric', castle);
+    const rec = recruitUnit(state, 'druid', castle);
     expect(rec.recruitedUnit).not.toBeNull();
     state = rec.state;
 
@@ -44,7 +44,12 @@ describe('Save/Load serialization and validation', () => {
     if (parsed.ok) {
       expect(parsed.payload.version).toBe(SAVE_SCHEMA_VERSION);
       expect(parsed.payload.label).toBe('森林精靈大戰矮人');
-      expect(parsed.payload.sideControl).toEqual({ player: 'ai', enemy: 'manual' });
+      expect(parsed.payload.sideControl).toEqual({
+        player: 'ai',
+        enemy: 'manual',
+        side3: 'ai',
+        side4: 'ai',
+      });
       expect(parsed.payload.summary.modeLabel).toBe('藍自動 vs 紅手動');
       expect(parsed.payload.savedAt).toBe('2026-12-18T06:35:00.000Z');
       expect(parsed.payload.state).toEqual(state);
@@ -66,6 +71,8 @@ describe('Save/Load serialization and validation', () => {
       expect(parsed.payload.sideControl).toEqual({
         player: 'manual',
         enemy: 'manual',
+        side3: 'ai',
+        side4: 'ai',
       });
       expect(parsed.payload.summary.modeLabel).toBe('雙方手動（熱座）');
       expect(parsed.payload.state.fallenUnits).toEqual([]);

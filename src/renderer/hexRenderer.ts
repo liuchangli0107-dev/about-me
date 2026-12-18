@@ -26,6 +26,15 @@ export interface HexRenderOptions {
   readonly previewPath?: readonly OffsetCoord[] | null;
 }
 
+const FACTION_COLORS: Readonly<
+  Record<FactionId, { readonly flag: string; readonly fill: string; readonly stroke: string }>
+> = {
+  player: { flag: '#38bdf8', fill: '#0284c7', stroke: '#bae6fd' },
+  enemy: { flag: '#fb7185', fill: '#dc2626', stroke: '#fecaca' },
+  side3: { flag: '#34d399', fill: '#059669', stroke: '#a7f3d0' },
+  side4: { flag: '#fbbf24', fill: '#d97706', stroke: '#fde68a' },
+};
+
 function traceHexPath(
   ctx: CanvasRenderingContext2D,
   centerX: number,
@@ -128,11 +137,49 @@ function drawTerrainEmblem(
         ctx.lineTo(fx, fy + r * 0.95);
         ctx.stroke();
 
-        ctx.fillStyle = villageOwner === 'player' ? '#38bdf8' : '#fb7185';
+        ctx.fillStyle = FACTION_COLORS[villageOwner].flag;
         ctx.beginPath();
         ctx.moveTo(fx, fy);
         ctx.lineTo(fx + r * 0.6, fy + r * 0.24);
         ctx.lineTo(fx, fy + r * 0.48);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+    case 'town': {
+      // Twin-roof town cluster + central bell tower
+      ctx.fillRect(cx - r * 0.85, cy - r * 0.05, r * 0.72, r * 0.68);
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.96, cy - r * 0.05);
+      ctx.lineTo(cx - r * 0.49, cy - r * 0.56);
+      ctx.lineTo(cx - r * 0.02, cy - r * 0.05);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillRect(cx + r * 0.08, cy - r * 0.25, r * 0.72, r * 0.88);
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.04, cy - r * 0.25);
+      ctx.lineTo(cx + r * 0.44, cy - r * 0.85);
+      ctx.lineTo(cx + r * 0.92, cy - r * 0.25);
+      ctx.closePath();
+      ctx.fill();
+
+      if (villageOwner) {
+        const fx = cx + r * 0.78;
+        const fy = cy - r * 0.95;
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx, fy + r * 1.1);
+        ctx.stroke();
+
+        ctx.fillStyle = FACTION_COLORS[villageOwner].flag;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx + r * 0.68, fy + r * 0.26);
+        ctx.lineTo(fx, fy + r * 0.54);
         ctx.closePath();
         ctx.fill();
       }
@@ -158,7 +205,7 @@ function drawTerrainEmblem(
         ctx.lineTo(fx, fy + r * 1.05);
         ctx.stroke();
 
-        ctx.fillStyle = villageOwner === 'player' ? '#38bdf8' : '#fb7185';
+        ctx.fillStyle = FACTION_COLORS[villageOwner].flag;
         ctx.beginPath();
         ctx.moveTo(fx, fy);
         ctx.lineTo(fx + r * 0.65, fy + r * 0.25);
@@ -184,7 +231,7 @@ function drawUnitToken(
   isAttackable: boolean,
 ): void {
   const radius = size * 0.44;
-  const isPlayer = unit.faction === 'player';
+  const sideColor = FACTION_COLORS[unit.faction];
   const isTurnOwner = unit.faction === activeFaction;
   const isExhausted = isTurnOwner && unit.hasAttacked;
 
@@ -213,35 +260,46 @@ function drawUnitToken(
   if (isExhausted) {
     ctx.fillStyle = '#334155';
   } else {
-    ctx.fillStyle = isPlayer ? '#0284c7' : '#dc2626';
+    ctx.fillStyle = sideColor.fill;
   }
   ctx.fill();
   ctx.lineWidth = isTurnOwner && !isExhausted ? 2.2 : 1.5;
-  ctx.strokeStyle = isExhausted
-    ? '#64748b'
-    : isPlayer
-      ? '#bae6fd'
-      : '#fecaca';
+  ctx.strokeStyle = isExhausted ? '#64748b' : sideColor.stroke;
   ctx.stroke();
 
-  // Unit short label (keep 2 clear chars for Lv1/Lv2 names on hex tokens)
-  const shortLabel = unit.name.endsWith('符文師')
-    ? '符文'
-    : unit.name.endsWith('狙擊手')
-      ? '狙擊'
-      : unit.name.endsWith('神射手')
-        ? '神射'
-        : unit.name.endsWith('大法師')
-          ? '法師'
-          : unit.name.endsWith('大薩滿')
-            ? '薩滿'
-            : unit.name.endsWith('掠奪者')
-              ? '掠奪'
-              : unit.name.endsWith('戰斧手')
-                ? '戰斧'
-                : unit.name.length >= 4
-                  ? unit.name.slice(-2)
-                  : unit.name.slice(0, 2);
+  // Unit short label (keep 2 clear chars for WoW class / spec names on hex tokens)
+  const UNIT_SHORT_LABELS: Readonly<Record<string, string>> = {
+    warrior: '戰士',
+    paladin: '聖騎',
+    hunter: '獵人',
+    rogue: '盜賊',
+    priest: '牧師',
+    shaman: '薩滿',
+    mage: '法師',
+    warlock: '術士',
+    druid: '德魯',
+    'arms-warrior': '武戰',
+    'fury-warrior': '狂戰',
+    'protection-paladin': '防騎',
+    'retribution-paladin': '懲騎',
+    'marksmanship-hunter': '射獵',
+    'beast-mastery-hunter': '獸獵',
+    'assassination-rogue': '刺賊',
+    'subtlety-rogue': '敏賊',
+    'holy-priest': '神牧',
+    'shadow-priest': '暗牧',
+    'restoration-shaman': '恢薩',
+    'elemental-shaman': '元薩',
+    'frost-mage': '冰法',
+    'fire-mage': '火法',
+    'affliction-warlock': '痛術',
+    'destruction-warlock': '毀術',
+    'restoration-druid': '恢德',
+    'feral-druid': '野德',
+    'two-headed-ogre': '雙頭',
+  };
+  const shortLabel =
+    UNIT_SHORT_LABELS[unit.typeId] ?? unit.name.slice(0, 2);
   ctx.fillStyle = isExhausted ? '#cbd5e1' : '#ffffff';
   ctx.font = `700 ${Math.max(10, Math.round(size * 0.29))}px system-ui, -apple-system, sans-serif`;
   ctx.textAlign = 'center';
@@ -357,6 +415,21 @@ function drawUnitToken(
     ctx.fillStyle = '#e0e7ff';
     ctx.font = '700 8px ui-monospace, monospace';
     ctx.fillText('游', sx, sy + 0.5);
+  }
+
+  if (unit.slowed) {
+    const slx = cx + radius * 0.78;
+    const sly = cy + radius * 0.25;
+    ctx.beginPath();
+    ctx.arc(slx, sly, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#0c4a6e';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = '700 8px ui-monospace, monospace';
+    ctx.fillText('緩', slx, sly + 0.5);
   }
 
   if (isAttackable) {
@@ -485,7 +558,11 @@ export function renderHexGrid(
         center.y,
         hexSize,
         terrain.accentColor,
-        terrain.id === 'castle' ? castleOwners?.[key] : villageOwners[key],
+        terrain.id === 'castle'
+          ? castleOwners?.[key]
+          : terrain.id === 'village' || terrain.id === 'town'
+            ? villageOwners[key]
+            : undefined,
       );
 
       const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
@@ -522,13 +599,15 @@ export function renderHexGrid(
         ctx.stroke();
       }
 
-      ctx.fillStyle = reachNode
-        ? 'rgba(248, 250, 252, 0.85)'
-        : 'rgba(226, 232, 240, 0.42)';
-      ctx.font = `500 ${Math.max(8, Math.round(hexSize * 0.23))}px ui-monospace, monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${col},${row}`, center.x, center.y - hexSize * 0.56);
+      if (hexSize * camera.zoom >= 18) {
+        ctx.fillStyle = reachNode
+          ? 'rgba(248, 250, 252, 0.85)'
+          : 'rgba(226, 232, 240, 0.42)';
+        ctx.font = `500 ${Math.max(8, Math.round(hexSize * 0.23))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${col},${row}`, center.x, center.y - hexSize * 0.56);
+      }
 
       if (reachNode?.stoppedByZoc) {
         ctx.fillStyle = '#fde68a';

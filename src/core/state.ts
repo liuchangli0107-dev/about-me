@@ -19,10 +19,11 @@ import {
   type TimeOfDay,
   type UnitAbility,
   type Weapon,
+  type WeaponSpecial,
 } from './combat';
 import {
+  CAMPS,
   FACTION_PRESETS,
-  RACES,
   getFactionPreset,
   getUnitTerrainDefense,
   type FactionPresetId,
@@ -30,11 +31,19 @@ import {
 } from './factions';
 import { hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import {
-  createStage2TestMap,
+  DEFAULT_MAP_PRESET_ID,
+  createMapFromPreset,
+  getMapPreset,
   getTerrainAt,
   type GameMap,
+  type MapPresetId,
 } from './map';
-import { computeReachableHexes, type FactionId } from './pathfinding';
+import {
+  ALL_FACTION_IDS,
+  computeReachableHexes,
+  type FactionId,
+  type PlayerCount,
+} from './pathfinding';
 import { createSeededRng, type Rng } from './rng';
 
 export interface GameUnit extends CombatUnit {
@@ -45,7 +54,61 @@ export interface GameUnit extends CombatUnit {
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
+  readonly slowed?: boolean;
+  readonly stackedSkills?: readonly string[];
 }
+
+export interface OgreUpgradeSkillDef {
+  readonly id:
+    | 'warrior-berserk'
+    | 'warrior-leadership'
+    | 'mage-frostbolt'
+    | 'mage-pyroblast'
+    | 'priest-holy-heal'
+    | 'priest-shadow-drain';
+  readonly classLabel: '戰士' | '法師' | '牧師';
+  readonly name: string;
+  readonly description: string;
+}
+
+export const OGRE_UPGRADE_SKILL_POOL: readonly OgreUpgradeSkillDef[] = [
+  {
+    id: 'warrior-berserk',
+    classLabel: '戰士',
+    name: '【戰】狂暴雙頭',
+    description: '近戰武器獲得狂暴（連續交鋒至多 5 輪）且傷害 +1',
+  },
+  {
+    id: 'warrior-leadership',
+    classLabel: '戰士',
+    name: '【戰】戰神領袖',
+    description: '獲得領袖光環（相鄰較低等級友軍傷害 +25%）且最大生命 +6 HP',
+  },
+  {
+    id: 'mage-frostbolt',
+    classLabel: '法師',
+    name: '【法】極寒冰箭',
+    description: '遠程法術附加緩速（目標傷害與移動力減半）且傷害 +2',
+  },
+  {
+    id: 'mage-pyroblast',
+    classLabel: '法師',
+    name: '【法】炎爆連擊',
+    description: '遠程法術攻擊次數 +1（強化必中魔法火力）',
+  },
+  {
+    id: 'priest-holy-heal',
+    classLabel: '牧師',
+    name: '【牧】聖療祈禱',
+    description: '獲得單體聖療（回合開始為相鄰最重傷友軍回復 35% MaxHP 並解毒）',
+  },
+  {
+    id: 'priest-shadow-drain',
+    classLabel: '牧師',
+    name: '【牧】吸血暗影',
+    description: '近戰與遠程武器皆獲得吸血（回復造成傷害 50% HP）',
+  },
+] as const;
 
 export interface FallenUnitRecord {
   readonly id: string;
@@ -87,13 +150,17 @@ export interface PendingAdvancement {
 
 export interface FactionIncomeInfo {
   readonly villageCount: number;
+  readonly townCount: number;
   readonly baseIncome: number;
   readonly villageIncome: number;
+  readonly townIncome: number;
   readonly totalIncome: number;
 }
 
 export interface GameState {
   readonly map: GameMap;
+  readonly mapId?: MapPresetId;
+  readonly activeSides?: readonly FactionId[];
   readonly units: readonly GameUnit[];
   readonly fallenUnits: readonly FallenUnitRecord[];
   readonly pendingAdvancement?: PendingAdvancement | null;
@@ -145,13 +212,16 @@ export function getAdvancementOptions(typeId: string): readonly string[] {
 }
 
 export const DEFAULT_FACTION_MATCHUP: Readonly<Record<FactionId, FactionPresetId>> = {
-  player: 'loyalists',
-  enemy: 'northerners',
+  player: 'human',
+  enemy: 'orc',
+  side3: 'night-elf',
+  side4: 'pandaren',
 };
 
 export const INITIAL_GOLD = 20;
 export const BASE_TURN_INCOME = 2;
 export const GOLD_PER_VILLAGE = 2;
+export const GOLD_PER_TOWN = 3;
 export const VILLAGE_HEAL_AMOUNT = 8;
 export const HEALER_ABILITY_AMOUNT = 6;
 export const HEALER_TIER2_ABILITY_AMOUNT = 8;
@@ -168,12 +238,27 @@ const MAX_LOG_ENTRIES = 24;
 export const FACTION_LABELS: Readonly<Record<FactionId, string>> = {
   player: '藍方',
   enemy: '紅方',
+  side3: '綠方',
+  side4: '金方',
 };
+
+export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
+  player: '藍',
+  enemy: '紅',
+  side3: '綠',
+  side4: '金',
+};
+
+export function getActiveSides(state: GameState): readonly FactionId[] {
+  return state.activeSides && state.activeSides.length >= 2
+    ? state.activeSides
+    : ['player', 'enemy'];
+}
 
 export function getSideLabel(state: GameState, side: FactionId): string {
   const preset = getFactionPreset(state.factions[side]);
-  const race = RACES[preset.raceId];
-  return `${FACTION_LABELS[side]}·${preset.name}(${race.name})`;
+  const camp = CAMPS[preset.camp];
+  return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
 }
 
 export function getRecruitableUnitIds(
@@ -233,17 +318,55 @@ function appendLog(
 
 export function buildDefaultCastleOwners(
   map: GameMap,
+  activeSides: readonly FactionId[] = ['player', 'enemy'],
 ): Record<string, FactionId> {
   const owners: Record<string, FactionId> = {};
   const midCol = map.cols / 2;
+  const midRow = map.rows / 2;
+
+  const nw: string[] = [];
+  const ne: string[] = [];
+  const sw: string[] = [];
+  const se: string[] = [];
+
   for (let col = 0; col < map.cols; col++) {
     for (let row = 0; row < map.rows; row++) {
       const terrain = getTerrainAt(map, { col, row });
-      if (terrain?.id === 'castle') {
-        owners[hexKey({ col, row })] = col < midCol ? 'player' : 'enemy';
+      if (terrain?.id !== 'castle') {
+        continue;
       }
+      const key = hexKey({ col, row });
+      const isWest = col < midCol;
+      const isNorth = row < midRow;
+      if (isWest && isNorth) nw.push(key);
+      else if (!isWest && isNorth) ne.push(key);
+      else if (isWest && !isNorth) sw.push(key);
+      else se.push(key);
     }
   }
+
+  const assign = (keys: readonly string[], side: FactionId) => {
+    for (const key of keys) {
+      owners[key] = side;
+    }
+  };
+
+  if (activeSides.length <= 2) {
+    // 2-player: each player starts with 1 castle (NW vs SE diagonal; falls back to SW/NE on tiny test maps)
+    assign(nw.length > 0 ? nw : sw, 'player');
+    assign(se.length > 0 ? se : ne, 'enemy');
+  } else {
+    // 3-4 player: each player starts with 1 corner castle (NW, NE, SW, SE)
+    assign(nw, 'player');
+    assign(ne, 'enemy');
+    if (activeSides.includes('side3')) {
+      assign(sw, 'side3');
+    }
+    if (activeSides.includes('side4')) {
+      assign(se, 'side4');
+    }
+  }
+
   return owners;
 }
 
@@ -252,17 +375,31 @@ export function getFactionIncome(
   faction: FactionId,
 ): FactionIncomeInfo {
   let villageCount = 0;
-  for (const owner of Object.values(state.villageOwners)) {
-    if (owner === faction) {
+  let townCount = 0;
+  for (const [key, owner] of Object.entries(state.villageOwners)) {
+    if (owner !== faction) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const terrain = getTerrainAt(state.map, {
+      col: Number(colStr),
+      row: Number(rowStr),
+    });
+    if (terrain?.id === 'town') {
+      townCount++;
+    } else {
       villageCount++;
     }
   }
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
+  const townIncome = townCount * GOLD_PER_TOWN;
   return {
     villageCount,
+    townCount,
     baseIncome: BASE_TURN_INCOME,
     villageIncome,
-    totalIncome: BASE_TURN_INCOME + villageIncome,
+    townIncome,
+    totalIncome: BASE_TURN_INCOME + villageIncome + townIncome,
   };
 }
 
@@ -310,6 +447,7 @@ export function createGameUnit(
       | 'hasMoved'
       | 'hasAttacked'
       | 'poisoned'
+      | 'slowed'
     >
   > = {},
 ): GameUnit {
@@ -327,6 +465,7 @@ export function createGameUnit(
     unique: tpl.unique,
     abilities: tpl.abilities,
     poisoned: overrides.poisoned ?? false,
+    slowed: overrides.slowed ?? false,
     level: overrides.level ?? tpl.level,
     alignment: overrides.alignment ?? tpl.alignment,
     position,
@@ -356,56 +495,114 @@ const EAST_STARTER_POSITIONS: readonly OffsetCoord[] = [
 ];
 
 /**
- * Create a 1v1 skirmish state using chosen Wesnoth factions & races.
- * Defaults to classic Loyalists (Human) vs Northerners (Orc).
+ * Create a 2-to-4 player skirmish state using chosen WoW factions & races on a selected map preset.
+ * Defaults to 2-player Human (Alliance) vs Orc (Horde) on Classic River (18x12).
  */
 export function createInitialSkirmishState(
   initialSeed = 20261218,
-  map: GameMap = createStage2TestMap(),
-  factions: Readonly<Record<FactionId, FactionPresetId>> = DEFAULT_FACTION_MATCHUP,
+  mapOrPreset: GameMap | MapPresetId = DEFAULT_MAP_PRESET_ID,
+  factionsInput: Readonly<Partial<Record<FactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
+  playerCount: PlayerCount = 2,
 ): GameState {
-  const playerPreset = getFactionPreset(factions.player);
-  const enemyPreset = getFactionPreset(factions.enemy);
+  const isPreset = typeof mapOrPreset === 'string';
+  const mapId: MapPresetId | undefined = isPreset ? mapOrPreset : undefined;
+  const presetDef = isPreset ? getMapPreset(mapOrPreset) : null;
+  const map = isPreset ? createMapFromPreset(mapOrPreset) : mapOrPreset;
 
-  const units: GameUnit[] = [
-    ...playerPreset.starterIds.map((tplId, idx) =>
-      createGameUnit(
-        `p-${tplId}-${idx}`,
-        tplId,
-        'player',
-        WEST_STARTER_POSITIONS[idx] ?? { col: 1, row: 2 },
-      ),
-    ),
-    ...enemyPreset.starterIds.map((tplId, idx) =>
-      createGameUnit(
-        `e-${tplId}-${idx}`,
-        tplId,
-        'enemy',
-        EAST_STARTER_POSITIONS[idx] ?? { col: 10, row: 7 },
-      ),
-    ),
-  ];
+  const activeSides: readonly FactionId[] = ALL_FACTION_IDS.slice(0, playerCount);
+  const fullFactions: Readonly<Record<FactionId, FactionPresetId>> = {
+    player: factionsInput.player ?? DEFAULT_FACTION_MATCHUP.player,
+    enemy: factionsInput.enemy ?? DEFAULT_FACTION_MATCHUP.enemy,
+    side3: factionsInput.side3 ?? DEFAULT_FACTION_MATCHUP.side3,
+    side4: factionsInput.side4 ?? DEFAULT_FACTION_MATCHUP.side4,
+  };
 
-  const pRace = RACES[playerPreset.raceId];
-  const eRace = RACES[enemyPreset.raceId];
+  const starterPositionsBySide: Readonly<Record<FactionId, readonly OffsetCoord[]>> =
+    playerCount === 2
+      ? {
+          player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
+          enemy: presetDef?.southEastStarters ?? EAST_STARTER_POSITIONS,
+          side3: [],
+          side4: [],
+        }
+      : {
+          player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
+          enemy: presetDef?.northEastStarters ?? EAST_STARTER_POSITIONS,
+          side3: presetDef?.southWestStarters ?? [
+            { col: 1, row: Math.max(0, map.rows - 2) },
+            { col: 2, row: Math.max(0, map.rows - 2) },
+            { col: 1, row: Math.max(0, map.rows - 3) },
+          ],
+          side4: presetDef?.southEastStarters ?? [
+            { col: Math.max(0, map.cols - 2), row: Math.max(0, map.rows - 2) },
+            { col: Math.max(0, map.cols - 3), row: Math.max(0, map.rows - 2) },
+            { col: Math.max(0, map.cols - 2), row: Math.max(0, map.rows - 3) },
+          ],
+        };
+
+  const idPrefix: Readonly<Record<FactionId, string>> = {
+    player: 'p',
+    enemy: 'e',
+    side3: 'g',
+    side4: 'y',
+  };
+
+  const units: GameUnit[] = [];
+  for (const side of activeSides) {
+    const preset = getFactionPreset(fullFactions[side]);
+    const positions = starterPositionsBySide[side];
+    preset.starterIds.forEach((tplId, idx) => {
+      units.push(
+        createGameUnit(
+          `${idPrefix[side]}-${tplId}-${idx}`,
+          tplId,
+          side,
+          positions[idx] ?? { col: 1, row: 1 },
+          {
+            race: preset.raceId,
+            alignment: preset.alignment,
+          },
+        ),
+      );
+    });
+  }
+
+  const sideSummary = activeSides
+    .map((side) => {
+      const preset = getFactionPreset(fullFactions[side]);
+      const camp = CAMPS[preset.camp];
+      return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
+    })
+    .join(' vs ');
+
+  const mapTag = presetDef
+    ? `【${presetDef.name} ${map.cols}×${map.rows} · ${playerCount}人】`
+    : `【自訂戰場 ${map.cols}×${map.rows} · ${playerCount}人】`;
 
   return {
     map,
+    ...(mapId ? { mapId } : {}),
+    activeSides,
     units,
     fallenUnits: [],
     pendingAdvancement: null,
     turn: 1,
     activeFaction: 'player',
-    factions: { player: factions.player, enemy: factions.enemy },
+    factions: fullFactions,
     timeOfDay: 'dawn',
     villageOwners: {},
-    castleOwners: buildDefaultCastleOwners(map),
-    gold: { player: INITIAL_GOLD, enemy: INITIAL_GOLD },
+    castleOwners: buildDefaultCastleOwners(map, activeSides),
+    gold: {
+      player: INITIAL_GOLD,
+      enemy: INITIAL_GOLD,
+      side3: INITIAL_GOLD,
+      side4: INITIAL_GOLD,
+    },
     nextUnitSeq: 1,
     winner: null,
     rngSeed: initialSeed >>> 0,
     log: [
-      `第 1 回合（黎明）— 藍方·${playerPreset.name}(${pRace.name}) vs 紅方·${enemyPreset.name}(${eRace.name})！初始金幣 ${INITIAL_GOLD}G。`,
+      `第 1 回合（黎明）${mapTag}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G。`,
     ],
   };
 }
@@ -416,15 +613,15 @@ export function getNextTimeOfDay(current: TimeOfDay): TimeOfDay {
 }
 
 export function checkWinner(units: readonly GameUnit[]): GameWinner {
-  let hasPlayer = false;
-  let hasEnemy = false;
+  const aliveFactions = new Set<FactionId>();
   for (const u of units) {
-    if (u.hp <= 0) continue;
-    if (u.faction === 'player') hasPlayer = true;
-    else hasEnemy = true;
+    if (u.hp > 0) {
+      aliveFactions.add(u.faction);
+    }
   }
-  if (hasPlayer && !hasEnemy) return 'player';
-  if (hasEnemy && !hasPlayer) return 'enemy';
+  if (aliveFactions.size === 1) {
+    return [...aliveFactions][0];
+  }
   return null;
 }
 
@@ -438,14 +635,15 @@ export function transformUnitToTemplate(
     ...unit,
     typeId: targetTpl.typeId,
     name: targetTpl.name,
-    race: targetTpl.race,
+    race: unit.race,
     unique: targetTpl.unique ?? unit.unique,
     abilities: targetTpl.abilities,
     level: targetTpl.level,
-    alignment: targetTpl.alignment,
+    alignment: unit.alignment,
     maxHp: targetTpl.maxHp,
     hp: targetTpl.maxHp,
     poisoned: false,
+    slowed: false,
     maxMoves: targetTpl.maxMoves,
     movesLeft: Math.min(unit.movesLeft, targetTpl.maxMoves),
     weapons: targetTpl.weapons,
@@ -455,21 +653,120 @@ export function transformUnitToTemplate(
   };
 }
 
+export function transformToTwoHeadedOgre(
+  unit: GameUnit,
+  rng: Rng,
+): { readonly unit: GameUnit; readonly rolledSkills: readonly string[] } {
+  const baseTpl = UNIT_TEMPLATES['two-headed-ogre'];
+  const promoted = transformUnitToTemplate(unit, baseTpl);
+
+  // Deterministic Fisher-Yates shuffle using seeded RNG to pick 3 distinct skills
+  const pool = [...OGRE_UPGRADE_SKILL_POOL];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  const chosen = pool.slice(0, 3);
+
+  const abilities = new Set<UnitAbility>(promoted.abilities ?? []);
+  let maxHp = promoted.maxHp;
+  let weapons: Weapon[] = promoted.weapons.map((w) => ({
+    ...w,
+    specials: w.specials ? [...w.specials] : undefined,
+  }));
+
+  const addSpecial = (w: Weapon, sp: WeaponSpecial): Weapon => {
+    const set = new Set<WeaponSpecial>(w.specials ?? []);
+    set.add(sp);
+    return { ...w, specials: [...set] };
+  };
+
+  for (const skill of chosen) {
+    switch (skill.id) {
+      case 'warrior-berserk':
+        weapons = weapons.map((w) =>
+          w.range === 'melee'
+            ? addSpecial({ ...w, damage: w.damage + 1 }, 'berserk')
+            : w,
+        );
+        break;
+      case 'warrior-leadership':
+        abilities.add('leadership');
+        maxHp += 6;
+        break;
+      case 'mage-frostbolt':
+        weapons = weapons.map((w) =>
+          w.range === 'ranged'
+            ? addSpecial({ ...w, damage: w.damage + 2 }, 'slow')
+            : w,
+        );
+        break;
+      case 'mage-pyroblast':
+        weapons = weapons.map((w) =>
+          w.range === 'ranged' ? { ...w, strikes: w.strikes + 1 } : w,
+        );
+        break;
+      case 'priest-holy-heal':
+        abilities.add('heal-single-plus');
+        break;
+      case 'priest-shadow-drain':
+        weapons = weapons.map((w) => addSpecial(w, 'drain'));
+        break;
+    }
+  }
+
+  const rolledSkills = chosen.map((s) => s.name);
+  return {
+    unit: {
+      ...promoted,
+      maxHp,
+      hp: maxHp,
+      abilities: abilities.size > 0 ? [...abilities] : undefined,
+      weapons,
+      stackedSkills: rolledSkills,
+    },
+    rolledSkills,
+  };
+}
+
 export function applyXpAndLevelUp(
   unit: GameUnit,
   gainedXp: number,
+  rng?: Rng,
 ): {
   unit: GameUnit;
   leveledUp: boolean;
   needsChoice: boolean;
   advancementOptions: readonly string[];
   promotedName?: string;
+  rolledSkills?: readonly string[];
 } {
   let current: GameUnit = { ...unit, xp: unit.xp + gainedXp };
   let leveledUp = false;
   let promotedName: string | undefined;
+  let rolledSkills: readonly string[] | undefined;
 
   while (current.xp >= current.maxXp) {
+    // Ogre racial awakening: Lv1 Warrior / Mage / Priest auto-evolves into Lv2 Two-Headed Ogre
+    // with 3 randomly stacked cross-class skills!
+    if (
+      current.race === 'ogre' &&
+      current.level === 1 &&
+      UNIT_TEMPLATES['two-headed-ogre']
+    ) {
+      const evolved = transformToTwoHeadedOgre(
+        current,
+        rng ?? createSeededRng(current.xp + current.maxHp),
+      );
+      current = evolved.unit;
+      leveledUp = true;
+      promotedName = current.name;
+      rolledSkills = evolved.rolledSkills;
+      continue;
+    }
+
     const options = getAdvancementOptions(current.typeId);
     if (options.length >= 2) {
       return {
@@ -478,6 +775,7 @@ export function applyXpAndLevelUp(
         needsChoice: true,
         advancementOptions: options,
         promotedName,
+        rolledSkills,
       };
     }
 
@@ -500,6 +798,7 @@ export function applyXpAndLevelUp(
       maxHp: nextMaxHp,
       hp: nextMaxHp,
       poisoned: false,
+      slowed: false,
       weapons: current.weapons.map((w) => ({
         ...w,
         damage: w.damage + LEVEL_UP_DAMAGE_BONUS,
@@ -514,6 +813,7 @@ export function applyXpAndLevelUp(
     needsChoice: false,
     advancementOptions: [],
     promotedName,
+    rolledSkills,
   };
 }
 
@@ -522,6 +822,9 @@ function findNextPendingAdvancement(
 ): PendingAdvancement | null {
   for (const u of units) {
     if (u.hp > 0 && u.xp >= u.maxXp) {
+      if (u.race === 'ogre' && u.level === 1) {
+        continue;
+      }
       const options = getAdvancementOptions(u.typeId);
       if (options.length >= 2) {
         return {
@@ -616,12 +919,15 @@ export function recruitUnit(
     return { state, recruitedUnit: null, error: '該城堡格已有單位駐守' };
   }
 
+  const factionPreset = getFactionPreset(state.factions[faction]);
   const newUnit = createGameUnit(
     `${faction === 'player' ? 'p' : 'e'}-recruit-${state.nextUnitSeq}`,
     templateId,
     faction,
     castleCoord,
     {
+      race: factionPreset.raceId,
+      alignment: factionPreset.alignment,
       movesLeft: 0,
       hasMoved: true,
       hasAttacked: true,
@@ -669,8 +975,10 @@ export function moveUnit(
   }
 
   const terrain = getTerrainAt(state.map, target);
+  const isTown = terrain?.id === 'town';
   const isVillage = terrain?.id === 'village';
-  const capturedVillage = isVillage && state.villageOwners[destKey] !== unit.faction;
+  const capturedVillage =
+    (isVillage || isTown) && state.villageOwners[destKey] !== unit.faction;
   const capturedCastle =
     terrain?.id === 'castle' && state.castleOwners[destKey] !== unit.faction;
 
@@ -698,7 +1006,9 @@ export function moveUnit(
   const newEntries: string[] = [];
   if (capturedVillage) {
     newEntries.push(
-      `🏴 ${unit.name} 佔領了村莊 (${target.col},${target.row})（每回合 +${GOLD_PER_VILLAGE}G）！`,
+      isTown
+        ? `🏘️ ${unit.name} 佔領了城鎮 (${target.col},${target.row})（每回合 +${GOLD_PER_TOWN}G）！`
+        : `🏴 ${unit.name} 佔領了村落 (${target.col},${target.row})（每回合 +${GOLD_PER_VILLAGE}G）！`,
     );
   } else if (capturedCastle) {
     newEntries.push(
@@ -825,20 +1135,29 @@ export function attackUnit(
         ...u,
         hp: resolution.attackerHpAfter,
         poisoned: resolution.attackerPoisoned,
+        slowed: resolution.attackerSlowed,
         movesLeft: 0,
         hasMoved: true,
         hasAttacked: true,
       };
+      if (resolution.attackerDrainedHp > 0) {
+        newLogs.push(`🩸 ${u.name} 吸取生命回復 +${resolution.attackerDrainedHp} HP！`);
+      }
       if (resolution.attackerPoisoned && !u.poisoned) {
         newLogs.push(`☠️ ${u.name} 中了劇毒！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain);
+      if (resolution.attackerSlowed && !u.slowed) {
+        newLogs.push(`❄️ ${u.name} 受到緩速（傷害與移動力減半）！`);
+      }
+      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain, rng);
       if (xpRes.leveledUp) {
         leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          xpRes.promotedName
-            ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
-            : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          xpRes.rolledSkills?.length
+            ? `🌟 ${u.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
+            : xpRes.promotedName
+              ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
+              : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
         );
       } else if (xpRes.needsChoice) {
         newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
@@ -869,17 +1188,26 @@ export function attackUnit(
         ...u,
         hp: resolution.defenderHpAfter,
         poisoned: resolution.defenderPoisoned,
+        slowed: resolution.defenderSlowed,
       };
+      if (resolution.defenderDrainedHp > 0) {
+        newLogs.push(`🩸 ${u.name} 反擊吸血回復 +${resolution.defenderDrainedHp} HP！`);
+      }
       if (resolution.defenderPoisoned && !u.poisoned) {
         newLogs.push(`☠️ ${u.name} 中了劇毒（每回合 -${POISON_TICK_DAMAGE} HP）！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain);
+      if (resolution.defenderSlowed && !u.slowed) {
+        newLogs.push(`❄️ ${u.name} 受到緩速（下回合移動力與傷害減半）！`);
+      }
+      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain, rng);
       if (xpRes.leveledUp) {
         leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          xpRes.promotedName
-            ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
-            : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          xpRes.rolledSkills?.length
+            ? `🌟 ${u.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
+            : xpRes.promotedName
+              ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
+              : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
         );
       } else if (xpRes.needsChoice) {
         newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
@@ -925,9 +1253,25 @@ export function endTurn(state: GameState): GameState {
     return state;
   }
 
-  const nextFaction: FactionId =
-    state.activeFaction === 'player' ? 'enemy' : 'player';
-  const advancesTurn = nextFaction === 'player';
+  const activeSides = getActiveSides(state);
+  const currentIdx = Math.max(0, activeSides.indexOf(state.activeFaction));
+  let nextIdx = (currentIdx + 1) % activeSides.length;
+  let wrapped = nextIdx <= currentIdx;
+  for (let step = 0; step < activeSides.length; step++) {
+    const candidate = activeSides[nextIdx];
+    const hasAliveUnits = state.units.some(
+      (u) => u.faction === candidate && u.hp > 0,
+    );
+    if (hasAliveUnits || step === activeSides.length - 1) {
+      break;
+    }
+    nextIdx = (nextIdx + 1) % activeSides.length;
+    if (nextIdx <= currentIdx) {
+      wrapped = true;
+    }
+  }
+  const nextFaction: FactionId = activeSides[nextIdx];
+  const advancesTurn = wrapped;
   const nextTurn = advancesTurn ? state.turn + 1 : state.turn;
   const nextTimeOfDay = advancesTurn
     ? getNextTimeOfDay(state.timeOfDay)
@@ -988,13 +1332,13 @@ export function endTurn(state: GameState): GameState {
 
   const nextUnits = state.units.map((u) => {
     if (u.faction !== nextFaction) {
-      return u;
+      return u.slowed ? { ...u, slowed: false } : u;
     }
 
     let nextHp = u.hp;
     let nextPoisoned = Boolean(u.poisoned);
     const terrain = getTerrainAt(state.map, u.position);
-    if (terrain?.id === 'village') {
+    if (terrain?.id === 'village' || terrain?.id === 'town') {
       nextVillageOwners[hexKey(u.position)] = nextFaction;
     }
 
@@ -1067,28 +1411,50 @@ export function endTurn(state: GameState): GameState {
       }
     }
 
+    const refreshedMoves = u.slowed
+      ? Math.max(1, Math.floor(u.maxMoves / 2))
+      : u.maxMoves;
+
     return {
       ...u,
       hp: nextHp,
       poisoned: nextPoisoned,
-      movesLeft: u.maxMoves,
+      movesLeft: refreshedMoves,
       hasMoved: false,
       hasAttacked: false,
     };
   });
 
   let villageCount = 0;
-  for (const owner of Object.values(nextVillageOwners)) {
-    if (owner === nextFaction) {
+  let townCount = 0;
+  for (const [key, owner] of Object.entries(nextVillageOwners)) {
+    if (owner !== nextFaction) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const tile = getTerrainAt(state.map, {
+      col: Number(colStr),
+      row: Number(rowStr),
+    });
+    if (tile?.id === 'town') {
+      townCount++;
+    } else {
       villageCount++;
     }
   }
-  const totalIncome = BASE_TURN_INCOME + villageCount * GOLD_PER_VILLAGE;
+  const totalIncome =
+    BASE_TURN_INCOME +
+    villageCount * GOLD_PER_VILLAGE +
+    townCount * GOLD_PER_TOWN;
   const nextGoldValue = state.gold[nextFaction] + totalIncome;
 
   const nextSideLabel = getSideLabel(state, nextFaction);
+  const incomeBreakdown =
+    townCount > 0
+      ? `基礎 ${BASE_TURN_INCOME} + ${villageCount} 村落×${GOLD_PER_VILLAGE} + ${townCount} 城鎮×${GOLD_PER_TOWN}`
+      : `基礎 ${BASE_TURN_INCOME} + ${villageCount} 村落 × ${GOLD_PER_VILLAGE}`;
   newLogs.unshift(
-    `💰 ${nextSideLabel} 獲得 +${totalIncome}G（基礎 ${BASE_TURN_INCOME} + ${villageCount} 村莊 × ${GOLD_PER_VILLAGE}，現有 ${nextGoldValue}G）。`,
+    `💰 ${nextSideLabel} 獲得 +${totalIncome}G（${incomeBreakdown}，現有 ${nextGoldValue}G）。`,
   );
   newLogs.unshift(
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,

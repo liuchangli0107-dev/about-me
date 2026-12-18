@@ -13,7 +13,13 @@ import type { Rng } from './rng';
 
 export type WeaponRange = 'melee' | 'ranged';
 export type DamageType = 'blade' | 'pierce' | 'impact' | 'fire';
-export type WeaponSpecial = 'magical' | 'marksman' | 'poison' | 'berserk';
+export type WeaponSpecial =
+  | 'magical'
+  | 'marksman'
+  | 'poison'
+  | 'berserk'
+  | 'slow'
+  | 'drain';
 export type UnitAbility =
   | 'heals'
   | 'heals-8'
@@ -57,6 +63,7 @@ export interface CombatUnit extends PathUnit {
   readonly resistances?: ResistanceMap;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
+  readonly slowed?: boolean;
 }
 
 export interface CombatSidePrediction {
@@ -94,6 +101,7 @@ export interface StrikeLog {
   readonly weaponName: string;
   readonly hit: boolean;
   readonly damage: number;
+  readonly drainedHp?: number;
   readonly targetHpAfter: number;
 }
 
@@ -106,10 +114,14 @@ export interface CombatResolution {
   readonly defenderHpAfter: number;
   readonly totalDamageToDefender: number;
   readonly totalDamageToAttacker: number;
+  readonly attackerDrainedHp: number;
+  readonly defenderDrainedHp: number;
   readonly attackerKilled: boolean;
   readonly defenderKilled: boolean;
   readonly attackerPoisoned: boolean;
   readonly defenderPoisoned: boolean;
+  readonly attackerSlowed: boolean;
+  readonly defenderSlowed: boolean;
 }
 
 export const BERSERK_MAX_ROUNDS = 5;
@@ -119,6 +131,8 @@ export const WEAPON_SPECIAL_LABELS: Readonly<Record<WeaponSpecial, string>> = {
   marksman: '神射60%',
   poison: '劇毒',
   berserk: '狂暴',
+  slow: '緩速',
+  drain: '吸血',
 };
 
 export function hasWeaponSpecial(
@@ -225,7 +239,8 @@ export function getLeadershipBonus(
 }
 
 /**
- * Compute modified damage per strike after Time of Day, Leadership, and target resistance.
+ * Compute modified damage per strike after Time of Day, Leadership, target resistance,
+ * and Slowed penalty (halved damage rounded down, minimum 1).
  * Minimum 1 damage if baseDamage > 0.
  */
 export function calculateModifiedDamage(
@@ -234,6 +249,7 @@ export function calculateModifiedDamage(
   timeOfDay: TimeOfDay,
   targetResistance = 0,
   leadershipBonus = 0,
+  isSlowed = false,
 ): number {
   if (baseDamage <= 0) {
     return 0;
@@ -242,7 +258,8 @@ export function calculateModifiedDamage(
   const offenseMultiplier = (100 + todBonus + leadershipBonus) / 100;
   const resistanceMultiplier = (100 - targetResistance) / 100;
   const scaled = Math.round(baseDamage * offenseMultiplier * resistanceMultiplier);
-  return Math.max(1, scaled);
+  const finalDamage = isSlowed ? Math.floor(scaled / 2) : scaled;
+  return Math.max(1, finalDamage);
 }
 
 /**
@@ -413,6 +430,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     timeOfDay,
     defResVsAtk,
     attackerLeadershipBonus,
+    Boolean(attacker.slowed),
   );
   const atkHitChance = calculateEffectiveHitChance(
     defenderDefense,
@@ -434,6 +452,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         timeOfDay,
         atkResVsDef,
         defenderLeadershipBonus,
+        Boolean(defender.slowed),
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
@@ -512,6 +531,12 @@ export function resolveCombat(
   let defenderHp = defender.hp;
   let attackerPoisoned = Boolean(attacker.poisoned);
   let defenderPoisoned = Boolean(defender.poisoned);
+  let attackerSlowed = Boolean(attacker.slowed);
+  let defenderSlowed = Boolean(defender.slowed);
+  let attackerDrainedHp = 0;
+  let defenderDrainedHp = 0;
+  let totalDamageToDefender = 0;
+  let totalDamageToAttacker = 0;
   const strikes: StrikeLog[] = [];
 
   const isBerserk =
@@ -520,6 +545,33 @@ export function resolveCombat(
   const exchangeRounds = isBerserk ? BERSERK_MAX_ROUNDS : 1;
   const atkInflictsPoison = hasWeaponSpecial(prediction.attacker.weapon, 'poison');
   const defInflictsPoison = hasWeaponSpecial(prediction.defender.weapon, 'poison');
+  const atkInflictsSlow = hasWeaponSpecial(prediction.attacker.weapon, 'slow');
+  const defInflictsSlow = hasWeaponSpecial(prediction.defender.weapon, 'slow');
+  const atkHasDrain = hasWeaponSpecial(prediction.attacker.weapon, 'drain');
+  const defHasDrain = hasWeaponSpecial(prediction.defender.weapon, 'drain');
+
+  const atkDamageSlowed =
+    prediction.attacker.weapon
+      ? calculateModifiedDamage(
+          prediction.attacker.weapon.damage,
+          attacker.alignment,
+          params.timeOfDay,
+          prediction.attacker.targetResistance,
+          prediction.attacker.leadershipBonus,
+          true,
+        )
+      : 0;
+  const defDamageSlowed =
+    prediction.defender.weapon
+      ? calculateModifiedDamage(
+          prediction.defender.weapon.damage,
+          defender.alignment,
+          params.timeOfDay,
+          prediction.defender.targetResistance,
+          prediction.defender.leadershipBonus,
+          true,
+        )
+      : 0;
 
   const totalRounds = Math.max(
     prediction.attacker.strikes,
@@ -539,10 +591,28 @@ export function resolveCombat(
       // Attacker strike
       if (i < prediction.attacker.strikes && prediction.attacker.weapon) {
         const hit = rng.rollPercent(prediction.attacker.hitChance);
-        const damage = hit ? prediction.attacker.damagePerStrike : 0;
+        const strikeDamage = attackerSlowed
+          ? atkDamageSlowed
+          : prediction.attacker.damagePerStrike;
+        const damage = hit ? strikeDamage : 0;
+        const prevDefenderHp = defenderHp;
         defenderHp = Math.max(0, defenderHp - damage);
+        const actualDamage = prevDefenderHp - defenderHp;
+        totalDamageToDefender += actualDamage;
+
+        let drainedHp = 0;
+        if (hit && atkHasDrain && actualDamage > 0) {
+          const heal = Math.floor(actualDamage / 2);
+          const nextAtkHp = Math.min(attacker.maxHp, attackerHp + heal);
+          drainedHp = nextAtkHp - attackerHp;
+          attackerHp = nextAtkHp;
+          attackerDrainedHp += drainedHp;
+        }
         if (hit && atkInflictsPoison && defenderHp > 0) {
           defenderPoisoned = true;
+        }
+        if (hit && atkInflictsSlow && defenderHp > 0) {
+          defenderSlowed = true;
         }
         strikes.push({
           actor: 'attacker',
@@ -550,6 +620,7 @@ export function resolveCombat(
           weaponName: prediction.attacker.weapon.name,
           hit,
           damage,
+          ...(drainedHp > 0 ? { drainedHp } : {}),
           targetHpAfter: defenderHp,
         });
       }
@@ -561,10 +632,28 @@ export function resolveCombat(
       // Defender retaliation (only if same-range weapon exists)
       if (i < prediction.defender.strikes && prediction.defender.weapon) {
         const hit = rng.rollPercent(prediction.defender.hitChance);
-        const damage = hit ? prediction.defender.damagePerStrike : 0;
+        const strikeDamage = defenderSlowed
+          ? defDamageSlowed
+          : prediction.defender.damagePerStrike;
+        const damage = hit ? strikeDamage : 0;
+        const prevAttackerHp = attackerHp;
         attackerHp = Math.max(0, attackerHp - damage);
+        const actualDamage = prevAttackerHp - attackerHp;
+        totalDamageToAttacker += actualDamage;
+
+        let drainedHp = 0;
+        if (hit && defHasDrain && actualDamage > 0) {
+          const heal = Math.floor(actualDamage / 2);
+          const nextDefHp = Math.min(defender.maxHp, defenderHp + heal);
+          drainedHp = nextDefHp - defenderHp;
+          defenderHp = nextDefHp;
+          defenderDrainedHp += drainedHp;
+        }
         if (hit && defInflictsPoison && attackerHp > 0) {
           attackerPoisoned = true;
+        }
+        if (hit && defInflictsSlow && attackerHp > 0) {
+          attackerSlowed = true;
         }
         strikes.push({
           actor: 'defender',
@@ -572,6 +661,7 @@ export function resolveCombat(
           weaponName: prediction.defender.weapon.name,
           hit,
           damage,
+          ...(drainedHp > 0 ? { drainedHp } : {}),
           targetHpAfter: attackerHp,
         });
       }
@@ -585,11 +675,15 @@ export function resolveCombat(
     attackerHpAfter: attackerHp,
     defenderHpBefore: defender.hp,
     defenderHpAfter: defenderHp,
-    totalDamageToDefender: attacker.hp >= 0 ? defender.hp - defenderHp : 0,
-    totalDamageToAttacker: attacker.hp - attackerHp,
+    totalDamageToDefender,
+    totalDamageToAttacker,
+    attackerDrainedHp,
+    defenderDrainedHp,
     attackerKilled: attackerHp <= 0,
     defenderKilled: defenderHp <= 0,
     attackerPoisoned: attackerHp > 0 && attackerPoisoned,
     defenderPoisoned: defenderHp > 0 && defenderPoisoned,
+    attackerSlowed: attackerHp > 0 && attackerSlowed,
+    defenderSlowed: defenderHp > 0 && defenderSlowed,
   };
 }
