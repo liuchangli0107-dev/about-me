@@ -28,3 +28,7 @@ firebase.json
 .firebase/
 /database/*.sqlite
 /database/*.sqlite-journal
+
+# Local AI memory / context docs
+blueprint.md
+api-backend/CONTEXT.md
