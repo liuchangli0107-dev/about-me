@@ -18,6 +18,24 @@ interface TokenData {
 
 const STORAGE_KEY = 'monitor_token_data';
 const ONE_HOUR_MS = 60 * 60 * 1000;
+const CLOUD_RUN_API_BASE = 'https://api-backend-515652614351.asia-east1.run.app';
+const SAME_ORIGIN_API_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  'home-dns-manager.web.app',
+  'home-dns-manager.firebaseapp.com',
+]);
+
+function getDnsApiUrl(): string {
+  const envBase = import.meta.env.VITE_API_BASE_URL?.trim();
+  if (envBase) {
+    return `${envBase.replace(/\/+$/, '')}/api/dns`;
+  }
+  if (typeof window !== 'undefined' && SAME_ORIGIN_API_HOSTS.has(window.location.hostname)) {
+    return '/api/dns';
+  }
+  return `${CLOUD_RUN_API_BASE}/api/dns`;
+}
 
 function readValidToken(): string | null {
   const savedDataString = localStorage.getItem(STORAGE_KEY);
@@ -90,7 +108,7 @@ const DnsMonitor: React.FC = () => {
       activeController = controller;
 
       try {
-        const response = await fetch('/api/dns', {
+        const response = await fetch(getDnsApiUrl(), {
           headers: {
             'X-Monitor-Token': token,
             'Accept': 'application/json'
@@ -110,6 +128,13 @@ const DnsMonitor: React.FC = () => {
         if (!response.ok) {
           console.error('DNS Monitor 獲取失敗', response.status);
           setFetchError(`讀取監控數據失敗（HTTP ${response.status}）`);
+          return;
+        }
+
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) {
+          console.error('DNS Monitor 回傳非 JSON 內容', contentType);
+          setFetchError('監控 API 回傳格式異常（非 JSON）');
           return;
         }
 
