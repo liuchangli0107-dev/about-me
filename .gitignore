@@ -32,3 +32,4 @@ firebase.json
 # Local AI memory / context docs
 blueprint.md
 api-backend/CONTEXT.md
+wesnoth_web_spec.md

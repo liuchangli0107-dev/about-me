@@ -1,0 +1,411 @@
+/**
+ * Pure TypeScript Scoring AI for Battle for Wesnoth Web
+ * (Strictly no DOM / window / document / Canvas dependencies)
+ */
+
+import { predictCombat } from './combat';
+import { getUnitTerrainDefense } from './factions';
+import { hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
+import { TERRAINS, getTerrainAt } from './map';
+import { computeReachableHexes } from './pathfinding';
+import type { Rng } from './rng';
+import {
+  UNIT_TEMPLATES,
+  attackUnit,
+  endTurn,
+  getRecruitableCastleHexes,
+  getRecruitableUnitIds,
+  moveUnit,
+  recruitUnit,
+  type GameState,
+  type GameUnit,
+} from './state';
+
+export type AiAction =
+  | {
+      readonly kind: 'move_and_attack';
+      readonly unitId: string;
+      readonly moveTo: OffsetCoord;
+      readonly targetId: string;
+      readonly weaponId: string;
+      readonly score: number;
+    }
+  | {
+      readonly kind: 'move';
+      readonly unitId: string;
+      readonly moveTo: OffsetCoord;
+      readonly score: number;
+    }
+  | {
+      readonly kind: 'recruit';
+      readonly unitId: string;
+      readonly templateId: string;
+      readonly castleCoord: OffsetCoord;
+      readonly score: number;
+    }
+  | {
+      readonly kind: 'wait';
+      readonly unitId: string;
+      readonly score: number;
+    };
+
+export interface AiStepResult {
+  readonly state: GameState;
+  readonly action: AiAction | null;
+}
+
+export interface AiTurnResult {
+  readonly state: GameState;
+  readonly actions: readonly AiAction[];
+}
+
+function getNearestEnemyDistance(
+  pos: OffsetCoord,
+  enemies: readonly GameUnit[],
+): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (const enemy of enemies) {
+    const d = hexDistance(pos, enemy.position);
+    if (d < best) {
+      best = d;
+    }
+  }
+  return best;
+}
+
+function scoreAttackCandidate(
+  state: GameState,
+  attacker: GameUnit,
+  dest: OffsetCoord,
+  defender: GameUnit,
+  weaponId: string,
+): number {
+  const weapon =
+    attacker.weapons.find((w) => w.id === weaponId) ?? attacker.weapons[0];
+  const atkTerrain = getTerrainAt(state.map, dest) ?? TERRAINS.grassland;
+  const atkDefense = getUnitTerrainDefense(state.map, dest, attacker.race);
+  const defDefense = getUnitTerrainDefense(
+    state.map,
+    defender.position,
+    defender.race,
+  );
+
+  const pred = predictCombat({
+    attacker,
+    defender,
+    attackerWeapon: weapon,
+    attackerDefense: atkDefense,
+    defenderDefense: defDefense,
+    timeOfDay: state.timeOfDay,
+  });
+
+  const expectedDamageScore = pred.attacker.expectedEffectiveDamage * 3.0;
+  const retaliationPenalty = -pred.defender.expectedEffectiveDamage * 2.2;
+  const killBonus = pred.attacker.killChance * 1.25;
+  const deathPenalty = -pred.defender.killChance * 1.7;
+  const noRetaliationBonus = pred.defender.canStrike ? 0 : 18;
+  const lowHpTargetBonus =
+    ((defender.maxHp - defender.hp) / Math.max(1, defender.maxHp)) * 25;
+  const terrainBonus = atkDefense * 0.25;
+
+  const destKey = hexKey(dest);
+  const capturesVillage =
+    atkTerrain.id === 'village' &&
+    state.villageOwners[destKey] !== attacker.faction;
+  const villageBonus = capturesVillage ? 35 : 0;
+
+  return (
+    20 +
+    expectedDamageScore +
+    retaliationPenalty +
+    killBonus +
+    deathPenalty +
+    noRetaliationBonus +
+    lowHpTargetBonus +
+    terrainBonus +
+    villageBonus
+  );
+}
+
+function scoreMoveCandidate(
+  state: GameState,
+  unit: GameUnit,
+  dest: OffsetCoord,
+  enemies: readonly GameUnit[],
+): number {
+  const terrain = getTerrainAt(state.map, dest) ?? TERRAINS.grassland;
+  const destKey = hexKey(dest);
+  const isSamePos = hexEquals(dest, unit.position);
+  const hpRatio = unit.hp / Math.max(1, unit.maxHp);
+
+  let score = 0;
+
+  // 1. Strongly value capturing unowned / enemy villages
+  const capturesVillage =
+    terrain.id === 'village' && state.villageOwners[destKey] !== unit.faction;
+  if (capturesVillage) {
+    score += 58;
+  }
+
+  // 2. Low-HP units prioritize retreating onto healing terrain (village / castle)
+  if (hpRatio <= 0.45 && terrain.healAmount > 0) {
+    score += 65 + (1 - hpRatio) * 30;
+  } else if (hpRatio < 0.75 && terrain.healAmount > 0) {
+    score += 18;
+  }
+
+  // 3. Advance toward nearest enemy (unless critically wounded and already healing)
+  const minDist = getNearestEnemyDistance(dest, enemies);
+  if (Number.isFinite(minDist)) {
+    if (hpRatio <= 0.4 && terrain.healAmount > 0) {
+      // Wounded unit on healing tile prefers distance from danger
+      score += Math.min(6, minDist) * 2.5;
+    } else {
+      score += Math.max(0, 14 - minDist) * 2.6;
+    }
+  }
+
+  // 4. Favor higher-defense terrain (accounting for racial affinity like Elf Forest / Dwarf Hills)
+  const effectiveDefense = getUnitTerrainDefense(state.map, dest, unit.race);
+  score += effectiveDefense * 0.18;
+
+  // 5. Small nudge to avoid idling when not healing
+  if (isSamePos && terrain.healAmount === 0) {
+    score -= 2;
+  }
+
+  return score;
+}
+
+/**
+ * Evaluate all legal moves and attack combinations for a single unit
+ * and return the highest-scoring action.
+ */
+export function chooseBestUnitAction(
+  state: GameState,
+  unitId: string,
+): AiAction | null {
+  if (state.winner !== null) {
+    return null;
+  }
+
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || unit.faction !== state.activeFaction || unit.hasAttacked) {
+    return null;
+  }
+
+  const enemies = state.units.filter((u) => u.faction !== unit.faction && u.hp > 0);
+  if (enemies.length === 0) {
+    return { kind: 'wait', unitId: unit.id, score: 0 };
+  }
+
+  const reachResult = computeReachableHexes(state.map, unit, state.units);
+  const candidatePositions: OffsetCoord[] = [
+    unit.position,
+    ...Array.from(reachResult.reachable.values()).map((n) => n.coord),
+  ];
+
+  let bestAction: AiAction = {
+    kind: 'wait',
+    unitId: unit.id,
+    score: scoreMoveCandidate(state, unit, unit.position, enemies),
+  };
+
+  for (const dest of candidatePositions) {
+    // Evaluate pure move (skip start position since wait already represents staying)
+    if (!hexEquals(dest, unit.position)) {
+      const moveScore = scoreMoveCandidate(state, unit, dest, enemies);
+      if (moveScore > bestAction.score) {
+        bestAction = {
+          kind: 'move',
+          unitId: unit.id,
+          moveTo: dest,
+          score: moveScore,
+        };
+      }
+    }
+
+    // Evaluate attacks against any enemy adjacent to `dest`
+    for (const enemy of enemies) {
+      if (hexDistance(dest, enemy.position) !== 1) {
+        continue;
+      }
+      for (const weapon of unit.weapons) {
+        const atkScore = scoreAttackCandidate(
+          state,
+          unit,
+          dest,
+          enemy,
+          weapon.id,
+        );
+        if (atkScore > bestAction.score) {
+          bestAction = {
+            kind: 'move_and_attack',
+            unitId: unit.id,
+            moveTo: dest,
+            targetId: enemy.id,
+            weaponId: weapon.id,
+            score: atkScore,
+          };
+        }
+      }
+    }
+  }
+
+  return bestAction;
+}
+
+/**
+ * Execute the single best action for one active-faction AI unit.
+ */
+export function stepAiUnit(
+  state: GameState,
+  unitId: string,
+  injectedRng?: Rng,
+): AiStepResult {
+  const action = chooseBestUnitAction(state, unitId);
+  if (!action || action.kind === 'wait' || action.kind === 'recruit') {
+    return { state, action };
+  }
+
+  let nextState = state;
+  const unit = nextState.units.find((u) => u.id === unitId);
+  if (!unit) {
+    return { state, action: null };
+  }
+
+  if (!hexEquals(action.moveTo, unit.position)) {
+    const moved = moveUnit(nextState, unitId, action.moveTo);
+    if (moved.moved) {
+      nextState = moved.state;
+    }
+  }
+
+  if (action.kind === 'move_and_attack' && nextState.winner === null) {
+    const attacked = attackUnit(
+      nextState,
+      unitId,
+      action.targetId,
+      action.weaponId,
+      injectedRng,
+    );
+    nextState = attacked.state;
+  }
+
+  return { state: nextState, action };
+}
+
+/**
+ * Recruit one unit for the active AI faction if it owns an empty castle hex
+ * and has enough gold. Picks whichever core class it currently has the fewest of.
+ */
+export function stepAiRecruit(state: GameState): AiStepResult {
+  if (state.winner !== null) {
+    return { state, action: null };
+  }
+
+  const faction = state.activeFaction;
+  const emptyCastles = getRecruitableCastleHexes(state, faction);
+  if (emptyCastles.length === 0) {
+    return { state, action: null };
+  }
+
+  const gold = state.gold[faction];
+  const recruitIds = getRecruitableUnitIds(state, faction);
+  const affordable = recruitIds.filter(
+    (id) => UNIT_TEMPLATES[id].cost <= gold,
+  );
+  if (affordable.length === 0) {
+    return { state, action: null };
+  }
+
+  // Pick the affordable unit type with the lowest current count for balanced army
+  const counts = new Map<string, number>();
+  for (const u of state.units) {
+    if (u.faction === faction) {
+      counts.set(u.typeId, (counts.get(u.typeId) ?? 0) + 1);
+    }
+  }
+  const chosenType = [...affordable].sort(
+    (a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0),
+  )[0];
+
+  // Pick the empty castle hex closest to enemies
+  const enemies = state.units.filter((u) => u.faction !== faction);
+  const castleCoord =
+    enemies.length > 0
+      ? [...emptyCastles].sort(
+          (a, b) =>
+            getNearestEnemyDistance(a, enemies) -
+            getNearestEnemyDistance(b, enemies),
+        )[0]
+      : emptyCastles[0];
+
+  const res = recruitUnit(state, chosenType, castleCoord);
+  if (!res.recruitedUnit) {
+    return { state, action: null };
+  }
+
+  return {
+    state: res.state,
+    action: {
+      kind: 'recruit',
+      unitId: res.recruitedUnit.id,
+      templateId: chosenType,
+      castleCoord,
+      score: 50,
+    },
+  };
+}
+
+/**
+ * Execute an entire AI turn: act with every ready unit of `state.activeFaction`,
+ * recruit reinforcements at empty castles if affordable, then automatically end the turn.
+ */
+export function runAiTurn(
+  state: GameState,
+  injectedRng?: Rng,
+): AiTurnResult {
+  if (state.winner !== null) {
+    return { state, actions: [] };
+  }
+
+  const aiFaction = state.activeFaction;
+  const unitOrder = state.units
+    .filter((u) => u.faction === aiFaction && !u.hasAttacked)
+    .map((u) => u.id);
+
+  let current = state;
+  const actions: AiAction[] = [];
+
+  for (const unitId of unitOrder) {
+    if (current.winner !== null) {
+      break;
+    }
+    const stillAlive = current.units.some((u) => u.id === unitId);
+    if (!stillAlive) {
+      continue;
+    }
+    const step = stepAiUnit(current, unitId, injectedRng);
+    current = step.state;
+    if (step.action) {
+      actions.push(step.action);
+    }
+  }
+
+  // Recruit at empty castles while AI has gold & free slots
+  while (current.winner === null) {
+    const recruitStep = stepAiRecruit(current);
+    if (!recruitStep.action) {
+      break;
+    }
+    current = recruitStep.state;
+    actions.push(recruitStep.action);
+  }
+
+  if (current.winner === null) {
+    current = endTurn(current);
+  }
+
+  return { state: current, actions };
+}

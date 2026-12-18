@@ -1,0 +1,535 @@
+/**
+ * Pure TypeScript Wesnoth Combat Engine & Exact Prediction Calculator
+ * (Strictly no DOM / window / document / Canvas dependencies)
+ *
+ * NOTE: Terrain `defense` is EVASION rate (%).
+ * E.g. defense = 60 => attacker hitChance = 40%.
+ */
+
+import { getHitChanceFromDefense } from './map';
+import type { PathUnit } from './pathfinding';
+import type { Rng } from './rng';
+
+export type WeaponRange = 'melee' | 'ranged';
+export type DamageType = 'blade' | 'pierce' | 'impact' | 'fire';
+export type WeaponSpecial = 'magical' | 'marksman' | 'poison' | 'berserk';
+export type UnitAbility = 'heals';
+export type Alignment = 'lawful' | 'neutral' | 'chaotic';
+export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
+
+export interface Weapon {
+  readonly id: string;
+  readonly name: string;
+  readonly damage: number;
+  readonly strikes: number;
+  readonly range: WeaponRange;
+  readonly type: DamageType;
+  readonly specials?: readonly WeaponSpecial[];
+}
+
+export type ResistanceMap = Readonly<Partial<Record<DamageType, number>>>;
+
+export interface CombatUnit extends PathUnit {
+  readonly typeId: string;
+  readonly alignment: Alignment;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly hasAttacked: boolean;
+  readonly weapons: readonly Weapon[];
+  readonly resistances?: ResistanceMap;
+  readonly abilities?: readonly UnitAbility[];
+  readonly poisoned?: boolean;
+}
+
+export interface CombatSidePrediction {
+  readonly canStrike: boolean;
+  readonly weapon: Weapon | null;
+  readonly damagePerStrike: number;
+  readonly strikes: number;
+  /** Hit chance (%) = 100 - opponent terrain defense */
+  readonly hitChance: number;
+  /** Opponent terrain defense (evasion %) */
+  readonly targetDefense: number;
+  /** Time of day percentage bonus: -25, 0, or +25 */
+  readonly timeOfDayBonus: number;
+  /** Target resistance percentage against this weapon's damage type */
+  readonly targetResistance: number;
+  /** Raw expected total damage = damagePerStrike * strikes * (hitChance / 100) */
+  readonly expectedTotalDamage: number;
+  /** Survival-adjusted expected damage accounting for early death halting strikes */
+  readonly expectedEffectiveDamage: number;
+  /** Exact probability (0..100%) of killing the opponent during this exchange */
+  readonly killChance: number;
+}
+
+export interface CombatPrediction {
+  readonly timeOfDay: TimeOfDay;
+  readonly attacker: CombatSidePrediction;
+  readonly defender: CombatSidePrediction;
+}
+
+export interface StrikeLog {
+  readonly actor: 'attacker' | 'defender';
+  readonly actorName: string;
+  readonly weaponName: string;
+  readonly hit: boolean;
+  readonly damage: number;
+  readonly targetHpAfter: number;
+}
+
+export interface CombatResolution {
+  readonly prediction: CombatPrediction;
+  readonly strikes: readonly StrikeLog[];
+  readonly attackerHpBefore: number;
+  readonly attackerHpAfter: number;
+  readonly defenderHpBefore: number;
+  readonly defenderHpAfter: number;
+  readonly totalDamageToDefender: number;
+  readonly totalDamageToAttacker: number;
+  readonly attackerKilled: boolean;
+  readonly defenderKilled: boolean;
+  readonly attackerPoisoned: boolean;
+  readonly defenderPoisoned: boolean;
+}
+
+export const BERSERK_MAX_ROUNDS = 5;
+
+export const WEAPON_SPECIAL_LABELS: Readonly<Record<WeaponSpecial, string>> = {
+  magical: '魔法70%',
+  marksman: '神射60%',
+  poison: '劇毒',
+  berserk: '狂暴',
+};
+
+export function hasWeaponSpecial(
+  weapon: Weapon | null | undefined,
+  special: WeaponSpecial,
+): boolean {
+  return Boolean(weapon?.specials?.includes(special));
+}
+
+/**
+ * Compute effective hit chance (%) accounting for terrain defense and weapon specials:
+ * - `magical`: always 70% hit chance regardless of terrain defense
+ * - `marksman` (on offense): minimum 60% hit chance
+ */
+export function calculateEffectiveHitChance(
+  targetDefense: number,
+  weapon: Weapon | null,
+  isOffense: boolean,
+): number {
+  if (!weapon) {
+    return 0;
+  }
+  if (hasWeaponSpecial(weapon, 'magical')) {
+    return 70;
+  }
+  const baseHit = getHitChanceFromDefense(targetDefense);
+  if (isOffense && hasWeaponSpecial(weapon, 'marksman')) {
+    return Math.max(60, baseHit);
+  }
+  return baseHit;
+}
+
+export const TIME_OF_DAY_ORDER: readonly TimeOfDay[] = [
+  'dawn',
+  'day',
+  'dusk',
+  'night',
+] as const;
+
+export const TIME_OF_DAY_LABELS: Readonly<Record<TimeOfDay, string>> = {
+  dawn: '黎明',
+  day: '白天',
+  dusk: '黃昏',
+  night: '黑夜',
+};
+
+export const ALIGNMENT_LABELS: Readonly<Record<Alignment, string>> = {
+  lawful: '守序',
+  neutral: '中立',
+  chaotic: '混亂',
+};
+
+export const RANGE_LABELS: Readonly<Record<WeaponRange, string>> = {
+  melee: '近戰',
+  ranged: '遠程',
+};
+
+/**
+ * Return Wesnoth time-of-day damage modifier in percent (-25, 0, or +25).
+ */
+export function getTimeOfDayBonus(
+  alignment: Alignment,
+  timeOfDay: TimeOfDay,
+): number {
+  if (alignment === 'neutral' || timeOfDay === 'dawn' || timeOfDay === 'dusk') {
+    return 0;
+  }
+  if (alignment === 'lawful') {
+    return timeOfDay === 'day' ? 25 : -25;
+  }
+  // chaotic
+  return timeOfDay === 'night' ? 25 : -25;
+}
+
+/**
+ * Compute modified damage per strike after Time of Day bonus and target resistance.
+ * Minimum 1 damage if baseDamage > 0.
+ */
+export function calculateModifiedDamage(
+  baseDamage: number,
+  alignment: Alignment,
+  timeOfDay: TimeOfDay,
+  targetResistance = 0,
+): number {
+  if (baseDamage <= 0) {
+    return 0;
+  }
+  const todBonus = getTimeOfDayBonus(alignment, timeOfDay);
+  const todMultiplier = (100 + todBonus) / 100;
+  const resistanceMultiplier = (100 - targetResistance) / 100;
+  const scaled = Math.round(baseDamage * todMultiplier * resistanceMultiplier);
+  return Math.max(1, scaled);
+}
+
+/**
+ * Select the defender's best retaliation weapon matching the attacker's range.
+ * Returns null if the defender has no weapon of that range (cannot retaliate).
+ */
+export function selectDefenderWeapon(
+  defender: CombatUnit,
+  range: WeaponRange,
+): Weapon | null {
+  const matching = defender.weapons.filter((w) => w.range === range);
+  if (matching.length === 0) {
+    return null;
+  }
+  let best = matching[0];
+  for (let i = 1; i < matching.length; i++) {
+    if (matching[i].damage * matching[i].strikes > best.damage * best.strikes) {
+      best = matching[i];
+    }
+  }
+  return best;
+}
+
+function roundToTwo(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Compute exact kill chances & survival-adjusted expected damage via
+ * dynamic programming over alternating strikes.
+ */
+function computeExactExchangeStats(
+  attackerHp: number,
+  defenderHp: number,
+  atkDmg: number,
+  atkStrikes: number,
+  atkHitPct: number,
+  defDmg: number,
+  defStrikes: number,
+  defHitPct: number,
+  exchangeRounds = 1,
+): {
+  attackerKillChance: number;
+  defenderKillChance: number;
+  expectedEffectiveDamageToDefender: number;
+  expectedEffectiveDamageToAttacker: number;
+} {
+  const startA = Math.max(0, Math.floor(attackerHp));
+  const startD = Math.max(0, Math.floor(defenderHp));
+
+  // State map keyed by (aHp * (startD + 1) + dHp) -> probability
+  const stride = startD + 1;
+  let dist = new Map<number, number>();
+  dist.set(startA * stride + startD, 1);
+
+  const pAtkHit = Math.max(0, Math.min(1, atkHitPct / 100));
+  const pDefHit = Math.max(0, Math.min(1, defHitPct / 100));
+  const rounds = Math.max(atkStrikes, defStrikes);
+
+  const stepStrike = (
+    current: Map<number, number>,
+    actor: 'attacker' | 'defender',
+    dmg: number,
+    pHit: number,
+  ): Map<number, number> => {
+    const next = new Map<number, number>();
+    const add = (key: number, prob: number) => {
+      if (prob <= 0) return;
+      next.set(key, (next.get(key) ?? 0) + prob);
+    };
+
+    for (const [key, prob] of current.entries()) {
+      const aHp = Math.floor(key / stride);
+      const dHp = key % stride;
+
+      // Exchange already ended if either unit is dead
+      if (aHp <= 0 || dHp <= 0) {
+        add(key, prob);
+        continue;
+      }
+
+      if (actor === 'attacker') {
+        const nextDHp = Math.max(0, dHp - dmg);
+        add(aHp * stride + nextDHp, prob * pHit);
+        add(key, prob * (1 - pHit));
+      } else {
+        const nextAHp = Math.max(0, aHp - dmg);
+        add(nextAHp * stride + dHp, prob * pHit);
+        add(key, prob * (1 - pHit));
+      }
+    }
+    return next;
+  };
+
+  for (let ex = 0; ex < exchangeRounds; ex++) {
+    for (let i = 0; i < rounds; i++) {
+      if (i < atkStrikes) {
+        dist = stepStrike(dist, 'attacker', atkDmg, pAtkHit);
+      }
+      if (i < defStrikes) {
+        dist = stepStrike(dist, 'defender', defDmg, pDefHit);
+      }
+    }
+  }
+
+  let attackerKillProb = 0;
+  let defenderKillProb = 0;
+  let expectedEndA = 0;
+  let expectedEndD = 0;
+
+  for (const [key, prob] of dist.entries()) {
+    const aHp = Math.floor(key / stride);
+    const dHp = key % stride;
+    if (dHp === 0) {
+      attackerKillProb += prob;
+    }
+    if (aHp === 0) {
+      defenderKillProb += prob;
+    }
+    expectedEndA += aHp * prob;
+    expectedEndD += dHp * prob;
+  }
+
+  return {
+    attackerKillChance: roundToTwo(attackerKillProb * 100),
+    defenderKillChance: roundToTwo(defenderKillProb * 100),
+    expectedEffectiveDamageToDefender: roundToTwo(startD - expectedEndD),
+    expectedEffectiveDamageToAttacker: roundToTwo(startA - expectedEndA),
+  };
+}
+
+export interface PredictCombatParams {
+  readonly attacker: CombatUnit;
+  readonly defender: CombatUnit;
+  readonly attackerWeapon: Weapon;
+  /** Attacker's standing terrain defense (evasion %) */
+  readonly attackerDefense: number;
+  /** Defender's standing terrain defense (evasion %) */
+  readonly defenderDefense: number;
+  readonly timeOfDay: TimeOfDay;
+}
+
+/**
+ * Predict combat outcomes (per-strike damage, hit chance, expected damage, kill chance)
+ * without mutating state or consuming RNG.
+ */
+export function predictCombat(params: PredictCombatParams): CombatPrediction {
+  const {
+    attacker,
+    defender,
+    attackerWeapon,
+    attackerDefense,
+    defenderDefense,
+    timeOfDay,
+  } = params;
+
+  const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
+
+  const atkTodBonus = getTimeOfDayBonus(attacker.alignment, timeOfDay);
+  const defResVsAtk = defender.resistances?.[attackerWeapon.type] ?? 0;
+  const atkDamage = calculateModifiedDamage(
+    attackerWeapon.damage,
+    attacker.alignment,
+    timeOfDay,
+    defResVsAtk,
+  );
+  const atkHitChance = calculateEffectiveHitChance(
+    defenderDefense,
+    attackerWeapon,
+    true,
+  );
+  const atkRawExpected = roundToTwo(
+    atkDamage * attackerWeapon.strikes * (atkHitChance / 100),
+  );
+
+  const defTodBonus = getTimeOfDayBonus(defender.alignment, timeOfDay);
+  const atkResVsDef = defenderWeapon
+    ? (attacker.resistances?.[defenderWeapon.type] ?? 0)
+    : 0;
+  const defDamage = defenderWeapon
+    ? calculateModifiedDamage(
+        defenderWeapon.damage,
+        defender.alignment,
+        timeOfDay,
+        atkResVsDef,
+      )
+    : 0;
+  const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
+  const defHitChance = calculateEffectiveHitChance(
+    attackerDefense,
+    defenderWeapon,
+    false,
+  );
+  const defRawExpected = roundToTwo(
+    defDamage * defStrikes * (defHitChance / 100),
+  );
+
+  const isBerserk =
+    hasWeaponSpecial(attackerWeapon, 'berserk') ||
+    hasWeaponSpecial(defenderWeapon, 'berserk');
+  const exchangeRounds = isBerserk ? BERSERK_MAX_ROUNDS : 1;
+
+  const exact = computeExactExchangeStats(
+    attacker.hp,
+    defender.hp,
+    atkDamage,
+    attackerWeapon.strikes,
+    atkHitChance,
+    defDamage,
+    defStrikes,
+    defHitChance,
+    exchangeRounds,
+  );
+
+  return {
+    timeOfDay,
+    attacker: {
+      canStrike: attackerWeapon.strikes > 0,
+      weapon: attackerWeapon,
+      damagePerStrike: atkDamage,
+      strikes: attackerWeapon.strikes,
+      hitChance: atkHitChance,
+      targetDefense: defenderDefense,
+      timeOfDayBonus: atkTodBonus,
+      targetResistance: defResVsAtk,
+      expectedTotalDamage: atkRawExpected,
+      expectedEffectiveDamage: exact.expectedEffectiveDamageToDefender,
+      killChance: exact.attackerKillChance,
+    },
+    defender: {
+      canStrike: defenderWeapon !== null && defStrikes > 0,
+      weapon: defenderWeapon,
+      damagePerStrike: defDamage,
+      strikes: defStrikes,
+      hitChance: defHitChance,
+      targetDefense: attackerDefense,
+      timeOfDayBonus: defTodBonus,
+      targetResistance: atkResVsDef,
+      expectedTotalDamage: defRawExpected,
+      expectedEffectiveDamage: exact.expectedEffectiveDamageToAttacker,
+      killChance: exact.defenderKillChance,
+    },
+  };
+}
+
+/**
+ * Resolve a combat exchange using an injectable Seeded RNG.
+ * Strikes alternate: attacker -> defender -> attacker -> defender...
+ * Combat stops immediately if either unit reaches 0 HP.
+ */
+export function resolveCombat(
+  params: PredictCombatParams,
+  rng: Rng,
+): CombatResolution {
+  const prediction = predictCombat(params);
+  const { attacker, defender } = params;
+
+  let attackerHp = attacker.hp;
+  let defenderHp = defender.hp;
+  let attackerPoisoned = Boolean(attacker.poisoned);
+  let defenderPoisoned = Boolean(defender.poisoned);
+  const strikes: StrikeLog[] = [];
+
+  const isBerserk =
+    hasWeaponSpecial(prediction.attacker.weapon, 'berserk') ||
+    hasWeaponSpecial(prediction.defender.weapon, 'berserk');
+  const exchangeRounds = isBerserk ? BERSERK_MAX_ROUNDS : 1;
+  const atkInflictsPoison = hasWeaponSpecial(prediction.attacker.weapon, 'poison');
+  const defInflictsPoison = hasWeaponSpecial(prediction.defender.weapon, 'poison');
+
+  const totalRounds = Math.max(
+    prediction.attacker.strikes,
+    prediction.defender.strikes,
+  );
+
+  for (let ex = 0; ex < exchangeRounds; ex++) {
+    if (attackerHp <= 0 || defenderHp <= 0) {
+      break;
+    }
+
+    for (let i = 0; i < totalRounds; i++) {
+      if (attackerHp <= 0 || defenderHp <= 0) {
+        break;
+      }
+
+      // Attacker strike
+      if (i < prediction.attacker.strikes && prediction.attacker.weapon) {
+        const hit = rng.rollPercent(prediction.attacker.hitChance);
+        const damage = hit ? prediction.attacker.damagePerStrike : 0;
+        defenderHp = Math.max(0, defenderHp - damage);
+        if (hit && atkInflictsPoison && defenderHp > 0) {
+          defenderPoisoned = true;
+        }
+        strikes.push({
+          actor: 'attacker',
+          actorName: attacker.name,
+          weaponName: prediction.attacker.weapon.name,
+          hit,
+          damage,
+          targetHpAfter: defenderHp,
+        });
+      }
+
+      if (defenderHp <= 0) {
+        break;
+      }
+
+      // Defender retaliation (only if same-range weapon exists)
+      if (i < prediction.defender.strikes && prediction.defender.weapon) {
+        const hit = rng.rollPercent(prediction.defender.hitChance);
+        const damage = hit ? prediction.defender.damagePerStrike : 0;
+        attackerHp = Math.max(0, attackerHp - damage);
+        if (hit && defInflictsPoison && attackerHp > 0) {
+          attackerPoisoned = true;
+        }
+        strikes.push({
+          actor: 'defender',
+          actorName: defender.name,
+          weaponName: prediction.defender.weapon.name,
+          hit,
+          damage,
+          targetHpAfter: attackerHp,
+        });
+      }
+    }
+  }
+
+  return {
+    prediction,
+    strikes,
+    attackerHpBefore: attacker.hp,
+    attackerHpAfter: attackerHp,
+    defenderHpBefore: defender.hp,
+    defenderHpAfter: defenderHp,
+    totalDamageToDefender: attacker.hp >= 0 ? defender.hp - defenderHp : 0,
+    totalDamageToAttacker: attacker.hp - attackerHp,
+    attackerKilled: attackerHp <= 0,
+    defenderKilled: defenderHp <= 0,
+    attackerPoisoned: attackerHp > 0 && attackerPoisoned,
+    defenderPoisoned: defenderHp > 0 && defenderPoisoned,
+  };
+}

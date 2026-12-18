@@ -1,0 +1,261 @@
+{
+  "spearman": {
+    "typeId": "spearman",
+    "name": "長矛兵",
+    "race": "human",
+    "level": 1,
+    "cost": 14,
+    "alignment": "lawful",
+    "maxHp": 36,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "spear", "name": "長矛", "damage": 7, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "javelin", "name": "標槍", "damage": 6, "strikes": 1, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "pierce": 0, "blade": 0, "impact": 0 }
+  },
+  "bowman": {
+    "typeId": "bowman",
+    "name": "弓箭手",
+    "race": "human",
+    "level": 1,
+    "cost": 15,
+    "alignment": "lawful",
+    "maxHp": 33,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "short-sword", "name": "短劍", "damage": 4, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "longbow", "name": "長弓", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "pierce": 0, "blade": 0, "impact": 0 }
+  },
+  "cavalryman": {
+    "typeId": "cavalryman",
+    "name": "騎兵",
+    "race": "human",
+    "level": 1,
+    "cost": 17,
+    "alignment": "lawful",
+    "maxHp": 34,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "sword", "name": "馬刀", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" }
+    ],
+    "resistances": { "blade": 20, "pierce": -20, "impact": 20 }
+  },
+  "elvish-fighter": {
+    "typeId": "elvish-fighter",
+    "name": "精靈戰士",
+    "race": "elf",
+    "level": 1,
+    "cost": 14,
+    "alignment": "neutral",
+    "maxHp": 33,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "elven-sword", "name": "精靈劍", "damage": 5, "strikes": 4, "range": "melee", "type": "blade" },
+      { "id": "elven-shortbow", "name": "輕弓", "damage": 3, "strikes": 3, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "elvish-archer": {
+    "typeId": "elvish-archer",
+    "name": "精靈弓手",
+    "race": "elf",
+    "level": 1,
+    "cost": 17,
+    "alignment": "neutral",
+    "maxHp": 29,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "dagger", "name": "短刀", "damage": 5, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "elven-bow", "name": "精靈弓", "damage": 5, "strikes": 4, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "elvish-scout": {
+    "typeId": "elvish-scout",
+    "name": "精靈斥候",
+    "race": "elf",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 32,
+    "maxMoves": 8,
+    "weapons": [
+      { "id": "scout-sword", "name": "精靈劍", "damage": 4, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "scout-bow", "name": "獵弓", "damage": 6, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": -10, "impact": 0 }
+  },
+  "orc-grunt": {
+    "typeId": "orc-grunt",
+    "name": "獸人衛兵",
+    "race": "orc",
+    "level": 1,
+    "cost": 12,
+    "alignment": "chaotic",
+    "maxHp": 42,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "greatsword", "name": "巨劍", "damage": 9, "strikes": 2, "range": "melee", "type": "blade" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "orc-archer": {
+    "typeId": "orc-archer",
+    "name": "獸人弓手",
+    "race": "orc",
+    "level": 1,
+    "cost": 14,
+    "alignment": "chaotic",
+    "maxHp": 32,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "orc-dagger", "name": "匕首", "damage": 3, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "fire-bow", "name": "火箭", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "wolf-rider": {
+    "typeId": "wolf-rider",
+    "name": "狼騎兵",
+    "race": "orc",
+    "level": 1,
+    "cost": 17,
+    "alignment": "chaotic",
+    "maxHp": 32,
+    "maxMoves": 8,
+    "weapons": [
+      { "id": "fangs", "name": "狼牙", "damage": 5, "strikes": 3, "range": "melee", "type": "blade" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "goblin-peasant": {
+    "typeId": "goblin-peasant",
+    "name": "哥布林農夫",
+    "race": "orc",
+    "level": 0,
+    "cost": 8,
+    "alignment": "chaotic",
+    "maxHp": 20,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "pitchfork", "name": "草叉", "damage": 5, "strikes": 2, "range": "melee", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "dwarvish-fighter": {
+    "typeId": "dwarvish-fighter",
+    "name": "矮人戰士",
+    "race": "dwarf",
+    "level": 1,
+    "cost": 16,
+    "alignment": "neutral",
+    "maxHp": 38,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "battle-axe", "name": "戰斧", "damage": 7, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "war-hammer", "name": "戰鎚", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20 }
+  },
+  "dwarvish-thunderer": {
+    "typeId": "dwarvish-thunderer",
+    "name": "矮人火槍",
+    "race": "dwarf",
+    "level": 1,
+    "cost": 17,
+    "alignment": "neutral",
+    "maxHp": 34,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "dwarf-dagger", "name": "短刀", "damage": 6, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "thunderstick", "name": "雷鳴槍", "damage": 18, "strikes": 1, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20 }
+  },
+  "dwarvish-guardsman": {
+    "typeId": "dwarvish-guardsman",
+    "name": "矮人盾衛",
+    "race": "dwarf",
+    "level": 1,
+    "cost": 19,
+    "alignment": "neutral",
+    "maxHp": 42,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "guard-spear", "name": "重矛", "damage": 5, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "guard-javelin", "name": "投矛", "damage": 5, "strikes": 1, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20 }
+  },
+  "mage": {
+    "typeId": "mage",
+    "name": "皇家法師",
+    "race": "human",
+    "unique": true,
+    "specialSummary": "魔法必中 70%（無視森林／丘陵閃避）",
+    "level": 1,
+    "cost": 20,
+    "alignment": "lawful",
+    "maxHp": 24,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "staff", "name": "法杖", "damage": 5, "strikes": 1, "range": "melee", "type": "impact" },
+      { "id": "fireball", "name": "火球術", "damage": 7, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 0 }
+  },
+  "elvish-shaman": {
+    "typeId": "elvish-shaman",
+    "name": "精靈薩滿",
+    "race": "elf",
+    "unique": true,
+    "specialSummary": "鄰格治療 +4 HP 並解除友軍中毒",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 16,
+    "alignment": "neutral",
+    "maxHp": 26,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "shaman-staff", "name": "木杖", "damage": 3, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "entangle", "name": "藤蔓纏繞", "damage": 3, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "orc-assassin": {
+    "typeId": "orc-assassin",
+    "name": "獸人刺客",
+    "race": "orc",
+    "unique": true,
+    "specialSummary": "飛刀保底 60% 命中並附加劇毒（每回合 -8 HP）",
+    "level": 1,
+    "cost": 17,
+    "alignment": "chaotic",
+    "maxHp": 26,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "assassin-dagger", "name": "短刃", "damage": 6, "strikes": 1, "range": "melee", "type": "blade" },
+      { "id": "throwing-knives", "name": "毒飛刀", "damage": 3, "strikes": 3, "range": "ranged", "type": "blade", "specials": ["marksman", "poison"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "dwarvish-ulfserker": {
+    "typeId": "dwarvish-ulfserker",
+    "name": "矮人狂戰",
+    "race": "dwarf",
+    "unique": true,
+    "specialSummary": "狂暴死戰（近戰連續交鋒至多 5 輪直到一方倒下）",
+    "level": 1,
+    "cost": 19,
+    "alignment": "neutral",
+    "maxHp": 34,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "berserker-frenzy", "name": "狂暴戰斧", "damage": 4, "strikes": 4, "range": "melee", "type": "blade", "specials": ["berserk"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  }
+}

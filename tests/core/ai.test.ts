@@ -1,0 +1,209 @@
+import { describe, expect, it } from 'vitest';
+import { chooseBestUnitAction, runAiTurn, stepAiRecruit } from '../../src/core/ai';
+import { hexKey } from '../../src/core/hex';
+import { createMapFromAscii } from '../../src/core/map';
+import { createFixedRng } from '../../src/core/rng';
+import {
+  DEFAULT_FACTION_MATCHUP,
+  buildDefaultCastleOwners,
+  createGameUnit,
+  type GameState,
+} from '../../src/core/state';
+import { parseWmlUnits } from '../../src/core/wml';
+
+function makeAiState(overrides: Partial<GameState> & Pick<GameState, 'map' | 'units'>): GameState {
+  return {
+    turn: 1,
+    activeFaction: 'enemy',
+    factions: DEFAULT_FACTION_MATCHUP,
+    timeOfDay: 'night',
+    villageOwners: {},
+    castleOwners: buildDefaultCastleOwners(overrides.map),
+    gold: { player: 20, enemy: 0 },
+    nextUnitSeq: 1,
+    winner: null,
+    rngSeed: 10,
+    log: [],
+    ...overrides,
+  };
+}
+
+describe('Scoring AI decision making', () => {
+  it('prioritizes capturing a reachable unowned village when no enemy is in attack range', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGVGGG',
+      'GGGGGG',
+    ]);
+    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 0, row: 1 }, {
+      alignment: 'chaotic',
+    });
+    const farPlayer = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 });
+
+    const state = makeAiState({ map, units: [aiUnit, farPlayer] });
+
+    const action = chooseBestUnitAction(state, 'e1');
+    expect(action).not.toBeNull();
+    expect(action?.kind).toBe('move');
+    if (action?.kind === 'move') {
+      expect(action.moveTo).toEqual({ col: 2, row: 1 });
+    }
+  });
+
+  it('prioritizes killing a low-HP target and prefers unretaliated ranged attacks', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const aiArcher = createGameUnit('e-bow', 'bowman', 'enemy', { col: 2, row: 0 }, {
+      alignment: 'chaotic',
+    });
+    const lowHpCavalry = createGameUnit('p-low', 'cavalryman', 'player', { col: 3, row: 0 }, {
+      hp: 6,
+    });
+    const healthyBowman = createGameUnit('p-full', 'bowman', 'player', { col: 1, row: 0 }, {
+      hp: 33,
+    });
+
+    const state = makeAiState({
+      map,
+      units: [aiArcher, lowHpCavalry, healthyBowman],
+      rngSeed: 20,
+    });
+
+    const action = chooseBestUnitAction(state, 'e-bow');
+    expect(action?.kind).toBe('move_and_attack');
+    if (action?.kind === 'move_and_attack') {
+      expect(action.targetId).toBe('p-low');
+      expect(action.weaponId).toBe('longbow');
+    }
+  });
+
+  it('retreats a critically wounded AI unit onto a healing village/castle instead of idling', () => {
+    const map = createMapFromAscii([
+      'CGGGGG',
+      'GGGGGG',
+    ]);
+    const woundedAi = createGameUnit('e1', 'spearman', 'enemy', { col: 2, row: 0 }, {
+      hp: 8,
+      alignment: 'chaotic',
+    });
+    const healthyPlayer = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 }, {
+      hp: 36,
+    });
+
+    const state = makeAiState({
+      map,
+      units: [woundedAi, healthyPlayer],
+      timeOfDay: 'day',
+      rngSeed: 30,
+    });
+
+    const action = chooseBestUnitAction(state, 'e1');
+    expect(action?.kind).toBe('move');
+    if (action?.kind === 'move') {
+      expect(action.moveTo).toEqual({ col: 0, row: 0 });
+    }
+  });
+
+  it('recruits reinforcements at empty friendly castle when AI has sufficient gold', () => {
+    const map = createMapFromAscii([
+      'CGGGGC',
+      'GGGGGG',
+    ]);
+    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 4, row: 0 }, {
+      alignment: 'chaotic',
+    });
+    const playerUnit = createGameUnit('p1', 'spearman', 'player', { col: 1, row: 1 });
+
+    const state = makeAiState({
+      map,
+      units: [aiUnit, playerUnit],
+      gold: { player: 20, enemy: 18 },
+    });
+
+    const step = stepAiRecruit(state);
+    expect(step.action?.kind).toBe('recruit');
+    expect(step.state.units.filter((u) => u.faction === 'enemy')).toHaveLength(2);
+    expect(step.state.gold.enemy).toBeLessThan(18);
+  });
+
+  it('executes full AI turn and automatically ends turn back to player', () => {
+    const map = createMapFromAscii([
+      'GGVGGG',
+      'GGGGGG',
+    ]);
+    const aiUnit = createGameUnit('e1', 'spearman', 'enemy', { col: 0, row: 0 }, {
+      alignment: 'chaotic',
+    });
+    const playerUnit = createGameUnit('p1', 'spearman', 'player', { col: 5, row: 1 });
+
+    const state = makeAiState({
+      map,
+      units: [aiUnit, playerUnit],
+      timeOfDay: 'dawn',
+      rngSeed: 40,
+    });
+
+    const res = runAiTurn(state, createFixedRng([0.1]));
+    expect(res.actions).toHaveLength(1);
+    expect(res.state.villageOwners[hexKey({ col: 2, row: 0 })]).toBe('enemy');
+    expect(res.state.activeFaction).toBe('player');
+    expect(res.state.turn).toBe(2);
+    expect(res.state.timeOfDay).toBe('day');
+  });
+});
+
+describe('WML (.cfg) unit parser', () => {
+  it('parses Wesnoth [unit_type] blocks with attacks and resistance conversion', () => {
+    const sampleCfg = `
+[unit_type]
+    id=Heavy Infantryman
+    name= _ "Heavy Infantryman"
+    level=1
+    alignment=lawful
+    hitpoints=38
+    movement=4
+    [resistance]
+        blade=60
+        pierce=70
+        impact=90
+    [/resistance]
+    [attack]
+        name=mace
+        description=_"mace"
+        type=impact
+        range=melee
+        damage=11
+        number=2
+    [/attack]
+[/unit_type]
+`;
+
+    const parsed = parseWmlUnits(sampleCfg);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual({
+      typeId: 'heavy-infantryman',
+      name: 'Heavy Infantryman',
+      level: 1,
+      alignment: 'lawful',
+      maxHp: 38,
+      maxMoves: 4,
+      weapons: [
+        {
+          id: 'mace',
+          name: 'mace',
+          damage: 11,
+          strikes: 2,
+          range: 'melee',
+          type: 'impact',
+        },
+      ],
+      resistances: {
+        blade: 40,
+        pierce: 30,
+        impact: 10,
+      },
+    });
+  });
+});

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Globe,
   Github,
@@ -18,6 +18,8 @@ import ExperienceCard from './components/ExperienceCard';
 import TodoList from './components/TodoList';
 import DnsMonitor from './components/DnsMonitor';
 import Icon from './components/Icon';
+
+const WesnothView = lazy(() => import('./ui/WesnothView'));
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('about');
@@ -162,6 +164,18 @@ const App: React.FC = () => {
         return <TodoList />;
       case 'dns-monitor':
         return <DnsMonitor />;
+      case 'wesnoth':
+        return (
+          <Suspense
+            fallback={
+              <section className="pt-28 pb-20 px-6 bg-ivory text-center text-slate-500">
+                載入六角戰棋模組中...
+              </section>
+            }
+          >
+            <WesnothView />
+          </Suspense>
+        );
       default:
         return null;
     }
@@ -183,6 +197,7 @@ const App: React.FC = () => {
             <button onClick={() => handleTabClick('philosophy')} className={`hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
             <button onClick={() => handleTabClick('todo')} className={`hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
             <button onClick={() => handleTabClick('dns-monitor')} className={`hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
+            <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
           </div>
           <div className="flex items-center">
             <a href="mailto:liuchangli0107@gmail.com" className="hidden md:block bg-sky-500 text-white px-5 py-2 rounded-full text-sm font-semibold hover:bg-sky-600 transition-all shadow-sm shadow-sky-900/40">
@@ -205,6 +220,7 @@ const App: React.FC = () => {
               <button onClick={() => handleTabClick('philosophy')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
               <button onClick={() => handleTabClick('todo')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
               <button onClick={() => handleTabClick('dns-monitor')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
+              <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
               <a href="mailto:liuchangli0107@gmail.com" className="bg-sky-500 text-white px-5 py-2 rounded-full text-sm font-semibold hover:bg-sky-600 transition-all shadow-sm text-center shadow-sky-900/40">
                 聯繫我
               </a>

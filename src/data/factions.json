@@ -1,0 +1,72 @@
+{
+  "races": {
+    "human": {
+      "id": "human",
+      "name": "人類",
+      "traitSummary": "全地形均衡、騎兵機動高",
+      "terrainOverrides": {}
+    },
+    "elf": {
+      "id": "elf",
+      "name": "精靈",
+      "traitSummary": "森林移動僅耗 1、森林閃避 70%",
+      "terrainOverrides": {
+        "forest": { "moveCost": 1, "defense": 70 }
+      }
+    },
+    "orc": {
+      "id": "orc",
+      "name": "獸人",
+      "traitSummary": "丘陵移動僅耗 1、丘陵閃避 60%",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1, "defense": 60 }
+      }
+    },
+    "dwarf": {
+      "id": "dwarf",
+      "name": "矮人",
+      "traitSummary": "丘陵移動僅耗 1、丘陵閃避 70%、重甲抗性",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1, "defense": 70 }
+      }
+    }
+  },
+  "factions": {
+    "loyalists": {
+      "id": "loyalists",
+      "name": "皇家軍團",
+      "raceId": "human",
+      "alignment": "lawful",
+      "description": "守序人類正規軍，白天作戰 +25%，步弓騎配搭均衡。",
+      "recruitIds": ["spearman", "bowman", "cavalryman", "mage"],
+      "starterIds": ["spearman", "bowman", "cavalryman"]
+    },
+    "rebels": {
+      "id": "rebels",
+      "name": "反抗軍",
+      "raceId": "elf",
+      "alignment": "neutral",
+      "description": "森林精靈聯軍，不受晝夜影響，森林中極難命中且暢行無阻。",
+      "recruitIds": ["elvish-fighter", "elvish-archer", "elvish-scout", "elvish-shaman"],
+      "starterIds": ["elvish-fighter", "elvish-archer", "elvish-scout"]
+    },
+    "northerners": {
+      "id": "northerners",
+      "name": "北方部落",
+      "raceId": "orc",
+      "alignment": "chaotic",
+      "description": "混亂獸人部落，黑夜爆發 +25%，低價高血量近戰壓制。",
+      "recruitIds": ["orc-grunt", "orc-archer", "wolf-rider", "orc-assassin"],
+      "starterIds": ["orc-grunt", "orc-archer", "wolf-rider"]
+    },
+    "knalgans": {
+      "id": "knalgans",
+      "name": "克納根同盟",
+      "raceId": "dwarf",
+      "alignment": "neutral",
+      "description": "中立矮人重裝軍團，擅長丘陵防禦並具備高爆發火槍與抗性。",
+      "recruitIds": ["dwarvish-fighter", "dwarvish-thunderer", "dwarvish-guardsman", "dwarvish-ulfserker"],
+      "starterIds": ["dwarvish-fighter", "dwarvish-thunderer", "dwarvish-guardsman"]
+    }
+  }
+}

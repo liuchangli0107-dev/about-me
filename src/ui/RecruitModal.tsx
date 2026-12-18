@@ -1,0 +1,178 @@
+import React, { useEffect } from 'react';
+import {
+  ALIGNMENT_LABELS,
+  RANGE_LABELS,
+  WEAPON_SPECIAL_LABELS,
+} from '../core/combat';
+import {
+  FACTION_PRESETS,
+  RACES,
+  type FactionPresetId,
+} from '../core/factions';
+import type { OffsetCoord } from '../core/hex';
+import type { FactionId } from '../core/pathfinding';
+import { FACTION_LABELS, UNIT_TEMPLATES } from '../core/state';
+
+interface RecruitModalProps {
+  readonly faction: FactionId;
+  readonly factionPresetId: FactionPresetId;
+  readonly gold: number;
+  readonly availableCastles: readonly OffsetCoord[];
+  readonly selectedCastle: OffsetCoord;
+  readonly onSelectCastle: (coord: OffsetCoord) => void;
+  readonly onRecruit: (templateId: string, castle: OffsetCoord) => void;
+  readonly onCancel: () => void;
+}
+
+const RecruitModal: React.FC<RecruitModalProps> = ({
+  faction,
+  factionPresetId,
+  gold,
+  availableCastles,
+  selectedCastle,
+  onSelectCastle,
+  onRecruit,
+  onCancel,
+}) => {
+  const preset = FACTION_PRESETS[factionPresetId];
+  const race = RACES[preset.raceId];
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="城堡召喚單位"
+    >
+      <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden text-slate-100">
+        {/* Header */}
+        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
+          <div>
+            <h3 className="text-lg font-bold">
+              🏰 {FACTION_LABELS[faction]}·{preset.name} 召喚單位
+            </h3>
+            <p className="text-xs text-slate-400">
+              種族：<span className="text-emerald-300">{race.name}</span>（{race.traitSummary}）· 目前金幣{' '}
+              <span className="text-amber-300 font-mono font-bold">{gold}G</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1"
+            aria-label="關閉召喚視窗"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Castle coordinate selector */}
+        {availableCastles.length > 1 && (
+          <div className="px-6 pt-4">
+            <div className="text-xs text-slate-400 mb-2">召喚位置（空格己方城堡）：</div>
+            <div className="flex flex-wrap gap-2">
+              {availableCastles.map((coord) => {
+                const active =
+                  coord.col === selectedCastle.col && coord.row === selectedCastle.row;
+                return (
+                  <button
+                    key={`${coord.col},${coord.row}`}
+                    type="button"
+                    onClick={() => onSelectCastle(coord)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-mono border transition-colors ${
+                      active
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    城堡 ({coord.col},{coord.row})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Faction Unit cards */}
+        <div className="p-6 space-y-3 max-h-[65vh] overflow-y-auto">
+          {preset.recruitIds.map((typeId) => {
+            const tpl = UNIT_TEMPLATES[typeId];
+            const canAfford = gold >= tpl.cost;
+            return (
+              <div
+                key={typeId}
+                className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                  canAfford
+                    ? tpl.unique
+                      ? 'bg-amber-950/25 border-amber-500/45 hover:border-amber-400'
+                      : 'bg-slate-800/70 border-slate-700 hover:border-amber-400/60'
+                    : 'bg-slate-900/60 border-slate-800 opacity-55'
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-100">{tpl.name}</span>
+                    {tpl.unique && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                        ★ 陣營特有
+                      </span>
+                    )}
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
+                      {RACES[tpl.race].name} · {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
+                    </span>
+                  </div>
+                  {tpl.specialSummary && (
+                    <div className="text-[11px] text-amber-200/90 mt-1">
+                      特技：{tpl.specialSummary}
+                    </div>
+                  )}
+                  <div className="text-xs text-slate-400 font-mono mt-1">
+                    {tpl.weapons
+                      .map((w) => {
+                        const tags = w.specials?.length
+                          ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                          : '';
+                        return `${w.name}(${RANGE_LABELS[w.range]} ${w.damage}×${w.strikes}${tags})`;
+                      })
+                      .join(' / ')}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canAfford}
+                  onClick={() => onRecruit(typeId, selectedCastle)}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
+                >
+                  {canAfford ? `召喚 (${tpl.cost}G)` : `需 ${tpl.cost}G`}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="px-6 py-3 bg-slate-800/60 border-t border-slate-700 flex justify-end">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 transition-colors"
+          >
+            關閉
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default RecruitModal;

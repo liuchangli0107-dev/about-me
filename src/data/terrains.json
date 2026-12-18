@@ -1,0 +1,56 @@
+{
+  "grassland": {
+    "id": "grassland",
+    "name": "草地",
+    "moveCost": 1,
+    "defense": 40,
+    "healAmount": 0,
+    "color": "#3d6b3f",
+    "accentColor": "#538c55"
+  },
+  "forest": {
+    "id": "forest",
+    "name": "森林",
+    "moveCost": 2,
+    "defense": 60,
+    "healAmount": 0,
+    "color": "#1f4d36",
+    "accentColor": "#2f7350"
+  },
+  "hills": {
+    "id": "hills",
+    "name": "丘陵",
+    "moveCost": 2,
+    "defense": 50,
+    "healAmount": 0,
+    "color": "#735d3f",
+    "accentColor": "#967b56"
+  },
+  "river": {
+    "id": "river",
+    "name": "河流",
+    "moveCost": 3,
+    "defense": 20,
+    "healAmount": 0,
+    "color": "#1e567d",
+    "accentColor": "#3381b5"
+  },
+  "castle": {
+    "id": "castle",
+    "name": "城堡",
+    "moveCost": 1,
+    "defense": 60,
+    "healAmount": 8,
+    "color": "#4f5869",
+    "accentColor": "#758299"
+  },
+  "village": {
+    "id": "village",
+    "name": "村莊",
+    "moveCost": 1,
+    "defense": 60,
+    "healAmount": 8,
+    "color": "#784d38",
+    "accentColor": "#b87a56"
+  }
+}

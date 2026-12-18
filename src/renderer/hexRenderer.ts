@@ -1,0 +1,524 @@
+import {
+  getHexCorners,
+  hexEquals,
+  hexKey,
+  hexToPixel,
+  type OffsetCoord,
+} from '../core/hex';
+import { getTerrainAt, type GameMap, type TerrainId } from '../core/map';
+import type { FactionId, ReachableNode } from '../core/pathfinding';
+import type { GameUnit } from '../core/state';
+import type { CameraState } from './camera';
+
+export interface HexRenderOptions {
+  readonly map: GameMap;
+  readonly hexSize: number;
+  readonly units: readonly GameUnit[];
+  readonly activeFaction: FactionId;
+  readonly villageOwners: Readonly<Record<string, FactionId>>;
+  readonly castleOwners?: Readonly<Record<string, FactionId>>;
+  readonly recruitableCastleKeys?: ReadonlySet<string>;
+  readonly hoveredHex: OffsetCoord | null;
+  readonly selectedUnitId: string | null;
+  readonly reachable?: ReadonlyMap<string, ReachableNode>;
+  readonly enemyZocHexes?: ReadonlySet<string>;
+  readonly attackableUnitIds?: ReadonlySet<string>;
+  readonly previewPath?: readonly OffsetCoord[] | null;
+}
+
+function traceHexPath(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  size: number,
+): void {
+  const corners = getHexCorners({ x: centerX, y: centerY }, size);
+  ctx.beginPath();
+  ctx.moveTo(corners[0].x, corners[0].y);
+  for (let i = 1; i < corners.length; i++) {
+    ctx.lineTo(corners[i].x, corners[i].y);
+  }
+  ctx.closePath();
+}
+
+function drawTerrainEmblem(
+  ctx: CanvasRenderingContext2D,
+  terrain: TerrainId,
+  cx: number,
+  cy: number,
+  size: number,
+  accentColor: string,
+  villageOwner?: FactionId,
+): void {
+  ctx.save();
+  ctx.strokeStyle = accentColor;
+  ctx.fillStyle = accentColor;
+  ctx.lineWidth = 1.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const r = size * 0.34;
+
+  switch (terrain) {
+    case 'grassland': {
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.5, cy + r * 0.5);
+      ctx.lineTo(cx - r * 0.7, cy + r * 0.1);
+      ctx.moveTo(cx - r * 0.2, cy + r * 0.55);
+      ctx.lineTo(cx - r * 0.15, cy + r * 0.12);
+      ctx.moveTo(cx + r * 0.4, cy + r * 0.45);
+      ctx.lineTo(cx + r * 0.58, cy + r * 0.1);
+      ctx.stroke();
+      break;
+    }
+    case 'forest': {
+      const drawPine = (tx: number, ty: number, h: number) => {
+        ctx.beginPath();
+        ctx.moveTo(tx, ty - h);
+        ctx.lineTo(tx - h * 0.55, ty + h * 0.25);
+        ctx.lineTo(tx + h * 0.55, ty + h * 0.25);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawPine(cx - r * 0.42, cy + r * 0.1, r * 0.72);
+      drawPine(cx + r * 0.42, cy + r * 0.25, r * 0.6);
+      break;
+    }
+    case 'hills': {
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.3, cy + r * 0.45, r * 0.65, Math.PI, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.38, cy + r * 0.55, r * 0.5, Math.PI, 0);
+      ctx.stroke();
+      break;
+    }
+    case 'river': {
+      for (const dy of [-r * 0.25, r * 0.28]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.85, cy + dy);
+        ctx.quadraticCurveTo(cx - r * 0.4, cy + dy - 3, cx, cy + dy);
+        ctx.quadraticCurveTo(cx + r * 0.4, cy + dy + 3, cx + r * 0.85, cy + dy);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'castle': {
+      const w = r * 1.3;
+      const h = r * 0.8;
+      ctx.strokeRect(cx - w / 2, cy - h * 0.15, w, h * 0.75);
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, cy - h * 0.15);
+      ctx.lineTo(cx - w / 2, cy - h * 0.55);
+      ctx.lineTo(cx - w * 0.16, cy - h * 0.55);
+      ctx.lineTo(cx - w * 0.16, cy - h * 0.15);
+      ctx.moveTo(cx + w * 0.16, cy - h * 0.15);
+      ctx.lineTo(cx + w * 0.16, cy - h * 0.55);
+      ctx.lineTo(cx + w / 2, cy - h * 0.55);
+      ctx.lineTo(cx + w / 2, cy - h * 0.15);
+      ctx.stroke();
+
+      if (villageOwner) {
+        const fx = cx + w * 0.45;
+        const fy = cy - r * 0.9;
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx, fy + r * 0.95);
+        ctx.stroke();
+
+        ctx.fillStyle = villageOwner === 'player' ? '#38bdf8' : '#fb7185';
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx + r * 0.6, fy + r * 0.24);
+        ctx.lineTo(fx, fy + r * 0.48);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+    case 'village': {
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.7, cy - r * 0.05);
+      ctx.lineTo(cx, cy - r * 0.75);
+      ctx.lineTo(cx + r * 0.7, cy - r * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(cx - r * 0.48, cy - r * 0.05, r * 0.96, r * 0.65);
+
+      // Ownership flag on top-right of cottage
+      if (villageOwner) {
+        const fx = cx + r * 0.75;
+        const fy = cy - r * 0.85;
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx, fy + r * 1.05);
+        ctx.stroke();
+
+        ctx.fillStyle = villageOwner === 'player' ? '#38bdf8' : '#fb7185';
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx + r * 0.65, fy + r * 0.25);
+        ctx.lineTo(fx, fy + r * 0.52);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawUnitToken(
+  ctx: CanvasRenderingContext2D,
+  unit: GameUnit,
+  cx: number,
+  cy: number,
+  size: number,
+  activeFaction: FactionId,
+  isSelected: boolean,
+  isAttackable: boolean,
+): void {
+  const radius = size * 0.44;
+  const isPlayer = unit.faction === 'player';
+  const isTurnOwner = unit.faction === activeFaction;
+  const isExhausted = isTurnOwner && unit.hasAttacked;
+
+  ctx.save();
+
+  // Selection or attackable halo
+  if (isSelected) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 4.5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  } else if (isAttackable) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Main unit disc
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  if (isExhausted) {
+    ctx.fillStyle = '#334155';
+  } else {
+    ctx.fillStyle = isPlayer ? '#0284c7' : '#dc2626';
+  }
+  ctx.fill();
+  ctx.lineWidth = isTurnOwner && !isExhausted ? 2.2 : 1.5;
+  ctx.strokeStyle = isExhausted
+    ? '#64748b'
+    : isPlayer
+      ? '#bae6fd'
+      : '#fecaca';
+  ctx.stroke();
+
+  // Unit short label (last 2 chars so "藍方步兵" -> "步兵", "紅方弓手" -> "弓手")
+  const shortLabel = unit.name.length >= 4 ? unit.name.slice(-2) : unit.name.slice(0, 2);
+  ctx.fillStyle = isExhausted ? '#cbd5e1' : '#ffffff';
+  ctx.font = `700 ${Math.max(10, Math.round(size * 0.29))}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(shortLabel, cx, cy - 1);
+
+  // Ready indicator dot (top-left) for active faction units that can still act
+  if (isTurnOwner && !unit.hasAttacked) {
+    const dotX = cx - radius * 0.72;
+    const dotY = cy - radius * 0.72;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = unit.movesLeft > 0 ? '#4ade80' : '#fbbf24';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Level badge (top-right)
+  const lvX = cx + radius * 0.74;
+  const lvY = cy - radius * 0.72;
+  ctx.beginPath();
+  ctx.arc(lvX, lvY, size * 0.2, 0, Math.PI * 2);
+  ctx.fillStyle = unit.level >= 2 ? '#78350f' : unit.level > 0 ? '#0f172a' : '#475569';
+  ctx.fill();
+  ctx.strokeStyle = unit.level >= 2 ? '#fde047' : unit.level > 0 ? '#fbbf24' : '#94a3b8';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = unit.level > 0 ? '#fde68a' : '#e2e8f0';
+  ctx.font = `700 ${Math.max(8, Math.round(size * 0.21))}px ui-monospace, monospace`;
+  ctx.fillText(`${unit.level}`, lvX, lvY + 0.5);
+
+  // HP + XP bars (bottom-center)
+  const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+  const xpRatio = Math.max(0, Math.min(1, unit.xp / Math.max(1, unit.maxXp)));
+  const barW = size * 0.92;
+  const hpH = 4.5;
+  const xpH = 2.5;
+  const barX = cx - barW / 2;
+  const barY = cy + radius * 0.68;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.fillRect(barX - 1, barY - 1, barW + 2, hpH + xpH + 3);
+
+  ctx.fillStyle =
+    hpRatio > 0.6 ? '#22c55e' : hpRatio > 0.3 ? '#f59e0b' : '#ef4444';
+  ctx.fillRect(barX, barY, barW * hpRatio, hpH);
+
+  ctx.fillStyle = '#a78bfa';
+  ctx.fillRect(barX, barY + hpH + 1, barW * xpRatio, xpH);
+
+  // Healer (+) badge or Poisoned (☠) badge on bottom-left / bottom-right
+  if (unit.poisoned) {
+    const px = cx - radius * 0.78;
+    const py = cy + radius * 0.25;
+    ctx.beginPath();
+    ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#14532d';
+    ctx.fill();
+    ctx.strokeStyle = '#84cc16';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#bef264';
+    ctx.font = '700 8px ui-monospace, monospace';
+    ctx.fillText('毒', px, py + 0.5);
+  } else if (unit.abilities?.includes('heals')) {
+    const hx = cx - radius * 0.78;
+    const hy = cy + radius * 0.25;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#064e3b';
+    ctx.fill();
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = '700 9px ui-monospace, monospace';
+    ctx.fillText('+', hx, hy + 0.5);
+  }
+
+  if (isAttackable) {
+    ctx.fillStyle = '#fecdd3';
+    ctx.font = `700 ${Math.max(8, Math.round(size * 0.21))}px ui-monospace, monospace`;
+    ctx.fillText('可攻擊', cx, cy - radius - 6);
+  }
+
+  ctx.restore();
+}
+
+function drawPreviewPath(
+  ctx: CanvasRenderingContext2D,
+  path: readonly OffsetCoord[],
+  hexSize: number,
+  stoppedByZoc: boolean,
+): void {
+  if (path.length < 2) {
+    return;
+  }
+
+  ctx.save();
+  const points = path.map((coord) => hexToPixel(coord, hexSize));
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.strokeStyle = stoppedByZoc ? '#f59e0b' : '#fde047';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([6, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (let i = 1; i < points.length; i++) {
+    const pt = points[i];
+    const isDest = i === points.length - 1;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, isDest ? 5.5 : 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = stoppedByZoc && isDest ? '#f97316' : '#fef08a';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function renderHexGrid(
+  ctx: CanvasRenderingContext2D,
+  camera: CameraState,
+  options: HexRenderOptions,
+): void {
+  const {
+    map,
+    hexSize,
+    units,
+    activeFaction,
+    villageOwners,
+    castleOwners,
+    recruitableCastleKeys,
+    hoveredHex,
+    selectedUnitId,
+    reachable,
+    enemyZocHexes,
+    attackableUnitIds,
+    previewPath,
+  } = options;
+
+  const selectedUnit =
+    units.find((u) => u.id === selectedUnitId) ?? null;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0b1120';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+  ctx.setTransform(
+    camera.dpr * camera.zoom,
+    0,
+    0,
+    camera.dpr * camera.zoom,
+    camera.dpr * camera.offsetX,
+    camera.dpr * camera.offsetY,
+  );
+
+  // 1. Terrains, village flags & movement highlights
+  for (let col = 0; col < map.cols; col++) {
+    for (let row = 0; row < map.rows; row++) {
+      const coord: OffsetCoord = { col, row };
+      const terrain = getTerrainAt(map, coord);
+      if (!terrain) {
+        continue;
+      }
+
+      const center = hexToPixel(coord, hexSize);
+      const key = hexKey(coord);
+      const reachNode = reachable?.get(key);
+      const isInZoc = Boolean(selectedUnit && enemyZocHexes?.has(key));
+      const unitHere = units.find((u) => hexEquals(u.position, coord));
+      const isAttackableHex = Boolean(
+        unitHere && attackableUnitIds?.has(unitHere.id),
+      );
+
+      traceHexPath(ctx, center.x, center.y, hexSize - 0.6);
+      ctx.fillStyle = terrain.color;
+      ctx.fill();
+
+      if (
+        selectedUnit &&
+        !reachNode &&
+        !isAttackableHex &&
+        !hexEquals(coord, selectedUnit.position)
+      ) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+        ctx.fill();
+      }
+
+      drawTerrainEmblem(
+        ctx,
+        terrain.id,
+        center.x,
+        center.y,
+        hexSize,
+        terrain.accentColor,
+        terrain.id === 'castle' ? castleOwners?.[key] : villageOwners[key],
+      );
+
+      const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
+
+      if (reachNode) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.fillStyle = reachNode.stoppedByZoc
+          ? 'rgba(245, 158, 11, 0.28)'
+          : 'rgba(56, 189, 248, 0.24)';
+        ctx.fill();
+        ctx.lineWidth = reachNode.stoppedByZoc ? 2 : 1.6;
+        ctx.strokeStyle = reachNode.stoppedByZoc
+          ? 'rgba(251, 191, 36, 0.9)'
+          : 'rgba(125, 211, 252, 0.85)';
+        ctx.stroke();
+      } else if (isAttackableHex) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(251, 113, 133, 0.95)';
+        ctx.stroke();
+      } else if (isRecruitableCastle) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+        ctx.stroke();
+      } else {
+        traceHexPath(ctx, center.x, center.y, hexSize - 0.6);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = isInZoc
+          ? 'rgba(248, 113, 113, 0.45)'
+          : 'rgba(15, 23, 42, 0.55)';
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = reachNode
+        ? 'rgba(248, 250, 252, 0.85)'
+        : 'rgba(226, 232, 240, 0.42)';
+      ctx.font = `500 ${Math.max(8, Math.round(hexSize * 0.23))}px ui-monospace, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${col},${row}`, center.x, center.y - hexSize * 0.56);
+
+      if (reachNode?.stoppedByZoc) {
+        ctx.fillStyle = '#fde68a';
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
+        ctx.fillText('ZoC', center.x, center.y + hexSize * 0.56);
+      } else if (isRecruitableCastle && !unitHere) {
+        ctx.fillStyle = '#fde047';
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
+        ctx.fillText('+召喚', center.x, center.y + hexSize * 0.56);
+      }
+    }
+  }
+
+  // 2. Hovered hex border
+  if (hoveredHex) {
+    const center = hexToPixel(hoveredHex, hexSize);
+    traceHexPath(ctx, center.x, center.y, hexSize - 1);
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#f8fafc';
+    ctx.stroke();
+  }
+
+  // 3. Path preview
+  if (previewPath && previewPath.length >= 2) {
+    const destKey = hexKey(previewPath[previewPath.length - 1]);
+    const destNode = reachable?.get(destKey);
+    drawPreviewPath(ctx, previewPath, hexSize, Boolean(destNode?.stoppedByZoc));
+  }
+
+  // 4. Units
+  for (const unit of units) {
+    const center = hexToPixel(unit.position, hexSize);
+    drawUnitToken(
+      ctx,
+      unit,
+      center.x,
+      center.y,
+      hexSize,
+      activeFaction,
+      unit.id === selectedUnitId,
+      Boolean(attackableUnitIds?.has(unit.id)),
+    );
+  }
+}
