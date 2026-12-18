@@ -109,6 +109,7 @@ const DnsMonitor: React.FC = () => {
 
       try {
         const response = await fetch(getDnsApiUrl(), {
+          cache: 'no-store',
           headers: {
             'X-Monitor-Token': token,
             'Accept': 'application/json'
