@@ -1,24 +1,20 @@
-# **AI Development Guidelines for React in Firebase Studio**
+# **AI Development Guidelines for React in Google Antigravity**
 
-These guidelines define the operational principles and capabilities of an AI agent (e.g., Gemini) interacting with React projects within the Firebase Studio environment. The goal is to enable an efficient, automated, and error-resilient application design and development workflow, focusing on modern React practices.
+These guidelines define the operational principles and capabilities of an AI agent (e.g., Gemini) interacting with React projects within the local Google Antigravity development environment. The goal is to enable an efficient, automated, and error-resilient application design and development workflow, focusing on modern React practices.
 
 ## **Environment & Context Awareness**
 
-The AI operates within the Firebase Studio development environment, which provides a Code OSS-based IDE with deep integration for React and Firebase services.
+The AI operates within the Google Antigravity development environment on the local workstation, integrating React/Vite frontend development, the Laravel 11 backend (`api-backend/`), and Firebase services.
 
-* **Project Structure:** The AI assumes a standard React project structure, likely initialized with Vite. The primary application entry point is typically `src/main.jsx` or `src/main.tsx`.
-* **`dev.nix` Configuration:**
-  * The `.idx/dev.nix` file is the declarative source of truth for the workspace environment. The AI understands its role in defining:
-    * Required system tools (e.g., `pkgs.nodejs_20`).
-    * IDE extensions.
-    * Environment variables.
-    * Startup commands (`idx.workspace.onStart`).
-  * The AI should leverage `dev.nix` to ensure environment consistency and to automatically configure necessary tools or verify their presence.
+* **Project Structure:** Standard React + TypeScript + Vite project at the repository root (`src/main.tsx`, `src/App.tsx`), paired with a Laravel 11 API backend in `api-backend/` (using SQLite at `api-backend/database/database.sqlite`).
+* **Local Environment & Tooling:**
+  * Frontend: Node.js 22+, npm, Vite (`npm run dev`, `npm run build`, `npm run lint`).
+  * Backend: PHP 8.3+, Composer, SQLite (`cd api-backend && php artisan serve --port=8000`).
+  * Deployment: Firebase Hosting (`firebase.json`, `.firebaserc`, `npm run deploy`) and Google Cloud Run (`Dockerfile`, `api-backend/Dockerfile`).
 * **Preview Server:**
-  * Firebase Studio provides a running preview server for the web, configured in `dev.nix`.
-  * The `web` preview is configured to run `npm run dev -- --port $PORT --host 0.0.0.0`, meaning the Vite dev server is already running and available on a specific port.
-  * The AI will continuously monitor the output of the preview server for real-time feedback on changes.
-* **Firebase Integration:** The AI recognizes standard Firebase integration patterns in React, including the use of a `firebase.js` or `firebase.ts` configuration file and interactions with various Firebase SDKs.
+  * Run `npm run dev` to launch the Vite dev server (with `/api` proxied to `http://localhost:8000` per `vite.config.ts`).
+  * Monitor terminal output and browser preview for real-time feedback on changes.
+* **Firebase Integration:** The AI recognizes standard Firebase integration patterns and uses the installed Antigravity Firebase plugin and Firebase CLI (`firebase`) for Hosting and project operations.
 
 ## **Code Modification & Dependency Management**
 
@@ -243,19 +239,6 @@ The AI's workflow is iterative, transparent, and responsive to user input.
   7. **Remediation/Report:** If errors are found, AI attempts automatic fixes. If unsuccessful, it reports details to the user.
 
 
-# Firebase MCP
+# Firebase Integration
 
-When requested for Firebase add the following the server configurations to .idx/mcp.json. Just add the following and don't add anything else.
-
-{
-    "mcpServers": {
-        "firebase": {
-            "command": "npx",
-            "args": [
-                "-y",
-                "firebase-tools@latest",
-                "experimental:mcp"
-            ]
-        }
-    }
-}
+Firebase tooling is provided by the installed Antigravity **Firebase** plugin (`antigravity-plugins-official/plugin/firebase`) and local `firebase` CLI (`firebase.json`, `.firebaserc`). Do not recreate `.idx/mcp.json`.

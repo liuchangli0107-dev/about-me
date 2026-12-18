@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import TimeAgo from './TimeAgo'; // 匯入 TimeAgo 元件
 
 interface DeviceStatus {
@@ -14,77 +14,110 @@ interface TokenData {
   timestamp: number;
 }
 
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+function hasValidSavedToken(): boolean {
+  const savedDataString = localStorage.getItem('monitor_token_data');
+  if (!savedDataString) {
+    return false;
+  }
+
+  try {
+    const savedData: TokenData = JSON.parse(savedDataString);
+    if (Date.now() - savedData.timestamp > ONE_HOUR_MS) {
+      console.log("Token 已過期，請重新登入");
+      localStorage.removeItem('monitor_token_data');
+      return false;
+    }
+    return true;
+  } catch {
+    // 如果解析出錯，也清除舊資料
+    localStorage.removeItem('monitor_token_data');
+    return false;
+  }
+}
+
 const DnsMonitor: React.FC = () => {
   const [statuses, setStatuses] = useState<DeviceStatus[]>([]);
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
+  // 1. 初始化檢查：檢查 Token 是否有效且未過期
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(hasValidSavedToken);
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // 1. 初始化檢查：檢查 Token 是否有效且未過期
-  useEffect(() => {
-    const savedDataString = localStorage.getItem('monitor_token_data');
-    if (savedDataString) {
-      try {
-        const savedData: TokenData = JSON.parse(savedDataString);
-        const oneHour = 60 * 60 * 1000; // 1 小時的毫秒數
-
-        // 檢查時間戳是否已過期
-        if (Date.now() - savedData.timestamp > oneHour) {
-          console.log("Token 已過期，請重新登入");
-          localStorage.removeItem('monitor_token_data');
-          setIsLoggedIn(false);
-        } else {
-          setIsLoggedIn(true);
-        }
-      } catch (e) {
-        // 如果解析出錯，也清除舊資料
-        localStorage.removeItem('monitor_token_data');
-      }
-    }
-    // 如果沒有 savedDataString，isLoading 保持 true，直到 fetchStatus 完成
-  }, []);
-
-  const fetchStatus = async () => {
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('monitor_token_data');
+    setIsLoggedIn(false);
+    setStatuses([]);
+    setPassword('');
     setIsLoading(true);
-    const savedDataString = localStorage.getItem('monitor_token_data');
-    const token = savedDataString ? (JSON.parse(savedDataString) as TokenData).token : '';
-    
-    try {
-      const response = await fetch('/api/dns', {
-        headers: {
-          'X-Monitor-Token': token,
-          'Accept': 'application/json'
-        }
-      });
-
-      if (response.status === 405) {
-        console.error("DNS Monitor 獲取失敗", response);
-        return;
-      }
-
-      if (response.status === 401) {
-        handleLogout(); // Token 失效或錯誤，強制登出
-        return;
-      }
-
-      const data = await response.json();
-      setStatuses(data);
-    } catch (error) {
-      console.error("DNS Monitor 獲取失敗", error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, []);
 
   // 2. 登入後啟動輪詢
   useEffect(() => {
-    if (isLoggedIn) {
-      fetchStatus();
-      const timer = setInterval(fetchStatus, 10000);
-      return () => clearInterval(timer);
+    if (!isLoggedIn) {
+      return;
     }
-  }, [isLoggedIn]);
+
+    let isCancelled = false;
+
+    const fetchStatus = async () => {
+      const savedDataString = localStorage.getItem('monitor_token_data');
+      let token = '';
+      if (savedDataString) {
+        try {
+          token = (JSON.parse(savedDataString) as TokenData).token;
+        } catch {
+          handleLogout();
+          return;
+        }
+      }
+
+      try {
+        const response = await fetch('/api/dns', {
+          headers: {
+            'X-Monitor-Token': token,
+            'Accept': 'application/json'
+          }
+        });
+
+        if (isCancelled) {
+          return;
+        }
+
+        if (response.status === 405) {
+          console.error("DNS Monitor 獲取失敗", response);
+          return;
+        }
+
+        if (response.status === 401) {
+          handleLogout(); // Token 失效或錯誤，強制登出
+          return;
+        }
+
+        const data = await response.json();
+        if (!isCancelled) {
+          setStatuses(data);
+        }
+      } catch (fetchError) {
+        console.error("DNS Monitor 獲取失敗", fetchError);
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void fetchStatus();
+    const timer = setInterval(() => {
+      void fetchStatus();
+    }, 10000);
+
+    return () => {
+      isCancelled = true;
+      clearInterval(timer);
+    };
+  }, [isLoggedIn, handleLogout]);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,19 +127,12 @@ const DnsMonitor: React.FC = () => {
         timestamp: Date.now()
       };
       localStorage.setItem('monitor_token_data', JSON.stringify(tokenData));
+      setIsLoading(true);
       setIsLoggedIn(true);
       setError('');
     } else {
       setError('請輸入有效的訪問暗號');
     }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('monitor_token_data');
-    setIsLoggedIn(false);
-    setStatuses([]);
-    setPassword('');
-    setIsLoading(true);
   };
 
   // --- 登入介面 ---

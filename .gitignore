@@ -25,5 +25,6 @@ dist-ssr
 
 firebase.json
 .firebaserc
+.firebase/
 /database/*.sqlite
 /database/*.sqlite-journal
