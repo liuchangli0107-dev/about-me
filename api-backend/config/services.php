@@ -35,4 +35,8 @@ return [
         ],
     ],
 
+    'dns_monitor' => [
+        'view_token' => env('MONITOR_VIEW_TOKEN'),
+    ],
+
 ];

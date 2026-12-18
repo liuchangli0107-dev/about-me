@@ -2,3 +2,8 @@
 .env
 vendor/
 node_modules/
+storage/logs/*.log
+storage/app/keys/test_*.pem
+database/database.sqlite
+.phpunit.result.cache
+.DS_Store

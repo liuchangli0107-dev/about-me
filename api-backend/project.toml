@@ -1,10 +1,10 @@
 [[build.env]]
 name = "GOOGLE_RUNTIME_VERSION"
-value = "8.4"
+value = "8.3"
 
 [[build.env]]
 name = "GOOGLE_PHPIZE_VERSION"
-value = "8.4"
+value = "8.3"
 
 [[build.env]]
 name = "GOOGLE_COMPOSER_VERSION"

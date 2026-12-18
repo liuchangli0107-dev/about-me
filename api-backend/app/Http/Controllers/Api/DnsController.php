@@ -6,26 +6,26 @@ use App\Http\Controllers\Controller;
 use App\Models\DnsLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
-use Google\Cloud\Firestore\FirestoreClient;
 use Throwable;
 
 class DnsController extends Controller
 {
     public function index(Request $request)
     {
-        $dbPath = database_path('database.sqlite');
-        if (!file_exists($dbPath)) {
+        $dbPath = config('database.connections.sqlite.database');
+        if (is_string($dbPath) && $dbPath !== '' && $dbPath !== ':memory:' && !file_exists($dbPath)) {
             $dbDirectory = dirname($dbPath);
             if (!is_dir($dbDirectory)) {
-                mkdir($dbDirectory, 0755, true); // 0755 權限通常就夠了
+                mkdir($dbDirectory, 0755, true);
             }
             touch($dbPath);
             chmod($dbPath, 0666); // 確保 PHP 程序有讀寫權限
         }
 
-        // 1. 安全驗證
+        // 1. 安全驗證（使用 config 與 hash_equals，避免空環境變數或 config:cache 繞過驗證）
+        $expectedToken = config('services.dns_monitor.view_token');
         $token = $request->header('X-Monitor-Token');
-        if ($token !== env('MONITOR_VIEW_TOKEN')) {
+        if (!is_string($expectedToken) || $expectedToken === '' || !is_string($token) || !hash_equals($expectedToken, $token)) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
@@ -111,7 +111,7 @@ class DnsController extends Controller
             }
             
 
-            if (json_last_error() !== JSON_ERROR_NONE) {
+            if (json_last_error() !== JSON_ERROR_NONE || !is_array($batchData)) {
                 return response()->json(['error' => 'JSON 資料格式錯誤'], 400);
             }
 
@@ -173,7 +173,7 @@ class DnsController extends Controller
                         'recorded_at' => $formattedDate,
                     ],
                     [
-                        'count'   => $log['count'],
+                        'count'   => (int) ($log['count'] ?? 0),
                     ]
                 );
             }
