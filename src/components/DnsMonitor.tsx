@@ -174,35 +174,38 @@ const DnsMonitor: React.FC = () => {
   // --- 登入介面 ---
   if (!isLoggedIn) {
     return (
-      <div className="my-6 p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl">
-        <div className="inline-flex items-center justify-center w-16 h-16 bg-slate-800 rounded-full mb-4">
-          <svg className="w-8 h-8 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-          </svg>
-        </div>
-        <h2 className="text-xl font-bold text-slate-100 mb-2">監控系統已鎖定</h2>
-        <p className="text-slate-400 text-sm mb-6">請輸入 X-Monitor-Token 以解鎖數據</p>
+      <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
+        <div className="max-w-lg mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl text-center shadow-2xl">
+          <div className="inline-flex items-center justify-center w-16 h-16 bg-slate-800 rounded-full mb-4">
+            <svg className="w-8 h-8 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          </div>
+          <h2 className="text-xl font-bold text-slate-100 mb-2">監控系統已鎖定</h2>
+          <p className="text-slate-400 text-sm mb-6">請輸入 X-Monitor-Token 以解鎖數據</p>
 
-        <form onSubmit={handleLogin} className="max-w-xs mx-auto">
-          <input
-            type="password"
-            className="w-full bg-slate-800 text-white p-3 rounded-lg border border-slate-600 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 outline-none transition-all mb-3 text-center"
-            placeholder="輸入訪問暗號..."
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-          {error && <p className="text-red-400 text-xs mb-3">{error}</p>}
-          <button type="submit" className="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-3 rounded-lg transition-colors">
-            確認解鎖
-          </button>
-        </form>
-      </div>
+          <form onSubmit={handleLogin} className="max-w-xs mx-auto">
+            <input
+              type="password"
+              className="w-full bg-slate-800 text-white p-3 rounded-lg border border-slate-600 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 outline-none transition-all mb-3 text-center"
+              placeholder="輸入訪問暗號..."
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            {error && <p className="text-red-400 text-xs mb-3">{error}</p>}
+            <button type="submit" className="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-3 rounded-lg transition-colors">
+              確認解鎖
+            </button>
+          </form>
+        </div>
+      </section>
     );
   }
 
   // --- 數據面板 ---
   return (
-    <div className="my-6 p-6 bg-slate-900/50 border border-slate-700 rounded-2xl backdrop-blur-sm shadow-xl">
+    <section id="dns-monitor" className="pt-28 pb-20 px-6 bg-ivory">
+      <div className="max-w-5xl mx-auto p-6 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl">
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
           <span className="relative flex h-3 w-3 mt-1">
@@ -270,7 +273,8 @@ const DnsMonitor: React.FC = () => {
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </section>
   );
 };
 
