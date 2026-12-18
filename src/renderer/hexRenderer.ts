@@ -224,8 +224,24 @@ function drawUnitToken(
       : '#fecaca';
   ctx.stroke();
 
-  // Unit short label (last 2 chars so "藍方步兵" -> "步兵", "紅方弓手" -> "弓手")
-  const shortLabel = unit.name.length >= 4 ? unit.name.slice(-2) : unit.name.slice(0, 2);
+  // Unit short label (keep 2 clear chars for Lv1/Lv2 names on hex tokens)
+  const shortLabel = unit.name.endsWith('符文師')
+    ? '符文'
+    : unit.name.endsWith('狙擊手')
+      ? '狙擊'
+      : unit.name.endsWith('神射手')
+        ? '神射'
+        : unit.name.endsWith('大法師')
+          ? '法師'
+          : unit.name.endsWith('大薩滿')
+            ? '薩滿'
+            : unit.name.endsWith('掠奪者')
+              ? '掠奪'
+              : unit.name.endsWith('戰斧手')
+                ? '戰斧'
+                : unit.name.length >= 4
+                  ? unit.name.slice(-2)
+                  : unit.name.slice(0, 2);
   ctx.fillStyle = isExhausted ? '#cbd5e1' : '#ffffff';
   ctx.font = `700 ${Math.max(10, Math.round(size * 0.29))}px system-ui, -apple-system, sans-serif`;
   ctx.textAlign = 'center';
@@ -293,7 +309,16 @@ function drawUnitToken(
     ctx.fillStyle = '#bef264';
     ctx.font = '700 8px ui-monospace, monospace';
     ctx.fillText('毒', px, py + 0.5);
-  } else if (unit.abilities?.includes('heals')) {
+  } else if (
+    unit.abilities?.some(
+      (ab) =>
+        ab === 'heals' ||
+        ab === 'heals-8' ||
+        ab === 'heal-single' ||
+        ab === 'heal-single-plus' ||
+        ab === 'cures',
+    )
+  ) {
     const hx = cx - radius * 0.78;
     const hy = cy + radius * 0.25;
     ctx.beginPath();
@@ -306,6 +331,32 @@ function drawUnitToken(
     ctx.fillStyle = '#a7f3d0';
     ctx.font = '700 9px ui-monospace, monospace';
     ctx.fillText('+', hx, hy + 0.5);
+  } else if (unit.abilities?.includes('leadership')) {
+    const lx = cx - radius * 0.78;
+    const ly = cy + radius * 0.25;
+    ctx.beginPath();
+    ctx.arc(lx, ly, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#78350f';
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#fef08a';
+    ctx.font = '700 8px ui-monospace, monospace';
+    ctx.fillText('領', lx, ly + 0.5);
+  } else if (unit.abilities?.includes('skirmisher')) {
+    const sx = cx - radius * 0.78;
+    const sy = cy + radius * 0.25;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#312e81';
+    ctx.fill();
+    ctx.strokeStyle = '#818cf8';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#e0e7ff';
+    ctx.font = '700 8px ui-monospace, monospace';
+    ctx.fillText('游', sx, sy + 0.5);
   }
 
   if (isAttackable) {

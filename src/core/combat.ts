@@ -6,6 +6,7 @@
  * E.g. defense = 60 => attacker hitChance = 40%.
  */
 
+import { hexDistance, type OffsetCoord } from './hex';
 import { getHitChanceFromDefense } from './map';
 import type { PathUnit } from './pathfinding';
 import type { Rng } from './rng';
@@ -13,9 +14,26 @@ import type { Rng } from './rng';
 export type WeaponRange = 'melee' | 'ranged';
 export type DamageType = 'blade' | 'pierce' | 'impact' | 'fire';
 export type WeaponSpecial = 'magical' | 'marksman' | 'poison' | 'berserk';
-export type UnitAbility = 'heals';
+export type UnitAbility =
+  | 'heals'
+  | 'heals-8'
+  | 'heal-single'
+  | 'heal-single-plus'
+  | 'cures'
+  | 'leadership'
+  | 'skirmisher';
 export type Alignment = 'lawful' | 'neutral' | 'chaotic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
+
+export const UNIT_ABILITY_LABELS: Readonly<Record<UnitAbility, string>> = {
+  heals: '群補 +6',
+  'heals-8': '群補 +8',
+  'heal-single': '單補 25%',
+  'heal-single-plus': '單補 35%',
+  cures: '淨化 +3',
+  leadership: '領袖 +25%',
+  skirmisher: '游擊(無視ZoC)',
+};
 
 export interface Weapon {
   readonly id: string;
@@ -52,6 +70,8 @@ export interface CombatSidePrediction {
   readonly targetDefense: number;
   /** Time of day percentage bonus: -25, 0, or +25 */
   readonly timeOfDayBonus: number;
+  /** Leadership aura percentage bonus from an adjacent higher-level leader (0, 25, 50...) */
+  readonly leadershipBonus: number;
   /** Target resistance percentage against this weapon's damage type */
   readonly targetResistance: number;
   /** Raw expected total damage = damagePerStrike * strikes * (hitChance / 100) */
@@ -174,7 +194,38 @@ export function getTimeOfDayBonus(
 }
 
 /**
- * Compute modified damage per strike after Time of Day bonus and target resistance.
+ * Compute leadership damage bonus (%) for a unit at `unitPosition`:
+ * Each adjacent higher-level friendly unit with the `leadership` ability
+ * grants +25% per level difference (takes the highest single leader aura).
+ */
+export function getLeadershipBonus(
+  unit: CombatUnit,
+  unitPosition: OffsetCoord,
+  allUnits: readonly CombatUnit[],
+): number {
+  let bestBonus = 0;
+  for (const other of allUnits) {
+    if (
+      other.id === unit.id ||
+      other.faction !== unit.faction ||
+      other.hp <= 0 ||
+      other.level <= unit.level ||
+      !other.abilities?.includes('leadership')
+    ) {
+      continue;
+    }
+    if (hexDistance(other.position, unitPosition) === 1) {
+      const bonus = (other.level - unit.level) * 25;
+      if (bonus > bestBonus) {
+        bestBonus = bonus;
+      }
+    }
+  }
+  return bestBonus;
+}
+
+/**
+ * Compute modified damage per strike after Time of Day, Leadership, and target resistance.
  * Minimum 1 damage if baseDamage > 0.
  */
 export function calculateModifiedDamage(
@@ -182,14 +233,15 @@ export function calculateModifiedDamage(
   alignment: Alignment,
   timeOfDay: TimeOfDay,
   targetResistance = 0,
+  leadershipBonus = 0,
 ): number {
   if (baseDamage <= 0) {
     return 0;
   }
   const todBonus = getTimeOfDayBonus(alignment, timeOfDay);
-  const todMultiplier = (100 + todBonus) / 100;
+  const offenseMultiplier = (100 + todBonus + leadershipBonus) / 100;
   const resistanceMultiplier = (100 - targetResistance) / 100;
-  const scaled = Math.round(baseDamage * todMultiplier * resistanceMultiplier);
+  const scaled = Math.round(baseDamage * offenseMultiplier * resistanceMultiplier);
   return Math.max(1, scaled);
 }
 
@@ -331,6 +383,8 @@ export interface PredictCombatParams {
   /** Defender's standing terrain defense (evasion %) */
   readonly defenderDefense: number;
   readonly timeOfDay: TimeOfDay;
+  readonly attackerLeadershipBonus?: number;
+  readonly defenderLeadershipBonus?: number;
 }
 
 /**
@@ -345,6 +399,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attackerDefense,
     defenderDefense,
     timeOfDay,
+    attackerLeadershipBonus = 0,
+    defenderLeadershipBonus = 0,
   } = params;
 
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
@@ -356,6 +412,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attacker.alignment,
     timeOfDay,
     defResVsAtk,
+    attackerLeadershipBonus,
   );
   const atkHitChance = calculateEffectiveHitChance(
     defenderDefense,
@@ -376,6 +433,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         defender.alignment,
         timeOfDay,
         atkResVsDef,
+        defenderLeadershipBonus,
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
@@ -415,6 +473,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       hitChance: atkHitChance,
       targetDefense: defenderDefense,
       timeOfDayBonus: atkTodBonus,
+      leadershipBonus: attackerLeadershipBonus,
       targetResistance: defResVsAtk,
       expectedTotalDamage: atkRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToDefender,
@@ -428,6 +487,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       hitChance: defHitChance,
       targetDefense: attackerDefense,
       timeOfDayBonus: defTodBonus,
+      leadershipBonus: defenderLeadershipBonus,
       targetResistance: atkResVsDef,
       expectedTotalDamage: defRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToAttacker,

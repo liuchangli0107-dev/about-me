@@ -88,7 +88,7 @@ const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
           {payload.summary.enemyUnits} ({payload.summary.enemyGold}G)
         </span>
         <span className="text-amber-300">
-          {payload.summary.vsAi ? '單人 vs AI' : '雙人熱座'}
+          {payload.summary.modeLabel}
         </span>
         <span className="text-slate-400">
           儲存於 {formatSavedTime(payload.savedAt)}

@@ -19,6 +19,8 @@ interface CombatModalProps {
   readonly defenderTerrain: TerrainDef;
   readonly attackerDefense?: number;
   readonly defenderDefense?: number;
+  readonly attackerLeadershipBonus?: number;
+  readonly defenderLeadershipBonus?: number;
   readonly timeOfDay: TimeOfDay;
   readonly selectedWeaponId: string;
   readonly onSelectWeapon: (weaponId: string) => void;
@@ -39,6 +41,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
   defenderTerrain,
   attackerDefense,
   defenderDefense,
+  attackerLeadershipBonus = 0,
+  defenderLeadershipBonus = 0,
   timeOfDay,
   selectedWeaponId,
   onSelectWeapon,
@@ -61,6 +65,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
     attackerDefense: effectiveAtkDef,
     defenderDefense: effectiveDefDef,
     timeOfDay,
+    attackerLeadershipBonus,
+    defenderLeadershipBonus,
   });
 
   useEffect(() => {
@@ -161,6 +167,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                   {prediction.attacker.targetResistance !== 0
                     ? `${prediction.attacker.targetResistance > 0 ? '-' : '+'}${Math.abs(prediction.attacker.targetResistance)}%`
                     : '0%'}
+                  {prediction.attacker.leadershipBonus > 0 && (
+                    <span className="ml-1 text-amber-300 font-bold">
+                      (領袖 +{prediction.attacker.leadershipBonus}%)
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -211,6 +222,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                     {prediction.defender.targetResistance !== 0
                       ? `${prediction.defender.targetResistance > 0 ? '-' : '+'}${Math.abs(prediction.defender.targetResistance)}%`
                       : '0%'}
+                    {prediction.defender.leadershipBonus > 0 && (
+                      <span className="ml-1 text-amber-300 font-bold">
+                        (領袖 +{prediction.defender.leadershipBonus}%)
+                      </span>
+                    )}
                   </span>
                 </div>
                 <div className="flex justify-between">

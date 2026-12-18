@@ -5,10 +5,12 @@
  * (Strictly no DOM / window / document / Canvas dependencies)
  */
 
+import rawAdvancements from '../data/advancements.json';
 import rawUnits from '../data/units.json';
 import {
   TIME_OF_DAY_LABELS,
   TIME_OF_DAY_ORDER,
+  getLeadershipBonus,
   resolveCombat,
   type Alignment,
   type CombatResolution,
@@ -45,6 +47,18 @@ export interface GameUnit extends CombatUnit {
   readonly poisoned?: boolean;
 }
 
+export interface FallenUnitRecord {
+  readonly id: string;
+  readonly typeId: string;
+  readonly name: string;
+  readonly faction: FactionId;
+  readonly race: RaceId;
+  readonly level: number;
+  readonly unique?: boolean;
+  readonly turnFallen: number;
+  readonly killerName: string;
+}
+
 export type GameWinner = FactionId | null;
 
 export interface UnitTemplate {
@@ -54,6 +68,7 @@ export interface UnitTemplate {
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
+  readonly advancesTo?: readonly string[];
   readonly level: number;
   readonly cost: number;
   readonly alignment: Alignment;
@@ -61,6 +76,13 @@ export interface UnitTemplate {
   readonly maxMoves: number;
   readonly weapons: readonly Weapon[];
   readonly resistances?: ResistanceMap;
+}
+
+export interface PendingAdvancement {
+  readonly unitId: string;
+  readonly faction: FactionId;
+  readonly fromTypeId: string;
+  readonly options: readonly string[];
 }
 
 export interface FactionIncomeInfo {
@@ -73,6 +95,8 @@ export interface FactionIncomeInfo {
 export interface GameState {
   readonly map: GameMap;
   readonly units: readonly GameUnit[];
+  readonly fallenUnits: readonly FallenUnitRecord[];
+  readonly pendingAdvancement?: PendingAdvancement | null;
   readonly turn: number;
   readonly activeFaction: FactionId;
   readonly factions: Readonly<Record<FactionId, FactionPresetId>>;
@@ -110,7 +134,15 @@ export interface HistoryState {
   readonly present: GameState;
 }
 
-export const UNIT_TEMPLATES = rawUnits as Readonly<Record<string, UnitTemplate>>;
+export const UNIT_TEMPLATES = {
+  ...(rawUnits as Record<string, UnitTemplate>),
+  ...(rawAdvancements as Record<string, UnitTemplate>),
+} as Readonly<Record<string, UnitTemplate>>;
+
+export function getAdvancementOptions(typeId: string): readonly string[] {
+  const list = UNIT_TEMPLATES[typeId]?.advancesTo ?? [];
+  return list.filter((id) => Boolean(UNIT_TEMPLATES[id]));
+}
 
 export const DEFAULT_FACTION_MATCHUP: Readonly<Record<FactionId, FactionPresetId>> = {
   player: 'loyalists',
@@ -121,11 +153,15 @@ export const INITIAL_GOLD = 20;
 export const BASE_TURN_INCOME = 2;
 export const GOLD_PER_VILLAGE = 2;
 export const VILLAGE_HEAL_AMOUNT = 8;
-export const HEALER_ABILITY_AMOUNT = 4;
+export const HEALER_ABILITY_AMOUNT = 6;
+export const HEALER_TIER2_ABILITY_AMOUNT = 8;
+export const CURE_ABILITY_AMOUNT = 3;
+export const SINGLE_HEAL_PERCENT = 0.25;
+export const SINGLE_HEAL_PLUS_PERCENT = 0.35;
 export const POISON_TICK_DAMAGE = 8;
 export const BASE_MAX_XP = 16;
-export const LEVEL_UP_HP_BONUS = 10;
-export const LEVEL_UP_DAMAGE_BONUS = 2;
+export const LEVEL_UP_HP_BONUS = 6;
+export const LEVEL_UP_DAMAGE_BONUS = 1;
 export const MAX_UNDO_HISTORY = 50;
 const MAX_LOG_ENTRIES = 24;
 
@@ -356,6 +392,8 @@ export function createInitialSkirmishState(
   return {
     map,
     units,
+    fallenUnits: [],
+    pendingAdvancement: null,
     turn: 1,
     activeFaction: 'player',
     factions: { player: factions.player, enemy: factions.enemy },
@@ -390,43 +428,148 @@ export function checkWinner(units: readonly GameUnit[]): GameWinner {
   return null;
 }
 
+export function transformUnitToTemplate(
+  unit: GameUnit,
+  targetTpl: UnitTemplate,
+): GameUnit {
+  const remainingXp = Math.max(0, unit.xp - unit.maxXp);
+  const nextMaxXp = Math.round(unit.maxXp * 1.5);
+  return {
+    ...unit,
+    typeId: targetTpl.typeId,
+    name: targetTpl.name,
+    race: targetTpl.race,
+    unique: targetTpl.unique ?? unit.unique,
+    abilities: targetTpl.abilities,
+    level: targetTpl.level,
+    alignment: targetTpl.alignment,
+    maxHp: targetTpl.maxHp,
+    hp: targetTpl.maxHp,
+    poisoned: false,
+    maxMoves: targetTpl.maxMoves,
+    movesLeft: Math.min(unit.movesLeft, targetTpl.maxMoves),
+    weapons: targetTpl.weapons,
+    resistances: targetTpl.resistances,
+    xp: remainingXp,
+    maxXp: nextMaxXp,
+  };
+}
+
 export function applyXpAndLevelUp(
   unit: GameUnit,
   gainedXp: number,
-): { unit: GameUnit; leveledUp: boolean } {
-  let xp = unit.xp + gainedXp;
-  let level = unit.level;
-  let maxXp = unit.maxXp;
-  let maxHp = unit.maxHp;
-  let hp = unit.hp;
-  let weapons = unit.weapons;
+): {
+  unit: GameUnit;
+  leveledUp: boolean;
+  needsChoice: boolean;
+  advancementOptions: readonly string[];
+  promotedName?: string;
+} {
+  let current: GameUnit = { ...unit, xp: unit.xp + gainedXp };
   let leveledUp = false;
+  let promotedName: string | undefined;
 
-  while (xp >= maxXp) {
-    xp -= maxXp;
-    level += 1;
-    maxXp = Math.round(maxXp * 1.5);
-    maxHp += LEVEL_UP_HP_BONUS;
-    hp = maxHp;
-    weapons = weapons.map((w) => ({
-      ...w,
-      damage: w.damage + LEVEL_UP_DAMAGE_BONUS,
-    }));
+  while (current.xp >= current.maxXp) {
+    const options = getAdvancementOptions(current.typeId);
+    if (options.length >= 2) {
+      return {
+        unit: current,
+        leveledUp,
+        needsChoice: true,
+        advancementOptions: options,
+        promotedName,
+      };
+    }
+
+    if (options.length === 1) {
+      const targetTpl = UNIT_TEMPLATES[options[0]];
+      if (targetTpl) {
+        current = transformUnitToTemplate(current, targetTpl);
+        leveledUp = true;
+        promotedName = targetTpl.name;
+        continue;
+      }
+    }
+
+    // AMLA (After Max Level Advancement) when no further class promotions exist
+    const nextMaxHp = current.maxHp + LEVEL_UP_HP_BONUS;
+    current = {
+      ...current,
+      xp: current.xp - current.maxXp,
+      maxXp: Math.round(current.maxXp * 1.5),
+      maxHp: nextMaxHp,
+      hp: nextMaxHp,
+      poisoned: false,
+      weapons: current.weapons.map((w) => ({
+        ...w,
+        damage: w.damage + LEVEL_UP_DAMAGE_BONUS,
+      })),
+    };
     leveledUp = true;
   }
 
   return {
-    unit: {
-      ...unit,
-      level,
-      xp,
-      maxXp,
-      hp,
-      maxHp,
-      weapons,
-      poisoned: leveledUp ? false : unit.poisoned,
-    },
+    unit: current,
     leveledUp,
+    needsChoice: false,
+    advancementOptions: [],
+    promotedName,
+  };
+}
+
+function findNextPendingAdvancement(
+  units: readonly GameUnit[],
+): PendingAdvancement | null {
+  for (const u of units) {
+    if (u.hp > 0 && u.xp >= u.maxXp) {
+      const options = getAdvancementOptions(u.typeId);
+      if (options.length >= 2) {
+        return {
+          unitId: u.id,
+          faction: u.faction,
+          fromTypeId: u.typeId,
+          options,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Promote a unit that has accumulated full XP into one of its legal advancement branches.
+ */
+export function advanceUnit(
+  state: GameState,
+  unitId: string,
+  targetTypeId: string,
+): GameState {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || unit.xp < unit.maxXp) {
+    return state;
+  }
+  const legalOptions = getAdvancementOptions(unit.typeId);
+  if (!legalOptions.includes(targetTypeId)) {
+    return state;
+  }
+  const targetTpl = UNIT_TEMPLATES[targetTypeId];
+  if (!targetTpl) {
+    return state;
+  }
+
+  const promoted = transformUnitToTemplate(unit, targetTpl);
+  const nextUnits = state.units.map((u) => (u.id === unitId ? promoted : u));
+  const nextPending =
+    state.winner === null ? findNextPendingAdvancement(nextUnits) : null;
+
+  return {
+    ...state,
+    units: nextUnits,
+    pendingAdvancement: nextPending,
+    log: appendLog(
+      state.log,
+      `🌟 ${unit.name} 進階轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}）！`,
+    ),
   };
 }
 
@@ -618,6 +761,17 @@ export function attackUnit(
     defender.race,
   );
 
+  const attackerLeadershipBonus = getLeadershipBonus(
+    attacker,
+    attacker.position,
+    state.units,
+  );
+  const defenderLeadershipBonus = getLeadershipBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+
   const rng = injectedRng ?? createSeededRng(state.rngSeed);
   const resolution = resolveCombat(
     {
@@ -627,6 +781,8 @@ export function attackUnit(
       attackerDefense,
       defenderDefense,
       timeOfDay: state.timeOfDay,
+      attackerLeadershipBonus,
+      defenderLeadershipBonus,
     },
     rng,
   );
@@ -646,10 +802,22 @@ export function attackUnit(
     : Math.max(1, attacker.level);
 
   const nextUnits: GameUnit[] = [];
+  const newlyFallen: FallenUnitRecord[] = [];
 
   for (const u of state.units) {
     if (u.id === attacker.id) {
       if (resolution.attackerKilled) {
+        newlyFallen.push({
+          id: attacker.id,
+          typeId: attacker.typeId,
+          name: attacker.name,
+          faction: attacker.faction,
+          race: attacker.race,
+          level: attacker.level,
+          unique: attacker.unique,
+          turnFallen: state.turn,
+          killerName: defender.name,
+        });
         newLogs.push(`💀 ${attacker.name} 戰死於 ${defender.name} 的反擊！`);
         continue;
       }
@@ -664,22 +832,34 @@ export function attackUnit(
       if (resolution.attackerPoisoned && !u.poisoned) {
         newLogs.push(`☠️ ${u.name} 中了劇毒！`);
       }
-      const { unit: withXp, leveledUp } = applyXpAndLevelUp(
-        updatedBase,
-        attackerXpGain,
-      );
-      if (leveledUp) {
-        leveledUpUnitIds.push(withXp.id);
+      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain);
+      if (xpRes.leveledUp) {
+        leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          `★ ${withXp.name} 升級至 Lv${withXp.level}（HP 全滿 ${withXp.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          xpRes.promotedName
+            ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
+            : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
         );
+      } else if (xpRes.needsChoice) {
+        newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
       }
-      nextUnits.push(withXp);
+      nextUnits.push(xpRes.unit);
       continue;
     }
 
     if (u.id === defender.id) {
       if (resolution.defenderKilled) {
+        newlyFallen.push({
+          id: defender.id,
+          typeId: defender.typeId,
+          name: defender.name,
+          faction: defender.faction,
+          race: defender.race,
+          level: defender.level,
+          unique: defender.unique,
+          turnFallen: state.turn,
+          killerName: attacker.name,
+        });
         newLogs.push(
           `⚔️ ${attacker.name} 擊殺了 ${defender.name}（+${attackerXpGain} XP）！`,
         );
@@ -693,17 +873,18 @@ export function attackUnit(
       if (resolution.defenderPoisoned && !u.poisoned) {
         newLogs.push(`☠️ ${u.name} 中了劇毒（每回合 -${POISON_TICK_DAMAGE} HP）！`);
       }
-      const { unit: withXp, leveledUp } = applyXpAndLevelUp(
-        updatedBase,
-        defenderXpGain,
-      );
-      if (leveledUp) {
-        leveledUpUnitIds.push(withXp.id);
+      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain);
+      if (xpRes.leveledUp) {
+        leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          `★ ${withXp.name} 升級至 Lv${withXp.level}（HP 全滿 ${withXp.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          xpRes.promotedName
+            ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
+            : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
         );
+      } else if (xpRes.needsChoice) {
+        newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
       }
-      nextUnits.push(withXp);
+      nextUnits.push(xpRes.unit);
       continue;
     }
 
@@ -718,11 +899,18 @@ export function attackUnit(
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
   }
+  const pendingAdvancement =
+    winner === null ? findNextPendingAdvancement(nextUnits) : null;
 
   return {
     state: {
       ...state,
       units: nextUnits,
+      fallenUnits:
+        newlyFallen.length > 0
+          ? [...newlyFallen, ...state.fallenUnits]
+          : state.fallenUnits,
+      pendingAdvancement,
       winner,
       rngSeed: (state.rngSeed + 1) >>> 0,
       log: appendLog(state.log, ...newLogs),
@@ -750,9 +938,53 @@ export function endTurn(state: GameState): GameState {
     ...state.villageOwners,
   };
 
-  const friendlyHealers = state.units.filter(
+  const friendlyTier2Healers = state.units.filter(
+    (u) => u.faction === nextFaction && u.abilities?.includes('heals-8'),
+  );
+  const friendlyAoEHealers = state.units.filter(
     (u) => u.faction === nextFaction && u.abilities?.includes('heals'),
   );
+  const friendlyCurers = state.units.filter(
+    (u) => u.faction === nextFaction && u.abilities?.includes('cures'),
+  );
+  const friendlySingleHealers = state.units.filter(
+    (u) =>
+      u.faction === nextFaction &&
+      (u.abilities?.includes('heal-single-plus') ||
+        u.abilities?.includes('heal-single')),
+  );
+
+  // Each single-target cleric automatically selects 1 adjacent ally most in need
+  // Sort heal-single-plus clerics first so the stronger 35% heal gets first pick
+  const sortedSingleHealers = [...friendlySingleHealers].sort((a, b) => {
+    const aPlus = a.abilities?.includes('heal-single-plus') ? 1 : 0;
+    const bPlus = b.abilities?.includes('heal-single-plus') ? 1 : 0;
+    return bPlus - aPlus;
+  });
+  const singleHealTargets = new Map<string, GameUnit>();
+  for (const cleric of sortedSingleHealers) {
+    const candidates = state.units.filter(
+      (u) =>
+        u.faction === nextFaction &&
+        u.id !== cleric.id &&
+        hexDistance(cleric.position, u.position) === 1 &&
+        (u.poisoned || u.hp < u.maxHp),
+    );
+    if (candidates.length === 0) {
+      continue;
+    }
+    const unassigned = candidates.filter((u) => !singleHealTargets.has(u.id));
+    const pool = unassigned.length > 0 ? unassigned : candidates;
+    const chosen = [...pool].sort((a, b) => {
+      const scoreA = (a.hp - (a.poisoned ? POISON_TICK_DAMAGE : 0)) / a.maxHp;
+      const scoreB = (b.hp - (b.poisoned ? POISON_TICK_DAMAGE : 0)) / b.maxHp;
+      if (scoreA !== scoreB) {
+        return scoreA - scoreB;
+      }
+      return (b.maxHp - b.hp) - (a.maxHp - a.hp);
+    })[0];
+    singleHealTargets.set(chosen.id, cleric);
+  }
 
   const nextUnits = state.units.map((u) => {
     if (u.faction !== nextFaction) {
@@ -767,17 +999,54 @@ export function endTurn(state: GameState): GameState {
     }
 
     const terrainHeal = terrain?.healAmount ?? 0;
-    const adjacentHealer = friendlyHealers.find(
-      (h) => h.id !== u.id && hexDistance(h.position, u.position) === 1,
-    );
-    const hasCureSource = terrainHeal > 0 || Boolean(adjacentHealer);
+    const assignedCleric = singleHealTargets.get(u.id) ?? null;
+    const adjacentTier2Healer =
+      friendlyTier2Healers.find(
+        (h) => h.id !== u.id && hexDistance(h.position, u.position) === 1,
+      ) ?? null;
+    const adjacentShaman =
+      friendlyAoEHealers.find(
+        (h) => h.id !== u.id && hexDistance(h.position, u.position) === 1,
+      ) ?? null;
+    const adjacentCurer =
+      friendlyCurers.find(
+        (h) => h.id !== u.id && hexDistance(h.position, u.position) === 1,
+      ) ?? null;
+
+    const clericPercent = assignedCleric?.abilities?.includes('heal-single-plus')
+      ? SINGLE_HEAL_PLUS_PERCENT
+      : SINGLE_HEAL_PERCENT;
+    const clericHeal = assignedCleric
+      ? Math.max(1, Math.round(u.maxHp * clericPercent))
+      : 0;
+    const tier2Heal = adjacentTier2Healer ? HEALER_TIER2_ABILITY_AMOUNT : 0;
+    const shamanHeal = adjacentShaman ? HEALER_ABILITY_AMOUNT : 0;
+    const curerHeal = adjacentCurer ? CURE_ABILITY_AMOUNT : 0;
+
+    const healSources: Array<{ amount: number; label: string }> = [];
+    if (terrainHeal > 0 && terrain) {
+      healSources.push({ amount: terrainHeal, label: terrain.name });
+    }
+    if (clericHeal > 0 && assignedCleric) {
+      healSources.push({ amount: clericHeal, label: assignedCleric.name });
+    }
+    if (tier2Heal > 0 && adjacentTier2Healer) {
+      healSources.push({ amount: tier2Heal, label: adjacentTier2Healer.name });
+    }
+    if (shamanHeal > 0 && adjacentShaman) {
+      healSources.push({ amount: shamanHeal, label: adjacentShaman.name });
+    }
+    if (curerHeal > 0 && adjacentCurer) {
+      healSources.push({ amount: curerHeal, label: adjacentCurer.name });
+    }
+
+    healSources.sort((a, b) => b.amount - a.amount);
+    const bestSource = healSources[0] ?? null;
 
     if (nextPoisoned) {
-      if (hasCureSource) {
+      if (bestSource) {
         nextPoisoned = false;
-        const sourceLabel =
-          terrainHeal > 0 && terrain ? terrain.name : (adjacentHealer?.name ?? '治療');
-        newLogs.push(`✨ ${u.name} 受到${sourceLabel}淨化，解除了中毒狀態！`);
+        newLogs.push(`✨ ${u.name} 受到${bestSource.label}淨化，解除了中毒狀態！`);
       } else {
         const afterPoison = Math.max(1, u.hp - POISON_TICK_DAMAGE);
         const lost = u.hp - afterPoison;
@@ -788,21 +1057,13 @@ export function endTurn(state: GameState): GameState {
           );
         }
       }
-    } else if (u.hp < u.maxHp) {
-      const healerHeal = adjacentHealer ? HEALER_ABILITY_AMOUNT : 0;
-      const effectiveHeal = Math.max(terrainHeal, healerHeal);
-      if (effectiveHeal > 0) {
-        nextHp = Math.min(u.maxHp, u.hp + effectiveHeal);
-        const healed = nextHp - u.hp;
-        if (healed > 0) {
-          const sourceLabel =
-            terrainHeal >= healerHeal && terrain
-              ? terrain.name
-              : (adjacentHealer?.name ?? '治療');
-          newLogs.push(
-            `💚 ${u.name} 於${sourceLabel}回復 +${healed} HP（${nextHp}/${u.maxHp}）。`,
-          );
-        }
+    } else if (u.hp < u.maxHp && bestSource) {
+      nextHp = Math.min(u.maxHp, u.hp + bestSource.amount);
+      const healed = nextHp - u.hp;
+      if (healed > 0) {
+        newLogs.push(
+          `💚 ${u.name} 於${bestSource.label}回復 +${healed} HP（${nextHp}/${u.maxHp}）。`,
+        );
       }
     }
 

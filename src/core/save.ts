@@ -7,9 +7,52 @@ import { TIME_OF_DAY_LABELS, TIME_OF_DAY_ORDER, type TimeOfDay } from './combat'
 import { FACTION_PRESETS, RACES, type FactionPresetId, type RaceId } from './factions';
 import { isInBounds } from './hex';
 import { TERRAINS, type TerrainId } from './map';
-import { getSideLabel, type GameState, type GameUnit } from './state';
+import type { FactionId } from './pathfinding';
+import {
+  getSideLabel,
+  type FallenUnitRecord,
+  type GameState,
+  type GameUnit,
+  type PendingAdvancement,
+} from './state';
 
 export const SAVE_SCHEMA_VERSION = 1;
+
+export type SideControlMode = 'manual' | 'ai';
+export type SideControlMap = Readonly<Record<FactionId, SideControlMode>>;
+
+export const DEFAULT_SIDE_CONTROL: SideControlMap = {
+  player: 'manual',
+  enemy: 'ai',
+};
+
+export function normalizeSideControl(
+  input: SideControlMap | boolean,
+): SideControlMap {
+  if (typeof input === 'boolean') {
+    return {
+      player: 'manual',
+      enemy: input ? 'ai' : 'manual',
+    };
+  }
+  return {
+    player: input.player === 'ai' ? 'ai' : 'manual',
+    enemy: input.enemy === 'ai' ? 'ai' : 'manual',
+  };
+}
+
+export function formatSideControlLabel(control: SideControlMap): string {
+  if (control.player === 'manual' && control.enemy === 'ai') {
+    return '藍手動 vs 紅自動';
+  }
+  if (control.player === 'manual' && control.enemy === 'manual') {
+    return '雙方手動（熱座）';
+  }
+  if (control.player === 'ai' && control.enemy === 'manual') {
+    return '藍自動 vs 紅手動';
+  }
+  return '雙方自動（AI 觀戰）';
+}
 
 export interface WesnothSaveSummary {
   readonly turn: number;
@@ -21,6 +64,8 @@ export interface WesnothSaveSummary {
   readonly playerGold: number;
   readonly enemyGold: number;
   readonly vsAi: boolean;
+  readonly sideControl: SideControlMap;
+  readonly modeLabel: string;
 }
 
 export interface WesnothSavePayload {
@@ -28,6 +73,7 @@ export interface WesnothSavePayload {
   readonly savedAt: string;
   readonly label: string;
   readonly vsAi: boolean;
+  readonly sideControl: SideControlMap;
   readonly summary: WesnothSaveSummary;
   readonly state: GameState;
 }
@@ -47,8 +93,9 @@ function isRecord(val: unknown): val is Record<string, unknown> {
 
 export function buildSaveSummary(
   state: GameState,
-  vsAi: boolean,
+  controlInput: SideControlMap | boolean,
 ): WesnothSaveSummary {
+  const sideControl = normalizeSideControl(controlInput);
   return {
     turn: state.turn,
     timeOfDayLabel: TIME_OF_DAY_LABELS[state.timeOfDay],
@@ -58,23 +105,27 @@ export function buildSaveSummary(
     enemyUnits: state.units.filter((u) => u.faction === 'enemy').length,
     playerGold: state.gold.player,
     enemyGold: state.gold.enemy,
-    vsAi,
+    vsAi: sideControl.enemy === 'ai',
+    sideControl,
+    modeLabel: formatSideControlLabel(sideControl),
   };
 }
 
 export function createSavePayload(
   state: GameState,
-  vsAi: boolean,
+  controlInput: SideControlMap | boolean,
   customLabel?: string,
   savedAt: string = new Date().toISOString(),
 ): WesnothSavePayload {
-  const summary = buildSaveSummary(state, vsAi);
+  const sideControl = normalizeSideControl(controlInput);
+  const summary = buildSaveSummary(state, sideControl);
   const defaultLabel = `第 ${state.turn} 回合（${summary.timeOfDayLabel}）· ${summary.playerLabel} vs ${summary.enemyLabel}`;
   return {
     version: SAVE_SCHEMA_VERSION,
     savedAt,
     label: customLabel?.trim() || defaultLabel,
-    vsAi,
+    vsAi: sideControl.enemy === 'ai',
+    sideControl,
     summary,
     state,
   };
@@ -82,11 +133,11 @@ export function createSavePayload(
 
 export function serializeGameSave(
   state: GameState,
-  vsAi: boolean,
+  controlInput: SideControlMap | boolean,
   customLabel?: string,
   savedAt?: string,
 ): string {
-  const payload = createSavePayload(state, vsAi, customLabel, savedAt);
+  const payload = createSavePayload(state, controlInput, customLabel, savedAt);
   return JSON.stringify(payload, null, 2);
 }
 
@@ -180,6 +231,42 @@ function validateGameState(raw: unknown): raw is GameState {
     }
   }
 
+  // Validate optional fallenUnits array (backward-compatible with older v1 saves)
+  if (raw.fallenUnits !== undefined) {
+    if (!Array.isArray(raw.fallenUnits)) return false;
+    for (const f of raw.fallenUnits) {
+      if (!isRecord(f)) return false;
+      if (
+        typeof f.id !== 'string' ||
+        typeof f.typeId !== 'string' ||
+        typeof f.name !== 'string' ||
+        (f.faction !== 'player' && f.faction !== 'enemy') ||
+        typeof f.race !== 'string' ||
+        !VALID_RACES.has(f.race as RaceId) ||
+        typeof f.level !== 'number' ||
+        typeof f.turnFallen !== 'number' ||
+        typeof f.killerName !== 'string'
+      ) {
+        return false;
+      }
+    }
+  }
+
+  // Validate optional pendingAdvancement (backward-compatible with older v1 saves)
+  if (raw.pendingAdvancement !== undefined && raw.pendingAdvancement !== null) {
+    if (!isRecord(raw.pendingAdvancement)) return false;
+    const pa = raw.pendingAdvancement;
+    if (
+      typeof pa.unitId !== 'string' ||
+      (pa.faction !== 'player' && pa.faction !== 'enemy') ||
+      typeof pa.fromTypeId !== 'string' ||
+      !Array.isArray(pa.options) ||
+      !pa.options.every((opt) => typeof opt === 'string')
+    ) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -206,7 +293,16 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     return { ok: false, error: '存檔戰局資料損毀或缺少必要欄位' };
   }
 
-  const vsAi = typeof parsed.vsAi === 'boolean' ? parsed.vsAi : true;
+  const fallbackVsAi = typeof parsed.vsAi === 'boolean' ? parsed.vsAi : true;
+  const sideControl: SideControlMap =
+    isRecord(parsed.sideControl) &&
+    (parsed.sideControl.player === 'manual' || parsed.sideControl.player === 'ai') &&
+    (parsed.sideControl.enemy === 'manual' || parsed.sideControl.enemy === 'ai')
+      ? {
+          player: parsed.sideControl.player,
+          enemy: parsed.sideControl.enemy,
+        }
+      : normalizeSideControl(fallbackVsAi);
   const state = parsed.state as GameState;
   const savedAt =
     typeof parsed.savedAt === 'string' && parsed.savedAt
@@ -215,12 +311,19 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
   const label =
     typeof parsed.label === 'string' && parsed.label.trim()
       ? parsed.label.trim()
-      : createSavePayload(state, vsAi, undefined, savedAt).label;
+      : createSavePayload(state, sideControl, undefined, savedAt).label;
 
-  // Ensure unit array typing is strictly preserved
+  // Ensure unit & fallenUnits array typing is strictly preserved (default [] for legacy saves)
   const validatedState: GameState = {
     ...state,
     units: state.units as readonly GameUnit[],
+    fallenUnits: Array.isArray(state.fallenUnits)
+      ? (state.fallenUnits as readonly FallenUnitRecord[])
+      : [],
+    pendingAdvancement:
+      state.pendingAdvancement !== undefined
+        ? (state.pendingAdvancement as PendingAdvancement | null)
+        : null,
   };
 
   return {
@@ -229,8 +332,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       version: SAVE_SCHEMA_VERSION,
       savedAt,
       label,
-      vsAi,
-      summary: buildSaveSummary(validatedState, vsAi),
+      vsAi: sideControl.enemy === 'ai',
+      sideControl,
+      summary: buildSaveSummary(validatedState, sideControl),
       state: validatedState,
     },
   };

@@ -1,20 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { getUnitMoveCost, getUnitTerrainDefense } from '../../src/core/factions';
+import {
+  FACTION_PRESETS,
+  FACTION_PRESET_IDS,
+  getUnitMoveCost,
+  getUnitTerrainDefense,
+} from '../../src/core/factions';
 import { hexKey } from '../../src/core/hex';
 import { createMapFromAscii } from '../../src/core/map';
 import { computeReachableHexes } from '../../src/core/pathfinding';
 import { createFixedRng } from '../../src/core/rng';
 import {
   BASE_TURN_INCOME,
+  CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
+  HEALER_TIER2_ABILITY_AMOUNT,
   INITIAL_GOLD,
   LEVEL_UP_DAMAGE_BONUS,
   LEVEL_UP_HP_BONUS,
   POISON_TICK_DAMAGE,
+  SINGLE_HEAL_PERCENT,
+  SINGLE_HEAL_PLUS_PERCENT,
   UNIT_TEMPLATES,
   VILLAGE_HEAL_AMOUNT,
+  advanceUnit,
   attackUnit,
   buildDefaultCastleOwners,
   canUndo,
@@ -23,6 +33,7 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  getAdvancementOptions,
   getFactionIncome,
   getRecruitableCastleHexes,
   moveUnit,
@@ -33,6 +44,7 @@ import {
 
 function makeTestState(overrides: Partial<GameState> & Pick<GameState, 'map' | 'units'>): GameState {
   return {
+    fallenUnits: [],
     turn: 1,
     activeFaction: 'player',
     factions: DEFAULT_FACTION_MATCHUP,
@@ -272,8 +284,8 @@ describe('Castle recruiting and gold deduction', () => {
   });
 });
 
-describe('Combat resolution, XP, level-up, and victory detection', () => {
-  it('awards kill XP, triggers level-up (full heal + damage boost), and sets winner when last enemy falls', () => {
+describe('Combat resolution, XP, branching advancement, AMLA, and victory detection', () => {
+  it('triggers Lv2 branching pendingAdvancement on kill, promotes cleanly via advanceUnit, and supports AMLA on Lv2 units', () => {
     const map = createMapFromAscii([
       'GGGG',
       'GGGG',
@@ -282,31 +294,75 @@ describe('Combat resolution, XP, level-up, and victory detection', () => {
       hp: 22,
       xp: 10,
       maxXp: 16,
+      poisoned: true,
     });
     const defender = createGameUnit('e1', 'spearman', 'enemy', { col: 2, row: 0 }, {
       hp: 5,
       alignment: 'chaotic',
     });
+    const spareEnemy = createGameUnit('e2', 'orc-grunt', 'enemy', { col: 3, row: 1 });
 
-    const initialBaseDamage = attacker.weapons[0].damage;
     const state = makeTestState({
       map,
-      units: [attacker, defender],
+      units: [attacker, defender, spareEnemy],
       rngSeed: 777,
     });
 
+    // Kill e1 -> p1 reaches 18/16 XP with 2 branching options ['swordsman', 'pikeman']
     const res = attackUnit(state, 'p1', 'e1', 'spear', createFixedRng([0.01]));
     expect(res.resolution?.defenderKilled).toBe(true);
-    expect(res.leveledUpUnitIds).toEqual(['p1']);
-    expect(res.state.winner).toBe('player');
-    expect(res.state.units).toHaveLength(1);
+    expect(res.state.winner).toBeNull();
+    expect(res.state.fallenUnits).toHaveLength(1);
+    expect(res.state.fallenUnits[0]).toMatchObject({
+      id: 'e1',
+      name: defender.name,
+      faction: 'enemy',
+      turnFallen: 1,
+      killerName: attacker.name,
+    });
+    expect(res.state.pendingAdvancement).toEqual({
+      unitId: 'p1',
+      faction: 'player',
+      fromTypeId: 'spearman',
+      options: ['swordsman', 'pikeman'],
+    });
 
-    const survivor = res.state.units[0];
-    expect(survivor.level).toBe(2);
-    expect(survivor.xp).toBe(2);
-    expect(survivor.maxHp).toBe(attacker.maxHp + LEVEL_UP_HP_BONUS);
+    // Promote p1 -> pikeman: level 2, full HP 55, poison cured, overflow XP = 2, maxXp = 24
+    const promotedState = advanceUnit(res.state, 'p1', 'pikeman');
+    expect(promotedState.pendingAdvancement).toBeNull();
+    const pikeman = promotedState.units.find((u) => u.id === 'p1');
+    expect(pikeman?.typeId).toBe('pikeman');
+    expect(pikeman?.name).toBe('長戟兵');
+    expect(pikeman?.level).toBe(2);
+    expect(pikeman?.hp).toBe(55);
+    expect(pikeman?.maxHp).toBe(55);
+    expect(pikeman?.poisoned).toBe(false);
+    expect(pikeman?.xp).toBe(2);
+    expect(pikeman?.maxXp).toBe(24);
+
+    // Lv2 AMLA test + victory when last enemy falls
+    const lv2Attacker = createGameUnit('p-lv2', 'swordsman', 'player', { col: 1, row: 0 }, {
+      hp: 30,
+      xp: 20,
+      maxXp: 24,
+    });
+    const lastEnemy = createGameUnit('e-last', 'spearman', 'enemy', { col: 2, row: 0 }, {
+      hp: 5,
+      alignment: 'chaotic',
+    });
+    const baseDmg = lv2Attacker.weapons[0].damage;
+    const amlaState = makeTestState({
+      map,
+      units: [lv2Attacker, lastEnemy],
+      rngSeed: 778,
+    });
+    const amlaRes = attackUnit(amlaState, 'p-lv2', 'e-last', 'broadsword', createFixedRng([0.01]));
+    expect(amlaRes.state.winner).toBe('player');
+    expect(amlaRes.leveledUpUnitIds).toEqual(['p-lv2']);
+    const survivor = amlaRes.state.units[0];
+    expect(survivor.maxHp).toBe(lv2Attacker.maxHp + LEVEL_UP_HP_BONUS);
     expect(survivor.hp).toBe(survivor.maxHp);
-    expect(survivor.weapons[0].damage).toBe(initialBaseDamage + LEVEL_UP_DAMAGE_BONUS);
+    expect(survivor.weapons[0].damage).toBe(baseDmg + LEVEL_UP_DAMAGE_BONUS);
     expect(survivor.hasAttacked).toBe(true);
     expect(survivor.movesLeft).toBe(0);
   });
@@ -347,10 +403,12 @@ describe('Undo history stack', () => {
     history = commitState(history, attacked.state);
     expect(history.present.winner).toBe('player');
     expect(history.present.units).toHaveLength(1);
+    expect(history.present.fallenUnits).toHaveLength(1);
 
     history = undoLastAction(history);
     expect(history.present.winner).toBeNull();
     expect(history.present.units).toHaveLength(2);
+    expect(history.present.fallenUnits).toHaveLength(0);
     expect(history.present.units.find((u) => u.id === 'p1')?.position).toEqual({ col: 1, row: 0 });
     expect(history.present.units.find((u) => u.id === 'p1')?.hasAttacked).toBe(false);
     expect(history.present.units.find((u) => u.id === 'e1')?.hp).toBe(5);
@@ -365,42 +423,135 @@ describe('Undo history stack', () => {
   });
 });
 
-describe('Unique unit abilities (Elvish Shaman heals & Orc Assassin poison)', () => {
-  it('applies -8 HP poison tick (min 1 HP), cures poison via adjacent Elvish Shaman, and heals +4 HP', () => {
+describe('Balanced 4x5 faction rosters and unique healing/cleansing abilities', () => {
+  it('defines 5 recruitable Lv1 units per faction, each with 2 valid Lv2 advancement branches', () => {
+    let totalBranches = 0;
+    for (const factionId of FACTION_PRESET_IDS) {
+      const preset = FACTION_PRESETS[factionId];
+      expect(preset.recruitIds).toHaveLength(5);
+      for (const unitId of preset.recruitIds) {
+        const tpl = UNIT_TEMPLATES[unitId];
+        expect(tpl).toBeDefined();
+        expect(tpl.race).toBe(preset.raceId);
+        expect(tpl.alignment).toBe(preset.alignment);
+
+        const options = getAdvancementOptions(unitId);
+        expect(options).toHaveLength(2);
+        for (const lv2Id of options) {
+          const lv2Tpl = UNIT_TEMPLATES[lv2Id];
+          expect(lv2Tpl).toBeDefined();
+          expect(lv2Tpl.level).toBe(2);
+          expect(lv2Tpl.race).toBe(preset.raceId);
+          expect(lv2Tpl.alignment).toBe(preset.alignment);
+          totalBranches++;
+        }
+      }
+    }
+    expect(totalBranches).toBe(40);
+  });
+
+  it('applies Lv2 upgraded healing tiers (heals-8 +8 HP AoE and heal-single-plus 35% MaxHP)', () => {
     const map = createMapFromAscii([
       'GGGGGG',
       'GGGGGG',
     ]);
-    const poisonedAlly = createGameUnit('p-hurt', 'spearman', 'player', { col: 0, row: 0 }, {
-      hp: 20,
-      poisoned: true,
-    });
-    const farPoisoned = createGameUnit('p-far', 'spearman', 'player', { col: 4, row: 0 }, {
-      hp: 6, // 6 - 8 clamps at 1 HP (poison never kills directly)
-      poisoned: true,
-    });
-    const shaman = createGameUnit('p-shaman', 'elvish-shaman', 'player', { col: 1, row: 0 });
+    const druid = createGameUnit('p-druid', 'elvish-druid', 'player', { col: 1, row: 0 });
+    const elfAlly = createGameUnit('p-elf', 'elvish-fighter', 'player', { col: 0, row: 0 }, { hp: 15 });
+    const bishop = createGameUnit('p-bishop', 'white-bishop', 'player', { col: 4, row: 0 });
+    const tankAlly = createGameUnit('p-tank', 'pikeman', 'player', { col: 5, row: 0 }, { hp: 20 }); // 35% of 55 = 19
     const enemy = createGameUnit('e1', 'orc-grunt', 'enemy', { col: 5, row: 1 });
 
     let state = makeTestState({
       map,
-      units: [poisonedAlly, farPoisoned, shaman, enemy],
+      units: [druid, elfAlly, bishop, tankAlly, enemy],
       activeFaction: 'enemy',
-      factions: { player: 'rebels', enemy: 'northerners' },
+    });
+
+    state = endTurn(state);
+    expect(state.units.find((u) => u.id === 'p-elf')?.hp).toBe(15 + HEALER_TIER2_ABILITY_AMOUNT);
+    expect(state.units.find((u) => u.id === 'p-tank')?.hp).toBe(
+      20 + Math.round(tankAlly.maxHp * SINGLE_HEAL_PLUS_PERCENT),
+    );
+  });
+
+  it('applies -8 HP poison tick (min 1 HP), cures poison via Orc Shaman, and heals all adjacent allies +6 HP', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const poisonedAlly = createGameUnit('p-hurt', 'orc-grunt', 'player', { col: 0, row: 0 }, {
+      hp: 20,
+      poisoned: true,
+    });
+    const injuredAlly2 = createGameUnit('p-hurt2', 'orc-archer', 'player', { col: 2, row: 0 }, {
+      hp: 20,
+    });
+    const farPoisoned = createGameUnit('p-far', 'orc-grunt', 'player', { col: 4, row: 0 }, {
+      hp: 6, // 6 - 8 clamps at 1 HP (poison never kills directly)
+      poisoned: true,
+    });
+    const shaman = createGameUnit('p-shaman', 'orc-shaman', 'player', { col: 1, row: 0 });
+    const enemy = createGameUnit('e1', 'spearman', 'enemy', { col: 5, row: 1 });
+
+    let state = makeTestState({
+      map,
+      units: [poisonedAlly, injuredAlly2, farPoisoned, shaman, enemy],
+      activeFaction: 'enemy',
+      factions: { player: 'northerners', enemy: 'loyalists' },
     });
 
     // Enemy ends turn -> Player turn begins:
-    // - poisonedAlly adjacent to Shaman: poison cured (HP stays 20, poisoned becomes false)
+    // - poisonedAlly adjacent to Orc Shaman: poison cured (HP stays 20, poisoned becomes false)
+    // - injuredAlly2 adjacent to Orc Shaman: heals +6 HP -> 26 HP
     // - farPoisoned with no cure: drops from 6 to 1 HP (stays poisoned)
     state = endTurn(state);
     expect(state.units.find((u) => u.id === 'p-hurt')?.poisoned).toBe(false);
     expect(state.units.find((u) => u.id === 'p-hurt')?.hp).toBe(20);
+    expect(state.units.find((u) => u.id === 'p-hurt2')?.hp).toBe(20 + HEALER_ABILITY_AMOUNT);
     expect(state.units.find((u) => u.id === 'p-far')?.hp).toBe(1);
     expect(state.units.find((u) => u.id === 'p-far')?.poisoned).toBe(true);
     expect(POISON_TICK_DAMAGE).toBe(8);
+    expect(HEALER_ABILITY_AMOUNT).toBe(6);
 
-    // Next full turn: p-hurt (now cured, adjacent to Shaman) heals +4 HP -> 24 HP!
+    // Next full turn: p-hurt (now cured, adjacent to Orc Shaman) heals +6 HP -> 26 HP!
     state = endTurn(endTurn(state));
     expect(state.units.find((u) => u.id === 'p-hurt')?.hp).toBe(20 + HEALER_ABILITY_AMOUNT);
+  });
+
+  it('heals ONLY the single most-injured adjacent ally for 25% MaxHP via heal-single cleric, and cures/+3 HP via runesmith', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    // Royal Cleric at (1,0) adjacent to heavily wounded spearman at (0,0) and lightly wounded bowman at (2,0)
+    const heavyWounded = createGameUnit('p-heavy', 'spearman', 'player', { col: 0, row: 0 }, {
+      hp: 10, // 10/36 (~28%), 25% of 36 = +9 HP -> 19
+    });
+    const lightWounded = createGameUnit('p-light', 'bowman', 'player', { col: 2, row: 0 }, {
+      hp: 28, // 28/33 (~85%), should NOT be healed by the same single-target cleric
+    });
+    const cleric = createGameUnit('p-cleric', 'royal-cleric', 'player', { col: 1, row: 0 });
+
+    // Dwarvish Runesmith at (4,1) adjacent to injured fighter at (5,1)
+    const dwarfAlly = createGameUnit('p-dwarf', 'dwarvish-fighter', 'player', { col: 5, row: 1 }, {
+      hp: 25,
+    });
+    const runesmith = createGameUnit('p-rune', 'dwarvish-runesmith', 'player', { col: 4, row: 1 });
+    const enemy = createGameUnit('e1', 'orc-grunt', 'enemy', { col: 5, row: 0 });
+
+    let state = makeTestState({
+      map,
+      units: [heavyWounded, lightWounded, cleric, dwarfAlly, runesmith, enemy],
+      activeFaction: 'enemy',
+      factions: { player: 'loyalists', enemy: 'northerners' },
+    });
+
+    state = endTurn(state);
+    const expectedSingleHeal = Math.round(heavyWounded.maxHp * SINGLE_HEAL_PERCENT);
+    expect(expectedSingleHeal).toBe(9);
+    expect(state.units.find((u) => u.id === 'p-heavy')?.hp).toBe(10 + expectedSingleHeal);
+    expect(state.units.find((u) => u.id === 'p-light')?.hp).toBe(28); // Untouched!
+    expect(state.units.find((u) => u.id === 'p-dwarf')?.hp).toBe(25 + CURE_ABILITY_AMOUNT);
+    expect(CURE_ABILITY_AMOUNT).toBe(3);
   });
 });

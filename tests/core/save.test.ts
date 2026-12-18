@@ -19,9 +19,9 @@ describe('Save/Load serialization and validation', () => {
       enemy: 'knalgans',
     });
 
-    // Recruit an Elvish Shaman at blue castle & advance turn
+    // Recruit an Elvish Cleric at blue castle & advance turn
     const castle = getRecruitableCastleHexes(state, 'player')[0];
-    const rec = recruitUnit(state, 'elvish-shaman', castle);
+    const rec = recruitUnit(state, 'elvish-cleric', castle);
     expect(rec.recruitedUnit).not.toBeNull();
     state = rec.state;
 
@@ -32,18 +32,43 @@ describe('Save/Load serialization and validation', () => {
     }
     state = endTurn(endTurn(state));
 
-    const json = serializeGameSave(state, true, '森林精靈大戰矮人', '2026-12-18T06:35:00.000Z');
+    const json = serializeGameSave(
+      state,
+      { player: 'ai', enemy: 'manual' },
+      '森林精靈大戰矮人',
+      '2026-12-18T06:35:00.000Z',
+    );
     const parsed = parseGameSave(json);
 
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.payload.version).toBe(SAVE_SCHEMA_VERSION);
       expect(parsed.payload.label).toBe('森林精靈大戰矮人');
-      expect(parsed.payload.vsAi).toBe(true);
+      expect(parsed.payload.sideControl).toEqual({ player: 'ai', enemy: 'manual' });
+      expect(parsed.payload.summary.modeLabel).toBe('藍自動 vs 紅手動');
       expect(parsed.payload.savedAt).toBe('2026-12-18T06:35:00.000Z');
       expect(parsed.payload.state).toEqual(state);
       expect(parsed.payload.summary.turn).toBe(state.turn);
       expect(parsed.payload.summary.playerUnits).toBe(4);
+    }
+  });
+
+  it('remains backward-compatible with legacy v1 saves containing only vsAi boolean', () => {
+    const state = createInitialSkirmishState(7);
+    const legacy = JSON.parse(serializeGameSave(state, false));
+    delete legacy.sideControl;
+    delete legacy.state.fallenUnits;
+    legacy.vsAi = false;
+
+    const parsed = parseGameSave(JSON.stringify(legacy));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.sideControl).toEqual({
+        player: 'manual',
+        enemy: 'manual',
+      });
+      expect(parsed.payload.summary.modeLabel).toBe('雙方手動（熱座）');
+      expect(parsed.payload.state.fallenUnits).toEqual([]);
     }
   });
 

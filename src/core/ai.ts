@@ -3,7 +3,7 @@
  * (Strictly no DOM / window / document / Canvas dependencies)
  */
 
-import { predictCombat } from './combat';
+import { getLeadershipBonus, predictCombat } from './combat';
 import { getUnitTerrainDefense } from './factions';
 import { hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import { TERRAINS, getTerrainAt } from './map';
@@ -11,6 +11,7 @@ import { computeReachableHexes } from './pathfinding';
 import type { Rng } from './rng';
 import {
   UNIT_TEMPLATES,
+  advanceUnit,
   attackUnit,
   endTurn,
   getRecruitableCastleHexes,
@@ -90,6 +91,17 @@ function scoreAttackCandidate(
     defender.race,
   );
 
+  const attackerLeadershipBonus = getLeadershipBonus(
+    attacker,
+    dest,
+    state.units,
+  );
+  const defenderLeadershipBonus = getLeadershipBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+
   const pred = predictCombat({
     attacker,
     defender,
@@ -97,6 +109,8 @@ function scoreAttackCandidate(
     attackerDefense: atkDefense,
     defenderDefense: defDefense,
     timeOfDay: state.timeOfDay,
+    attackerLeadershipBonus,
+    defenderLeadershipBonus,
   });
 
   const expectedDamageScore = pred.attacker.expectedEffectiveDamage * 3.0;
@@ -256,6 +270,72 @@ export function chooseBestUnitAction(
 }
 
 /**
+ * Choose the best Lv2 advancement option for an AI-controlled unit based on current army needs.
+ */
+export function chooseBestAdvancement(
+  state: GameState,
+  unit: GameUnit,
+  options: readonly string[],
+): string {
+  const allies = state.units.filter((u) => u.faction === unit.faction && u.id !== unit.id);
+  const hasLeader = allies.some((u) => u.abilities?.includes('leadership'));
+  const hasHealer = allies.some((u) =>
+    u.abilities?.some(
+      (ab) =>
+        ab === 'heals' ||
+        ab === 'heals-8' ||
+        ab === 'heal-single' ||
+        ab === 'heal-single-plus' ||
+        ab === 'cures',
+    ),
+  );
+  const lowLevelAllies = allies.filter((u) => u.level <= 1).length;
+
+  let bestId = options[0];
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (const optionId of options) {
+    const tpl = UNIT_TEMPLATES[optionId];
+    if (!tpl) continue;
+    let score = tpl.maxHp * 0.8 + tpl.maxMoves * 3;
+
+    const maxWeaponPower = Math.max(
+      ...tpl.weapons.map((w) => w.damage * w.strikes),
+    );
+    score += maxWeaponPower * 1.4;
+
+    if (tpl.abilities?.includes('leadership') && !hasLeader && lowLevelAllies >= 2) {
+      score += 22;
+    }
+    if (
+      tpl.abilities?.some(
+        (ab) =>
+          ab === 'heals-8' ||
+          ab === 'heals' ||
+          ab === 'heal-single-plus' ||
+          ab === 'heal-single',
+      ) &&
+      !hasHealer
+    ) {
+      score += 20;
+    }
+    if (tpl.abilities?.includes('skirmisher')) {
+      score += 10;
+    }
+    if (tpl.weapons.some((w) => w.specials?.includes('magical') || w.specials?.includes('marksman'))) {
+      score += 8;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = optionId;
+    }
+  }
+
+  return bestId;
+}
+
+/**
  * Execute the single best action for one active-faction AI unit.
  */
 export function stepAiUnit(
@@ -290,6 +370,20 @@ export function stepAiUnit(
       injectedRng,
     );
     nextState = attacked.state;
+
+    // Auto-resolve advancement if the acting AI side unit leveled up
+    while (
+      nextState.pendingAdvancement &&
+      nextState.pendingAdvancement.faction === unit.faction
+    ) {
+      const pending = nextState.pendingAdvancement;
+      const promoting = nextState.units.find((u) => u.id === pending.unitId);
+      if (!promoting) break;
+      const chosen = chooseBestAdvancement(nextState, promoting, pending.options);
+      const advanced = advanceUnit(nextState, pending.unitId, chosen);
+      if (advanced === nextState) break;
+      nextState = advanced;
+    }
   }
 
   return { state: nextState, action };

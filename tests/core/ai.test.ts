@@ -13,6 +13,7 @@ import { parseWmlUnits } from '../../src/core/wml';
 
 function makeAiState(overrides: Partial<GameState> & Pick<GameState, 'map' | 'units'>): GameState {
   return {
+    fallenUnits: [],
     turn: 1,
     activeFaction: 'enemy',
     factions: DEFAULT_FACTION_MATCHUP,
@@ -151,6 +152,35 @@ describe('Scoring AI decision making', () => {
     expect(res.state.activeFaction).toBe('player');
     expect(res.state.turn).toBe(2);
     expect(res.state.timeOfDay).toBe('day');
+  });
+
+  it('supports running AI for the blue (player) side as well as full AI vs AI turn cycles', () => {
+    const map = createMapFromAscii([
+      'CGVGGGVC',
+      'GGGGGGGG',
+    ]);
+    const blueUnit = createGameUnit('p1', 'spearman', 'player', { col: 1, row: 0 });
+    const redUnit = createGameUnit('e1', 'orc-grunt', 'enemy', { col: 6, row: 0 });
+
+    const initial = makeAiState({
+      map,
+      units: [blueUnit, redUnit],
+      activeFaction: 'player',
+      gold: { player: 20, enemy: 20 },
+    });
+
+    // Blue AI takes turn -> moves/captures, recruits at blue castle (0,0), hands turn to enemy
+    const afterBlueAi = runAiTurn(initial, createFixedRng([0.2]));
+    expect(afterBlueAi.actions.length).toBeGreaterThan(0);
+    expect(afterBlueAi.state.activeFaction).toBe('enemy');
+    expect(afterBlueAi.state.units.filter((u) => u.faction === 'player').length).toBe(2);
+
+    // Red AI takes turn -> moves/captures, recruits at red castle (7,0), advances to Turn 2
+    const afterRedAi = runAiTurn(afterBlueAi.state, createFixedRng([0.2]));
+    expect(afterRedAi.actions.length).toBeGreaterThan(0);
+    expect(afterRedAi.state.activeFaction).toBe('player');
+    expect(afterRedAi.state.turn).toBe(2);
+    expect(afterRedAi.state.units.filter((u) => u.faction === 'enemy').length).toBe(2);
   });
 });
 

@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { stepAiRecruit, stepAiUnit } from '../core/ai';
+import {
+  chooseBestAdvancement,
+  stepAiRecruit,
+  stepAiUnit,
+} from '../core/ai';
 import {
   TIME_OF_DAY_LABELS,
+  getLeadershipBonus,
   type Weapon,
 } from '../core/combat';
 import {
@@ -16,10 +21,17 @@ import {
   getHitChanceFromDefense,
   getTerrainAt,
 } from '../core/map';
-import { computeReachableHexes } from '../core/pathfinding';
-import { parseGameSave, type WesnothSavePayload } from '../core/save';
+import { computeReachableHexes, type FactionId } from '../core/pathfinding';
+import {
+  DEFAULT_SIDE_CONTROL,
+  parseGameSave,
+  type SideControlMap,
+  type SideControlMode,
+  type WesnothSavePayload,
+} from '../core/save';
 import {
   DEFAULT_FACTION_MATCHUP,
+  advanceUnit,
   attackUnit,
   canUndo,
   commitState,
@@ -55,10 +67,13 @@ import {
   saveToSlot,
   type SaveSlotId,
 } from '../utils/wesnothSaveStorage';
+import AdvancementModal from './AdvancementModal';
+import BattleStatsPanel from './BattleStatsPanel';
 import CombatModal from './CombatModal';
 import FactionSetupModal from './FactionSetupModal';
 import RecruitModal from './RecruitModal';
 import SaveLoadModal from './SaveLoadModal';
+import UnitCodexModal from './UnitCodexModal';
 
 const BASE_HEX_SIZE = 34;
 const CANVAS_MAX_HEIGHT = 640;
@@ -77,7 +92,9 @@ const WesnothView: React.FC = () => {
   const [error, setError] = useState<string>('');
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
-  const [vsAi, setVsAi] = useState<boolean>(true);
+  const [sideControl, setSideControl] = useState<SideControlMap>({
+    ...DEFAULT_SIDE_CONTROL,
+  });
   const [aiStepTick, setAiStepTick] = useState<number>(0);
   const [factionDraft, setFactionDraft] = useState<{
     player: FactionPresetId;
@@ -85,6 +102,7 @@ const WesnothView: React.FC = () => {
   }>({ ...DEFAULT_FACTION_MATCHUP });
   const [showFactionModal, setShowFactionModal] = useState<boolean>(false);
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
+  const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
   const [saveSlots, setSaveSlots] = useState<
     Record<SaveSlotId, WesnothSavePayload | null>
   >(() => listAllSaves());
@@ -95,7 +113,16 @@ const WesnothView: React.FC = () => {
   const gameState = history.present;
   const undoAvailable = canUndo(history);
   const isAiTurn =
-    vsAi && gameState.activeFaction === 'enemy' && gameState.winner === null;
+    sideControl[gameState.activeFaction] === 'ai' && gameState.winner === null;
+  const pendingAdvancement = gameState.pendingAdvancement ?? null;
+  const pendingAdvancementUnit = pendingAdvancement
+    ? (gameState.units.find((u) => u.id === pendingAdvancement.unitId) ?? null)
+    : null;
+  const showAdvancementModal = Boolean(
+    pendingAdvancement &&
+      pendingAdvancementUnit &&
+      sideControl[pendingAdvancement.faction] === 'manual',
+  );
   const aiProcessedRef = useRef<Set<string>>(new Set());
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(
     () => gameState.units[0]?.id ?? null,
@@ -193,14 +220,37 @@ const WesnothView: React.FC = () => {
     setRecruitCastle(null);
     setShowFactionModal(false);
     setShowSaveModal(false);
+    setShowCodexModal(false);
     setError(reason);
   }, []);
+
+  const handleSetSideControl = (side: FactionId, mode: SideControlMode) => {
+    aiProcessedRef.current.clear();
+    setSideControl((prev) => ({
+      ...prev,
+      [side]: mode,
+    }));
+    if (gameState.activeFaction === side) {
+      if (mode === 'ai') {
+        setPendingCombat(null);
+        setRecruitCastle(null);
+        setSelectedUnitId(null);
+      } else {
+        const nextReady =
+          gameState.units.find((u) => u.faction === side && !u.hasAttacked) ??
+          gameState.units.find((u) => u.faction === side);
+        setSelectedUnitId(nextReady?.id ?? null);
+      }
+    }
+  };
 
   const handleRestartMatch = () => {
     aiProcessedRef.current.clear();
     const fresh = createInitialSkirmishState(undefined, undefined, gameState.factions);
     setHistory(createHistoryState(fresh));
-    setSelectedUnitId(fresh.units[0]?.id ?? null);
+    setSelectedUnitId(
+      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+    );
     setPendingCombat(null);
     setRecruitCastle(null);
   };
@@ -209,7 +259,9 @@ const WesnothView: React.FC = () => {
     aiProcessedRef.current.clear();
     const fresh = createInitialSkirmishState(undefined, undefined, factionDraft);
     setHistory(createHistoryState(fresh));
-    setSelectedUnitId(fresh.units[0]?.id ?? null);
+    setSelectedUnitId(
+      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+    );
     setPendingCombat(null);
     setRecruitCastle(null);
     setShowFactionModal(false);
@@ -224,7 +276,7 @@ const WesnothView: React.FC = () => {
     slotId: Exclude<SaveSlotId, 'autosave'>,
     customLabel?: string,
   ) => {
-    const saved = saveToSlot(slotId, gameState, vsAi, customLabel);
+    const saved = saveToSlot(slotId, gameState, sideControl, customLabel);
     setSaveSlots(listAllSaves());
     if (saved) {
       setSaveNotice(`已儲存至存檔槽：${saved.label}`);
@@ -239,7 +291,7 @@ const WesnothView: React.FC = () => {
   ) => {
     aiProcessedRef.current.clear();
     setHistory(createHistoryState(payload.state));
-    setVsAi(payload.vsAi);
+    setSideControl({ ...payload.sideControl });
     setFactionDraft({ ...payload.state.factions });
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -248,7 +300,7 @@ const WesnothView: React.FC = () => {
       (u) => u.faction === payload.state.activeFaction,
     );
     setSelectedUnitId(
-      payload.vsAi && payload.state.activeFaction === 'enemy'
+      payload.sideControl[payload.state.activeFaction] === 'ai'
         ? null
         : (firstActive?.id ?? null),
     );
@@ -261,7 +313,7 @@ const WesnothView: React.FC = () => {
   };
 
   const handleExportSaveFile = () => {
-    downloadSaveFile(gameState, vsAi);
+    downloadSaveFile(gameState, sideControl);
     setSaveNotice(`已匯出第 ${gameState.turn} 回合 JSON 存檔`);
   };
 
@@ -302,8 +354,22 @@ const WesnothView: React.FC = () => {
     });
   }, []);
 
+  const handleSelectAdvancement = (targetTypeId: string) => {
+    if (!pendingAdvancement) {
+      return;
+    }
+    const promoted = advanceUnit(
+      gameState,
+      pendingAdvancement.unitId,
+      targetTypeId,
+    );
+    if (promoted !== gameState) {
+      setHistory((prev) => commitState(prev, promoted));
+    }
+  };
+
   const handleEndTurn = () => {
-    if (gameState.winner !== null || isAiTurn) {
+    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
       return;
     }
     aiProcessedRef.current.clear();
@@ -312,18 +378,56 @@ const WesnothView: React.FC = () => {
     setPendingCombat(null);
     setRecruitCastle(null);
     const firstActive = next.units.find((u) => u.faction === next.activeFaction);
-    setSelectedUnitId(vsAi && next.activeFaction === 'enemy' ? null : (firstActive?.id ?? null));
+    setSelectedUnitId(
+      sideControl[next.activeFaction] === 'ai' ? null : (firstActive?.id ?? null),
+    );
   };
 
-  // Step-by-step automated AI turn playback (units -> recruit -> end turn)
+  // Auto-resolve pending Lv2 advancement when the promoting unit belongs to an AI side
   useEffect(() => {
-    if (!isUnlocked || !isAiTurn) {
+    if (
+      !isUnlocked ||
+      !pendingAdvancement ||
+      !pendingAdvancementUnit ||
+      sideControl[pendingAdvancement.faction] !== 'ai'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const chosen = chooseBestAdvancement(
+        gameState,
+        pendingAdvancementUnit,
+        pendingAdvancement.options,
+      );
+      const promoted = advanceUnit(gameState, pendingAdvancement.unitId, chosen);
+      if (promoted !== gameState) {
+        setHistory((prev) => ({
+          past: prev.past,
+          present: promoted,
+        }));
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [isUnlocked, pendingAdvancement, pendingAdvancementUnit, sideControl, gameState]);
+
+  // Step-by-step automated AI turn playback for whichever active side is set to AI
+  // (pauses cleanly while Save/Load, Faction, Codex, or manual Advancement modal is open)
+  useEffect(() => {
+    if (
+      !isUnlocked ||
+      !isAiTurn ||
+      showSaveModal ||
+      showFactionModal ||
+      showCodexModal ||
+      pendingAdvancement !== null
+    ) {
       return;
     }
 
+    const activeSide = gameState.activeFaction;
     const nextAiUnit = gameState.units.find(
       (u) =>
-        u.faction === 'enemy' &&
+        u.faction === activeSide &&
         !u.hasAttacked &&
         !aiProcessedRef.current.has(u.id),
     );
@@ -355,21 +459,37 @@ const WesnothView: React.FC = () => {
           past: prev.past,
           present: nextState,
         }));
-        const firstPlayer = nextState.units.find((u) => u.faction === 'player');
-        setSelectedUnitId(firstPlayer?.id ?? null);
+        const firstNext = nextState.units.find(
+          (u) => u.faction === nextState.activeFaction,
+        );
+        setSelectedUnitId(
+          sideControl[nextState.activeFaction] === 'ai'
+            ? null
+            : (firstNext?.id ?? null),
+        );
       }
     }, 420);
 
     return () => window.clearTimeout(timer);
-  }, [isUnlocked, isAiTurn, gameState, aiStepTick]);
+  }, [
+    isUnlocked,
+    isAiTurn,
+    showSaveModal,
+    showFactionModal,
+    showCodexModal,
+    pendingAdvancement,
+    gameState,
+    sideControl,
+    aiStepTick,
+  ]);
 
   // Auto-save progress to localStorage after player actions (never clobber fresh untouched turn 1)
   useEffect(() => {
     if (!isUnlocked || isAiTurn || history.past.length === 0) {
       return;
     }
-    saveToSlot('autosave', gameState, vsAi);
-  }, [isUnlocked, isAiTurn, history.past.length, gameState, vsAi]);
+    saveToSlot('autosave', gameState, sideControl);
+  }, [isUnlocked, isAiTurn, history.past.length, gameState, sideControl]);
 
   // Auto-dismiss save/load status notice
   useEffect(() => {
@@ -380,14 +500,17 @@ const WesnothView: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
 
-  // Keyboard shortcut: Cmd+Z / Ctrl+Z to undo (when modals are closed)
+  // Keyboard shortcut: Cmd+Z / Ctrl+Z to undo (when modals are closed and not in AI turn)
   useEffect(() => {
     if (
       !isUnlocked ||
+      isAiTurn ||
       pendingCombat !== null ||
       recruitCastle !== null ||
       showFactionModal ||
-      showSaveModal
+      showSaveModal ||
+      showCodexModal ||
+      showAdvancementModal
     ) {
       return;
     }
@@ -401,10 +524,13 @@ const WesnothView: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isUnlocked,
+    isAiTurn,
     pendingCombat,
     recruitCastle,
     showFactionModal,
     showSaveModal,
+    showCodexModal,
+    showAdvancementModal,
     handleUndo,
   ]);
 
@@ -558,7 +684,7 @@ const WesnothView: React.FC = () => {
   };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (gameState.winner !== null || isAiTurn) {
+    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
       return;
     }
     const canvas = canvasRef.current;
@@ -736,7 +862,7 @@ const WesnothView: React.FC = () => {
               }`}
             >
               {isAiTurn
-                ? `${getSideLabel(gameState, 'enemy')} AI 行動中...`
+                ? `🤖 ${getSideLabel(gameState, gameState.activeFaction)} 自動行動中...`
                 : `${getSideLabel(gameState, gameState.activeFaction)} 行動`}
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/30">
@@ -751,40 +877,76 @@ const WesnothView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Single-player AI vs 2P Hotseat Toggle */}
-            <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700 text-xs">
-              <button
-                type="button"
-                onClick={() => setVsAi(true)}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                  vsAi
-                    ? 'bg-sky-600/30 text-sky-200'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                單人 vs AI
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  aiProcessedRef.current.clear();
-                  setVsAi(false);
-                }}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                  !vsAi
-                    ? 'bg-sky-600/30 text-sky-200'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                雙人熱座
-              </button>
+            {/* Independent Blue & Red Manual / Auto (AI) Toggles */}
+            <div
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2 py-0.5 border border-slate-700 text-xs"
+              aria-label="藍紅雙方手動與自動模式切換"
+            >
+              <span className="text-sky-300 font-bold">藍</span>
+              <div className="inline-flex rounded bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSetSideControl('player', 'manual')}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                    sideControl.player === 'manual'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  手動
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetSideControl('player', 'ai')}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                    sideControl.player === 'ai'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  自動
+                </button>
+              </div>
+              <span className="text-slate-600">|</span>
+              <span className="text-rose-300 font-bold">紅</span>
+              <div className="inline-flex rounded bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSetSideControl('enemy', 'manual')}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                    sideControl.enemy === 'manual'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  手動
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetSideControl('enemy', 'ai')}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
+                    sideControl.enemy === 'ai'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  自動
+                </button>
+              </div>
             </div>
             <button
               type="button"
+              onClick={() => setShowCodexModal(true)}
+              title="查看 4 大陣營 20 支 Lv1 兵種、40 支 Lv2 轉職分支與特技說明"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 transition-colors"
+            >
+              📖 兵種說明
+            </button>
+            <button
+              type="button"
               onClick={handleOpenSaveModal}
-              disabled={isAiTurn}
               title="管理瀏覽器自動存檔、手動存檔槽與 JSON 檔案匯出/匯入"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-teal-200 border border-teal-400/40 transition-colors"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/40 transition-colors"
             >
               💾 存檔 / 讀檔
             </button>
@@ -814,7 +976,7 @@ const WesnothView: React.FC = () => {
             <button
               type="button"
               onClick={handleUndo}
-              disabled={!undoAvailable}
+              disabled={!undoAvailable || isAiTurn}
               title="撤銷上一步動作（快捷鍵 Cmd/Ctrl + Z）"
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-amber-200 border border-amber-500/40 transition-colors"
             >
@@ -956,6 +1118,16 @@ const WesnothView: React.FC = () => {
           />
         </div>
 
+        {/* Alive & Fallen Unit Statistics Panel */}
+        <BattleStatsPanel
+          state={gameState}
+          selectedUnitId={selectedUnitId}
+          isAiTurn={isAiTurn}
+          onSelectUnit={(unitId) =>
+            setSelectedUnitId((prev) => (prev === unitId ? null : unitId))
+          }
+        />
+
         {/* Compact Battle Log */}
         <div className="mt-4 p-3 rounded-xl bg-slate-950/70 border border-slate-800">
           <div className="text-[11px] font-semibold text-slate-400 mb-1.5">
@@ -996,6 +1168,16 @@ const WesnothView: React.FC = () => {
             gameState.map,
             modalDefender.position,
             modalDefender.race,
+          )}
+          attackerLeadershipBonus={getLeadershipBonus(
+            modalAttacker,
+            modalAttacker.position,
+            gameState.units,
+          )}
+          defenderLeadershipBonus={getLeadershipBonus(
+            modalDefender,
+            modalDefender.position,
+            gameState.units,
           )}
           timeOfDay={gameState.timeOfDay}
           selectedWeaponId={pendingCombat.weaponId}
@@ -1044,6 +1226,21 @@ const WesnothView: React.FC = () => {
           onExportFile={handleExportSaveFile}
           onImportJson={handleImportJson}
           onCancel={() => setShowSaveModal(false)}
+        />
+      )}
+      {/* Lv2 Branching Advancement Modal */}
+      {showAdvancementModal && pendingAdvancement && pendingAdvancementUnit && (
+        <AdvancementModal
+          unit={pendingAdvancementUnit}
+          options={pendingAdvancement.options}
+          onSelect={handleSelectAdvancement}
+        />
+      )}
+      {/* Unit Codex / Encyclopedia Modal */}
+      {showCodexModal && (
+        <UnitCodexModal
+          initialFaction={gameState.factions[gameState.activeFaction]}
+          onClose={() => setShowCodexModal(false)}
         />
       )}
     </section>

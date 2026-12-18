@@ -8,6 +8,7 @@
     "alignment": "lawful",
     "maxHp": 36,
     "maxMoves": 5,
+    "advancesTo": ["swordsman", "pikeman"],
     "weapons": [
       { "id": "spear", "name": "長矛", "damage": 7, "strikes": 3, "range": "melee", "type": "pierce" },
       { "id": "javelin", "name": "標槍", "damage": 6, "strikes": 1, "range": "ranged", "type": "pierce" }
@@ -23,6 +24,7 @@
     "alignment": "lawful",
     "maxHp": 33,
     "maxMoves": 5,
+    "advancesTo": ["longbowman", "royal-ranger"],
     "weapons": [
       { "id": "short-sword", "name": "短劍", "damage": 4, "strikes": 2, "range": "melee", "type": "blade" },
       { "id": "longbow", "name": "長弓", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
@@ -38,10 +40,48 @@
     "alignment": "lawful",
     "maxHp": 34,
     "maxMoves": 7,
+    "advancesTo": ["knight", "dragoon"],
     "weapons": [
       { "id": "sword", "name": "馬刀", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" }
     ],
     "resistances": { "blade": 20, "pierce": -20, "impact": 20 }
+  },
+  "royal-assassin": {
+    "typeId": "royal-assassin",
+    "name": "皇家刺客",
+    "race": "human",
+    "unique": true,
+    "specialSummary": "毒飛刀保底 60% 命中並附加劇毒（-8 HP/回合），白天享守序加成",
+    "level": 1,
+    "cost": 18,
+    "alignment": "lawful",
+    "maxHp": 28,
+    "maxMoves": 6,
+    "advancesTo": ["shadow-master", "royal-agent"],
+    "weapons": [
+      { "id": "royal-dagger", "name": "短刃", "damage": 6, "strikes": 1, "range": "melee", "type": "blade" },
+      { "id": "royal-knives", "name": "毒飛刀", "damage": 3, "strikes": 3, "range": "ranged", "type": "blade", "specials": ["marksman", "poison"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "royal-cleric": {
+    "typeId": "royal-cleric",
+    "name": "皇家牧師",
+    "race": "human",
+    "unique": true,
+    "specialSummary": "單體強效治療：每回合為相鄰傷勢最重 1 名友軍回復 25% MaxHP 並解毒",
+    "abilities": ["heal-single"],
+    "level": 1,
+    "cost": 18,
+    "alignment": "lawful",
+    "maxHp": 28,
+    "maxMoves": 5,
+    "advancesTo": ["white-bishop", "paladin-priest"],
+    "weapons": [
+      { "id": "cleric-mace", "name": "權杖", "damage": 4, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "holy-light", "name": "聖光", "damage": 5, "strikes": 2, "range": "ranged", "type": "fire" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 0 }
   },
   "elvish-fighter": {
     "typeId": "elvish-fighter",
@@ -52,6 +92,7 @@
     "alignment": "neutral",
     "maxHp": 33,
     "maxMoves": 5,
+    "advancesTo": ["elvish-hero", "elvish-captain"],
     "weapons": [
       { "id": "elven-sword", "name": "精靈劍", "damage": 5, "strikes": 4, "range": "melee", "type": "blade" },
       { "id": "elven-shortbow", "name": "輕弓", "damage": 3, "strikes": 3, "range": "ranged", "type": "pierce" }
@@ -67,6 +108,7 @@
     "alignment": "neutral",
     "maxHp": 29,
     "maxMoves": 6,
+    "advancesTo": ["elvish-marksman", "elvish-ranger"],
     "weapons": [
       { "id": "dagger", "name": "短刀", "damage": 5, "strikes": 2, "range": "melee", "type": "blade" },
       { "id": "elven-bow", "name": "精靈弓", "damage": 5, "strikes": 4, "range": "ranged", "type": "pierce" }
@@ -82,11 +124,49 @@
     "alignment": "neutral",
     "maxHp": 32,
     "maxMoves": 8,
+    "advancesTo": ["elvish-rider", "woodland-vanguard"],
     "weapons": [
       { "id": "scout-sword", "name": "精靈劍", "damage": 4, "strikes": 3, "range": "melee", "type": "blade" },
       { "id": "scout-bow", "name": "獵弓", "damage": 6, "strikes": 2, "range": "ranged", "type": "pierce" }
     ],
     "resistances": { "blade": 0, "pierce": -10, "impact": 0 }
+  },
+  "elvish-cleric": {
+    "typeId": "elvish-cleric",
+    "name": "精靈牧師",
+    "race": "elf",
+    "unique": true,
+    "specialSummary": "單體強效治療：每回合為相鄰傷勢最重 1 名友軍回復 25% MaxHP 並解毒",
+    "abilities": ["heal-single"],
+    "level": 1,
+    "cost": 19,
+    "alignment": "neutral",
+    "maxHp": 24,
+    "maxMoves": 5,
+    "advancesTo": ["elvish-druid", "elvish-sorceress"],
+    "weapons": [
+      { "id": "shaman-staff", "name": "木杖", "damage": 3, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "entangle", "name": "藤蔓纏繞", "damage": 3, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "elvish-mage": {
+    "typeId": "elvish-mage",
+    "name": "精靈法師",
+    "race": "elf",
+    "unique": true,
+    "specialSummary": "魔法必中 70%（無視森林／丘陵閃避），中立不受黑夜懲罰",
+    "level": 1,
+    "cost": 21,
+    "alignment": "neutral",
+    "maxHp": 22,
+    "maxMoves": 5,
+    "advancesTo": ["red-archmage", "arcane-sage"],
+    "weapons": [
+      { "id": "mage-staff", "name": "法杖", "damage": 4, "strikes": 1, "range": "melee", "type": "impact" },
+      { "id": "arcane-fireball", "name": "秘法火球", "damage": 6, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 0 }
   },
   "orc-grunt": {
     "typeId": "orc-grunt",
@@ -97,6 +177,7 @@
     "alignment": "chaotic",
     "maxHp": 42,
     "maxMoves": 5,
+    "advancesTo": ["orc-warrior", "orc-chieftain"],
     "weapons": [
       { "id": "greatsword", "name": "巨劍", "damage": 9, "strikes": 2, "range": "melee", "type": "blade" }
     ],
@@ -111,6 +192,7 @@
     "alignment": "chaotic",
     "maxHp": 32,
     "maxMoves": 5,
+    "advancesTo": ["orc-crossbowman", "orc-pyromancer"],
     "weapons": [
       { "id": "orc-dagger", "name": "匕首", "damage": 3, "strikes": 2, "range": "melee", "type": "blade" },
       { "id": "fire-bow", "name": "火箭", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
@@ -126,8 +208,46 @@
     "alignment": "chaotic",
     "maxHp": 32,
     "maxMoves": 8,
+    "advancesTo": ["goblin-knight", "goblin-pillager"],
     "weapons": [
       { "id": "fangs", "name": "狼牙", "damage": 5, "strikes": 3, "range": "melee", "type": "blade" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "orc-assassin": {
+    "typeId": "orc-assassin",
+    "name": "獸人刺客",
+    "race": "orc",
+    "unique": true,
+    "specialSummary": "飛刀保底 60% 命中並附加劇毒（每回合 -8 HP），黑夜享混亂加成",
+    "level": 1,
+    "cost": 17,
+    "alignment": "chaotic",
+    "maxHp": 26,
+    "maxMoves": 6,
+    "advancesTo": ["orc-slayer", "nightblade"],
+    "weapons": [
+      { "id": "assassin-dagger", "name": "短刃", "damage": 6, "strikes": 1, "range": "melee", "type": "blade" },
+      { "id": "throwing-knives", "name": "毒飛刀", "damage": 3, "strikes": 3, "range": "ranged", "type": "blade", "specials": ["marksman", "poison"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "orc-shaman": {
+    "typeId": "orc-shaman",
+    "name": "獸人薩滿",
+    "race": "orc",
+    "unique": true,
+    "specialSummary": "鄰格群體治療：每回合為所有相鄰友軍回復 +6 HP 並解毒",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 17,
+    "alignment": "chaotic",
+    "maxHp": 28,
+    "maxMoves": 5,
+    "advancesTo": ["orc-elder-shaman", "blood-priest"],
+    "weapons": [
+      { "id": "bone-staff", "name": "骨杖", "damage": 4, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "shadow-bolt", "name": "暗影箭", "damage": 5, "strikes": 2, "range": "ranged", "type": "impact" }
     ],
     "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
   },
@@ -154,6 +274,7 @@
     "alignment": "neutral",
     "maxHp": 38,
     "maxMoves": 4,
+    "advancesTo": ["dwarvish-steelclad", "dwarvish-lord"],
     "weapons": [
       { "id": "battle-axe", "name": "戰斧", "damage": 7, "strikes": 3, "range": "melee", "type": "blade" },
       { "id": "war-hammer", "name": "戰鎚", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" }
@@ -169,6 +290,7 @@
     "alignment": "neutral",
     "maxHp": 34,
     "maxMoves": 4,
+    "advancesTo": ["dwarvish-thunderguard", "dwarvish-dragonguard"],
     "weapons": [
       { "id": "dwarf-dagger", "name": "短刀", "damage": 6, "strikes": 2, "range": "melee", "type": "blade" },
       { "id": "thunderstick", "name": "雷鳴槍", "damage": 18, "strikes": 1, "range": "ranged", "type": "pierce" }
@@ -184,63 +306,12 @@
     "alignment": "neutral",
     "maxHp": 42,
     "maxMoves": 4,
+    "advancesTo": ["dwarvish-stalwart", "dwarvish-halberdier"],
     "weapons": [
       { "id": "guard-spear", "name": "重矛", "damage": 5, "strikes": 3, "range": "melee", "type": "pierce" },
       { "id": "guard-javelin", "name": "投矛", "damage": 5, "strikes": 1, "range": "ranged", "type": "pierce" }
     ],
     "resistances": { "blade": 20, "pierce": 20, "impact": 20 }
-  },
-  "mage": {
-    "typeId": "mage",
-    "name": "皇家法師",
-    "race": "human",
-    "unique": true,
-    "specialSummary": "魔法必中 70%（無視森林／丘陵閃避）",
-    "level": 1,
-    "cost": 20,
-    "alignment": "lawful",
-    "maxHp": 24,
-    "maxMoves": 5,
-    "weapons": [
-      { "id": "staff", "name": "法杖", "damage": 5, "strikes": 1, "range": "melee", "type": "impact" },
-      { "id": "fireball", "name": "火球術", "damage": 7, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
-    ],
-    "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 0 }
-  },
-  "elvish-shaman": {
-    "typeId": "elvish-shaman",
-    "name": "精靈薩滿",
-    "race": "elf",
-    "unique": true,
-    "specialSummary": "鄰格治療 +4 HP 並解除友軍中毒",
-    "abilities": ["heals"],
-    "level": 1,
-    "cost": 16,
-    "alignment": "neutral",
-    "maxHp": 26,
-    "maxMoves": 5,
-    "weapons": [
-      { "id": "shaman-staff", "name": "木杖", "damage": 3, "strikes": 2, "range": "melee", "type": "impact" },
-      { "id": "entangle", "name": "藤蔓纏繞", "damage": 3, "strikes": 2, "range": "ranged", "type": "impact" }
-    ],
-    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
-  },
-  "orc-assassin": {
-    "typeId": "orc-assassin",
-    "name": "獸人刺客",
-    "race": "orc",
-    "unique": true,
-    "specialSummary": "飛刀保底 60% 命中並附加劇毒（每回合 -8 HP）",
-    "level": 1,
-    "cost": 17,
-    "alignment": "chaotic",
-    "maxHp": 26,
-    "maxMoves": 6,
-    "weapons": [
-      { "id": "assassin-dagger", "name": "短刃", "damage": 6, "strikes": 1, "range": "melee", "type": "blade" },
-      { "id": "throwing-knives", "name": "毒飛刀", "damage": 3, "strikes": 3, "range": "ranged", "type": "blade", "specials": ["marksman", "poison"] }
-    ],
-    "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
   },
   "dwarvish-ulfserker": {
     "typeId": "dwarvish-ulfserker",
@@ -253,9 +324,29 @@
     "alignment": "neutral",
     "maxHp": 34,
     "maxMoves": 5,
+    "advancesTo": ["dwarvish-berserker", "dwarvish-axemaster"],
     "weapons": [
       { "id": "berserker-frenzy", "name": "狂暴戰斧", "damage": 4, "strikes": 4, "range": "melee", "type": "blade", "specials": ["berserk"] }
     ],
     "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "dwarvish-runesmith": {
+    "typeId": "dwarvish-runesmith",
+    "name": "矮人符文師",
+    "race": "dwarf",
+    "unique": true,
+    "specialSummary": "雙距離魔法 70% 必中破閃避，每回合淨化相鄰友軍劇毒並回復 +3 HP",
+    "abilities": ["cures"],
+    "level": 1,
+    "cost": 19,
+    "alignment": "neutral",
+    "maxHp": 34,
+    "maxMoves": 4,
+    "advancesTo": ["dwarvish-runemaster", "dwarvish-ironrune"],
+    "weapons": [
+      { "id": "rune-hammer", "name": "符文鎚", "damage": 6, "strikes": 2, "range": "melee", "type": "impact", "specials": ["magical"] },
+      { "id": "rune-lightning", "name": "符文雷擊", "damage": 7, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 0 }
   }
 }

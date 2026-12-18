@@ -1,6 +1,7 @@
 import {
   parseGameSave,
   serializeGameSave,
+  type SideControlMap,
   type WesnothSavePayload,
 } from '../core/save';
 import type { GameState } from '../core/state';
@@ -25,14 +26,14 @@ function storageKey(slotId: SaveSlotId): string {
 export function saveToSlot(
   slotId: SaveSlotId,
   state: GameState,
-  vsAi: boolean,
+  sideControl: SideControlMap | boolean,
   customLabel?: string,
 ): WesnothSavePayload | null {
   if (typeof window === 'undefined') {
     return null;
   }
   try {
-    const json = serializeGameSave(state, vsAi, customLabel);
+    const json = serializeGameSave(state, sideControl, customLabel);
     window.localStorage.setItem(storageKey(slotId), json);
     const parsed = parseGameSave(json);
     return parsed.ok ? parsed.payload : null;
@@ -73,8 +74,11 @@ export function listAllSaves(): Record<SaveSlotId, WesnothSavePayload | null> {
   };
 }
 
-export function downloadSaveFile(state: GameState, vsAi: boolean): void {
-  const json = serializeGameSave(state, vsAi);
+export function downloadSaveFile(
+  state: GameState,
+  sideControl: SideControlMap | boolean,
+): void {
+  const json = serializeGameSave(state, sideControl);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);

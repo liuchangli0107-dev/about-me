@@ -281,4 +281,39 @@ describe('Zone of Control (ZoC) interception', () => {
     expect(flank?.stoppedByZoc).toBe(true);
     expect(flank?.remainingMoves).toBe(0);
   });
+
+  it('allows skirmisher units to ignore enemy Zone of Control and move past enemy hexes', () => {
+    const map = createMapFromAscii([
+      'GGGGG',
+      'GGGGG',
+      'GGGGG',
+    ]);
+    const skirmisher = makeUnit({
+      id: 'p-skirm',
+      position: { col: 0, row: 1 },
+      maxMoves: 5,
+      movesLeft: 5,
+      abilities: ['skirmisher'],
+    });
+    const enemyLv1 = makeUnit({
+      id: 'e1',
+      faction: 'enemy',
+      level: 1,
+      position: { col: 2, row: 1 },
+    });
+
+    const res = computeReachableHexes(map, skirmisher, [skirmisher, enemyLv1]);
+
+    // Enemy tile itself is still blocked
+    expect(res.reachable.get(hexKey(enemyLv1.position))).toBeUndefined();
+
+    // Skirmisher can step adjacent to enemy without stopping, and reach behind enemy at (4,1)!
+    const adjacent = res.reachable.get(hexKey({ col: 1, row: 1 }));
+    expect(adjacent?.stoppedByZoc).toBe(false);
+    expect(adjacent?.remainingMoves).toBe(4);
+
+    const behindEnemy = res.reachable.get(hexKey({ col: 4, row: 1 }));
+    expect(behindEnemy).toBeDefined();
+    expect(behindEnemy?.stoppedByZoc).toBe(false);
+  });
 });

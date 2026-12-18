@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateModifiedDamage,
+  getLeadershipBonus,
   getTimeOfDayBonus,
   predictCombat,
   resolveCombat,
@@ -346,5 +347,52 @@ describe('Faction-unique weapon specials (magical, marksman, poison, berserk)', 
 
     expect(res.defenderKilled).toBe(true);
     expect(res.strikes.length).toBe(8); // 2 full rounds of 4 strikes
+  });
+
+  it('applies +25% leadership damage bonus to adjacent lower-level allies only', () => {
+    const captain = makeCombatUnit({
+      id: 'p-cap',
+      level: 2,
+      alignment: 'neutral',
+      position: { col: 1, row: 1 },
+      abilities: ['leadership'],
+    });
+    const lv1Ally = makeCombatUnit({
+      id: 'p-lv1',
+      level: 1,
+      alignment: 'neutral',
+      position: { col: 2, row: 1 },
+      weapons: [spear], // base 8
+    });
+    const lv2Ally = makeCombatUnit({
+      id: 'p-lv2',
+      level: 2,
+      alignment: 'neutral',
+      position: { col: 1, row: 2 },
+    });
+    const defender = makeCombatUnit({
+      id: 'e1',
+      faction: 'enemy',
+      alignment: 'neutral',
+      position: { col: 3, row: 1 },
+      weapons: [],
+    });
+
+    const all = [captain, lv1Ally, lv2Ally, defender];
+    expect(getLeadershipBonus(lv1Ally, lv1Ally.position, all)).toBe(25);
+    expect(getLeadershipBonus(lv2Ally, lv2Ally.position, all)).toBe(0);
+    expect(getLeadershipBonus(captain, captain.position, all)).toBe(0);
+
+    const pred = predictCombat({
+      attacker: lv1Ally,
+      defender,
+      attackerWeapon: spear,
+      attackerDefense: 40,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerLeadershipBonus: 25,
+    });
+    expect(pred.attacker.leadershipBonus).toBe(25);
+    expect(pred.attacker.damagePerStrike).toBe(10); // 8 * 1.25 = 10
   });
 });

@@ -26,6 +26,7 @@ export interface PathUnit {
   readonly position: OffsetCoord;
   readonly maxMoves: number;
   readonly movesLeft: number;
+  readonly abilities?: readonly string[];
 }
 
 export interface ReachableNode {
@@ -90,7 +91,10 @@ export function computeReachableHexes(
   unit: PathUnit,
   allUnits: readonly PathUnit[],
 ): ReachableResult {
-  const enemyZocHexes = getEnemyZocHexes(allUnits, unit.faction, map);
+  const isSkirmisher = Boolean(unit.abilities?.includes('skirmisher'));
+  const enemyZocHexes = isSkirmisher
+    ? new Set<string>()
+    : getEnemyZocHexes(allUnits, unit.faction, map);
   const startKey = hexKey(unit.position);
 
   const enemyOccupied = new Set<string>();
