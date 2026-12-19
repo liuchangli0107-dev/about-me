@@ -521,7 +521,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           ⛺ 中立傭兵營地（Neutral Camp）與每回合維持費規則
         </h4>
         <p className="text-slate-300 leading-relaxed">
-          • <strong>中立僱傭 vs 攻城佔領（45 HP · 75 折優惠）</strong>：全 11 張戰場地圖皆設有中立傭兵營地（45 HP，地圖編輯器亦可自由放置）；未佔領時只要單位移至營地旁（距離 1 格內）即可原價僱傭 9 大中立分支共 23 支特殊兵種。若以單位攻破營地 45 HP 並進駐佔領，己方往後可<strong>免駐軍隨時於該營地僱傭並享 75 折優惠（-25%）</strong>，同時提供 2 格戰爭迷霧視野且封鎖敵方使用。
+          • <strong>中立僱傭 vs 攻城佔領（45 HP · 75 折優惠）</strong>：全 12 張戰場地圖皆設有中立傭兵營地（45 HP，地圖編輯器亦可自由放置）；未佔領時只要單位移至營地旁（距離 1 格內）即可原價僱傭 8 大中立分支共 20 支特殊兵種（原熱砂地精商會已獨立升格為中立可玩種族「熱砂企業地精」）。若以單位攻破營地 45 HP 並進駐佔領，己方往後可<strong>免駐軍隨時於該營地僱傭並享 75 折優惠（-25%）</strong>，同時提供 2 格戰爭迷霧視野且封鎖敵方使用。
           <br />• <strong>🔥 傭兵集團仇恨值（0～100）</strong>：攻打／佔領中立傭兵營地或攻擊／擊殺敵方傭兵單位皆會提升傭兵集團對你的仇恨值；仇恨愈高，於其他<strong>未佔領中立營地</strong>僱傭時將加收最高 <strong>+50% 溢價</strong>，且所有傭兵單位與你交戰時將獲得每 20 仇恨 +5%（上限 <strong>+25%</strong>）的復仇傷害加成！
           <br />• <strong>每回合維持費（Upkeep）</strong>：所有傭兵每回合開始自動扣除維持費（1G～6G/回合）；若該勢力金幣不足支付維持費，金幣歸零且己方傭兵該回合士氣低落（傷害與移動力減半）。
           <br />• <strong>三大特色機制</strong>：<strong>✈️ 飛行無視地形</strong>（飛艇、螳螂人、守護巨龍全地形耗 1）、<strong>🐟 群聚加成</strong>（魚人／豺狼人每相鄰 1 友軍 +10% 傷，上限 +40%）、<strong>🐉 吐息範圍攻擊</strong>（四大守護巨龍命中時對鄰格敵軍濺射 40% 傷害）。
@@ -715,10 +715,10 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             每回合依序切換「黎明 → 白天 → 黃昏 → 黑夜」：
             <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
             <br />• <strong>🤝 友好度外交（+100 至 -100）、🐪 科多獸商隊貿易與 🕊️ 付費協調</strong>：聯盟內／部落內預設友好度 <strong>+50～0</strong>、<strong>中立種族與其他種族預設為 0</strong>、聯盟↔部落為 <strong>-50 以下</strong>（<strong>-100 為不可調和世仇</strong>）。跨勢力友好度 <strong>≥ 0</strong> 時可派「<strong>科多獸商隊</strong>」於主城貿易賺金並提升友好 <strong>+15</strong>；友好度 <strong>&lt; 0</strong>（非 -100）時<strong>不可貿易</strong>，須由商隊花費 <strong>12G</strong>（對方獲 6G）簽訂外交協調，隨後<strong>擊殺對方的世仇種族單位</strong>每次提升 <strong>+20</strong> 友好度直至開放通商！
-            <br />• <strong>🐪 地精特有科多獸商隊與營地／城堡招募</strong>：<strong>地精（聯盟・諾姆瑞根地精 `gnome`）</strong>可直接在自家城堡生產免維持費科多獸商隊（16G，貿易金幣 +20%）；<strong>除地精外之其他種族（含部落）</strong>須至<strong>地精傭兵營地</strong>招募商隊（部落靠近聯盟地精城堡會遭攻擊）；<strong>中立種族</strong>（友好度 ≥ 0）除傭兵營地外，亦可派單位移至地精（gnome）城堡旁花費 <strong>18G</strong> 委託招募（地精獲得 <strong>+8G</strong> 金幣分潤且雙方友好 +5）。
+            <br />• <strong>🐪 雙地精企業商隊生產與城堡委託</strong>：<strong>部落「污水企業地精」</strong>與<strong>中立「熱砂企業地精」</strong>皆可於自家城堡直接生產免維持費科多獸商隊（16G，貿易金幣 +20%）；<strong>其他勢力</strong>只要與任一地精企業友好度 <strong>≥ 0</strong>（例如任何勢力前往中立「熱砂企業」城堡，或部落／中立前往部落「污水企業」城堡），派單位至其城堡旁即可花費 <strong>18G</strong> 委託招募免維持費商隊（地精企業獲得 <strong>+8G</strong> 分潤且雙方友好 +5）。
             <br />• <strong>鏡頭控制</strong>：支援滑鼠滾輪縮放（80%～280%）與右鍵／中鍵／Shift＋左鍵拖曳平移。
             <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製 14 種地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
-            <br />• <strong>🏔️ 14 種戰術地形與 11 張主題戰場</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（地精／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並支援北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 11 張地圖。
+            <br />• <strong>🏔️ 14 種戰術地形與 12 張主題戰場（最高 21 全種族大戰）</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（地精／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並收錄<strong>艾澤拉斯全種族大戰（56×38 · 21 城 · 聯盟 8 + 部落 8 + 中立 5 同時上場）</strong>、北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 12 張地圖。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
@@ -726,7 +726,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-slate-300 leading-relaxed">
             • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ 12G 升城鎮（2 格 +3G）→ 20G 升城堡（3 格每級 +2G，最高 Lv7 每級 +1 格）；無主建築須先攻城耗盡 HP 方可佔領。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
-            <br />• <strong>種族與混血英雄（Lv99）</strong>：17 大種族皆可於城堡召喚 1 名專屬英雄，另有 4 位獨立混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安，不佔種族英雄名額，與原混血種族享 -4G、最優地形、相鄰 +15% 傷害與仇恨親和），皆不可轉職、最高可升至 Lv99。
+            <br />• <strong>種族與混血英雄（Lv99）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆可於城堡召喚 1 名專屬英雄，另有 4 位獨立混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安，不佔種族英雄名額，與原混血種族享 -4G、最優地形、相鄰 +15% 傷害與仇恨親和），皆不可轉職、最高可升至 Lv99。
           </p>
         </div>
       </div>
@@ -796,7 +796,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <div>
             <h3 className="text-lg font-bold">📖 魔獸種族、英雄與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄聯盟／部落／中立 3 大陣營共 17 大種族（含食人魔 Ogre 與半龍人）、12 基礎兵種、24 支 Lv5 專精、23 位 Lv99 英雄（含 4 位獨立混血英雄）與野怪巢穴生態
+              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業地精、熱砂企業地精、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、24 支 Lv5 專精、27 位 Lv99 英雄（含 4 位獨立混血英雄）、8 大中立傭兵分支與野怪巢穴生態
             </p>
           </div>
           <button

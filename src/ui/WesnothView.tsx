@@ -1840,6 +1840,11 @@ const WesnothView: React.FC = () => {
     side14: { badge: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-400/40', label: 'text-fuchsia-300', activeBtn: 'bg-fuchsia-600 text-white' },
     side15: { badge: 'bg-slate-400/20 text-slate-200 border-slate-400/40', label: 'text-slate-200', activeBtn: 'bg-slate-600 text-white' },
     side16: { badge: 'bg-yellow-600/20 text-yellow-300 border-yellow-500/40', label: 'text-yellow-300', activeBtn: 'bg-yellow-700 text-white' },
+    side17: { badge: 'bg-amber-400/20 text-amber-200 border-amber-300/45', label: 'text-amber-200', activeBtn: 'bg-amber-600 text-white' },
+    side18: { badge: 'bg-emerald-400/20 text-emerald-200 border-emerald-300/45', label: 'text-emerald-200', activeBtn: 'bg-emerald-700 text-white' },
+    side19: { badge: 'bg-rose-500/20 text-rose-200 border-rose-400/45', label: 'text-rose-200', activeBtn: 'bg-rose-700 text-white' },
+    side20: { badge: 'bg-sky-300/20 text-sky-100 border-sky-200/45', label: 'text-sky-100', activeBtn: 'bg-sky-700 text-white' },
+    side21: { badge: 'bg-violet-400/20 text-violet-200 border-violet-300/45', label: 'text-violet-200', activeBtn: 'bg-violet-700 text-white' },
   };
 
   const modalAttacker = pendingCombat
@@ -2010,11 +2015,17 @@ const WesnothView: React.FC = () => {
                 }
                 className="bg-transparent text-xs font-semibold text-sky-200 focus:outline-none cursor-pointer"
               >
-                {([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const)
+                {([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] as const)
                   .filter((n) => n <= maxPlayersForCurrentMap)
                   .map((n) => (
                     <option key={n} value={n} className="bg-slate-900 text-slate-100">
-                      {n === 2 ? '2 人對戰' : n === 16 ? '16 人史詩爭霸' : `${n} 人混戰`}
+                      {n === 2
+                        ? '2 人對戰'
+                        : n === 21
+                          ? '21 人全種族大戰'
+                          : n === 16
+                            ? '16 人史詩爭霸'
+                            : `${n} 人混戰`}
                     </option>
                   ))}
               </select>
@@ -2088,7 +2099,7 @@ const WesnothView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowCodexModal(true)}
-              title="查看 17 大種族、23 位 Lv99 英雄（含 4 位獨立混血英雄）、24 支 Lv5 專精、野怪巢穴與完整規則"
+              title="查看 21 大種族（聯盟 8 / 部落 8 / 中立 5）、27 位 Lv99 英雄（含 4 位獨立混血英雄）、24 支 Lv5 專精、8 大中立傭兵與完整規則"
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 transition-colors"
             >
               📖 兵種說明
@@ -2339,17 +2350,17 @@ const WesnothView: React.FC = () => {
             </div>
           )}
 
-        {/* Neutral -> Gnome Castle Caravan Commission Banner */}
+        {/* Peaceful -> Goblin Enterprise Castle Caravan Commission Banner */}
         {!isAiTurn &&
           gameState.winner === null &&
           accessibleGoblinCaravanCastles.length > 0 && (
             <div className="mb-3 px-4 py-2.5 rounded-xl bg-orange-950/50 border border-orange-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-orange-100">
                 <span className="font-bold text-orange-300">
-                  🐪 地精（gnome）城堡商隊委託（中立種族）
+                  🐪 地精企業城堡商隊委託（熱砂／污水企業）
                 </span>
                 <span className="ml-2 text-slate-200">
-                  中立單位已抵達地精城堡旁，可花費{' '}
+                  己方單位已抵達友好地精企業城堡旁，可花費{' '}
                   <strong className="text-amber-300 font-mono">
                     {accessibleGoblinCaravanCastles[0].cost}G
                   </strong>{' '}

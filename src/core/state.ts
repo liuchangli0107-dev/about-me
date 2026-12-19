@@ -70,7 +70,6 @@ import {
 import { createSeededRng, type Rng } from './rng';
 
 export type MercenaryBranchId =
-  | 'goblin'
   | 'ethereal'
   | 'tuskarr'
   | 'nomad'
@@ -309,7 +308,6 @@ export const MERCENARY_BRANCHES: Readonly<Record<MercenaryBranchId, MercenaryBra
   MERCENARY_DATA.branches;
 
 export const MERCENARY_BRANCH_IDS: readonly MercenaryBranchId[] = [
-  'goblin',
   'ethereal',
   'tuskarr',
   'nomad',
@@ -355,6 +353,11 @@ export const DEFAULT_FACTION_MATCHUP: Readonly<Record<PlayableFactionId, Faction
   side14: 'goblin',
   side15: 'earthen',
   side16: 'ogre',
+  side17: 'void-elf',
+  side18: 'bilgewater-goblin',
+  side19: 'kul-tiran',
+  side20: 'zandalari-troll',
+  side21: 'dragonkin',
 };
 
 export const INITIAL_GOLD = 20;
@@ -456,6 +459,7 @@ export function canSubjugateCreep(
   if (target.typeId === SUBJUGATABLE_CREEP_TYPE_ID) {
     return (
       recruiter.race === 'troll' ||
+      recruiter.race === 'zandalari-troll' ||
       Boolean(recruiter.affinityRaces?.includes('troll'))
     );
   }
@@ -606,6 +610,11 @@ export const FACTION_LABELS: Readonly<Record<FactionId, string>> = {
   side14: '梅方',
   side15: '銀方',
   side16: '銅方',
+  side17: '琥方',
+  side18: '翠方',
+  side19: '緋方',
+  side20: '雪方',
+  side21: '曜方',
   creep: '荒越野怪',
 };
 
@@ -626,6 +635,11 @@ export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
   side14: '梅',
   side15: '銀',
   side16: '銅',
+  side17: '琥',
+  side18: '翠',
+  side19: '緋',
+  side20: '雪',
+  side21: '曜',
   creep: '怪',
 };
 
@@ -2645,7 +2659,9 @@ export function getCaravanTradeOptions(
       Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
       (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
     const goldEarned =
-      actorRace === 'gnome' ? Math.round(rawGold * 1.2) : rawGold;
+      actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
+        ? Math.round(rawGold * 1.2)
+        : rawGold;
     const partnerGoldEarned =
       isCrossFaction && canTrade ? CARAVAN_TRADE_PARTNER_GOLD : 0;
     const friendlinessGain =
@@ -2960,10 +2976,15 @@ export function mediateWithCastle(
   };
 }
 
+export function isGoblinEnterpriseRace(raceId: RaceId | undefined): boolean {
+  return raceId === 'goblin' || raceId === 'bilgewater-goblin';
+}
+
 /**
- * 查詢中立種族（友好度 >= 0）目前有存活單位相鄰（距離 <= 1）之「地精（聯盟・諾姆瑞根地精 `gnome`）城堡」列表，
- * 可委託招募科多獸商隊（18G，地精城堡擁有者獲得 +8G 分潤）。
- * 註：部落種族與聯盟地精預設敵對（靠近會遭攻擊），不可於地精城堡招募，須改至地精傭兵營地僱傭。
+ * 查詢非地精企業勢力（與目標地精企業友好度 >= 0）目前有存活單位相鄰（距離 <= 1）之
+ * 「熱砂企業地精（中立）或污水企業地精（部落）城堡」列表，可委託招募免維持費科多獸商隊（18G，地精獲 +8G 分潤）。
+ * - 熱砂企業（中立）：對聯盟／部落／中立預設友好 0，所有勢力皆可和平委託。
+ * - 污水企業（部落）：對部落／中立預設友好 >= 0，可委託；聯盟預設 < 0 靠近會遭攻擊並拒絕委託。
  */
 export function getAccessibleGoblinCaravanCastles(
   state: GameState,
@@ -2971,12 +2992,12 @@ export function getAccessibleGoblinCaravanCastles(
 ): readonly HordeGoblinCaravanCastleOption[] {
   if (state.winner !== null) return [];
   const factionPreset = FACTION_PRESETS[state.factions[faction]];
-  if (!factionPreset || factionPreset.camp !== 'neutral') {
+  if (!factionPreset || isGoblinEnterpriseRace(factionPreset.raceId)) {
     return [];
   }
 
-  const neutralUnits = state.units.filter((u) => u.faction === faction && u.hp > 0);
-  if (neutralUnits.length === 0) return [];
+  const friendlyUnits = state.units.filter((u) => u.faction === faction && u.hp > 0);
+  if (friendlyUnits.length === 0) return [];
 
   const occupied = new Set(state.units.map((u) => hexKey(u.position)));
   const seenAnchors = new Set<string>();
@@ -2985,12 +3006,12 @@ export function getAccessibleGoblinCaravanCastles(
   for (const [key, owner] of Object.entries(state.castleOwners)) {
     if (owner === faction) continue;
     const ownerRace = FACTION_PRESETS[state.factions[owner]]?.raceId;
-    if (ownerRace !== 'gnome') continue;
+    if (!isGoblinEnterpriseRace(ownerRace)) continue;
 
-    // 友好度小於 0 時地精將視其為敵對並發動攻擊，拒絕委託招募
+    // 友好度小於 0 時（例如聯盟靠近部落污水企業城堡）會遭敵對攻擊並拒絕委託招募
     const rel = getRacialFriendliness(
       factionPreset.raceId,
-      ownerRace,
+      ownerRace!,
       state.racialHatred,
     );
     if (rel < 0) continue;
@@ -2999,7 +3020,7 @@ export function getAccessibleGoblinCaravanCastles(
     const coord: OffsetCoord = { col: Number(colStr), row: Number(rowStr) };
     if (getTerrainAt(state.map, coord)?.id !== 'castle') continue;
 
-    const hasAdjacentUnit = neutralUnits.some((u) => hexDistance(u.position, coord) <= 1);
+    const hasAdjacentUnit = friendlyUnits.some((u) => hexDistance(u.position, coord) <= 1);
     if (!hasAdjacentUnit) continue;
 
     const anchor = getCastleClusterAnchor(state.map, coord);
@@ -3042,9 +3063,8 @@ export function getAccessibleGoblinCaravanCastles(
 }
 
 /**
- * 中立種族（友好度 >= 0）派遣單位移動至地精（聯盟・諾姆瑞根地精 `gnome`）城堡旁，
- * 花費 18G 招募科多獸商隊（免維持費），地精城堡擁有者直接獲得 +8G 金幣分潤，並提升雙方友好度 +5。
- * 部落種族不可至聯盟地精城堡招募（靠近會遭攻擊），須改至地精傭兵營地僱傭。
+ * 非地精企業勢力（與該地精企業友好度 >= 0）派遣單位移動至熱砂企業／污水企業地精城堡旁，
+ * 花費 18G 招募科多獸商隊（免維持費），該地精城堡擁有者直接獲得 +8G 金幣分潤，並提升雙方友好度 +5。
  */
 export function recruitCaravanAtGoblinCastle(
   state: GameState,
@@ -3063,14 +3083,14 @@ export function recruitCaravanAtGoblinCastle(
   }
   const faction = state.activeFaction;
   const factionPreset = FACTION_PRESETS[state.factions[faction]];
-  if (!factionPreset || factionPreset.camp !== 'neutral') {
+  if (!factionPreset || isGoblinEnterpriseRace(factionPreset.raceId)) {
     return {
       state,
       recruitedUnit: null,
       costPaid: 0,
       goblinCommission: 0,
       goblinOwner: null,
-      error: '僅中立種族可派遣單位前往地精（gnome）城堡委託招募商隊（部落靠近會遭攻擊，請至地精傭兵營地僱傭）',
+      error: '地精企業請直接於自家城堡原價（16G）生產科多獸商隊',
     };
   }
 
@@ -3142,10 +3162,11 @@ export function recruitCaravanAtGoblinCastle(
     [option.goblinOwner]: state.gold[option.goblinOwner] + option.goblinCommission,
   };
 
+  const goblinOwnerRace = FACTION_PRESETS[state.factions[option.goblinOwner]].raceId;
   const adjusted = adjustRacialFriendliness(
     state.racialHatred,
     factionPreset.raceId,
-    'gnome',
+    goblinOwnerRace,
     HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN,
     true,
   );

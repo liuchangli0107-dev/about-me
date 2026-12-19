@@ -309,13 +309,66 @@
     ],
     "resistances": { "blade": 5, "pierce": 5, "impact": 10, "fire": 40 }
   },
+  "goblin-sapper": {
+    "typeId": "goblin-sapper",
+    "name": "熱砂炸彈兵",
+    "race": "goblin",
+    "unique": true,
+    "specialSummary": "熱砂企業地精特有單位：火焰狂暴炸藥近戰爆發與投擲神射高爆彈（免維持費）",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 32,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "sapper-charge", "name": "高爆狂暴炸藥", "damage": 9, "strikes": 3, "range": "melee", "type": "fire", "specials": ["berserk"] },
+      { "id": "goblin-bomb", "name": "熱砂手雷", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+    ],
+    "resistances": { "fire": 25 }
+  },
+  "goblin-engineer": {
+    "typeId": "goblin-engineer",
+    "name": "藏寶海灣工程師",
+    "race": "goblin",
+    "unique": true,
+    "specialSummary": "熱砂企業地精特有單位：蒸汽護甲配遠程電網緩速控場與神射砲塔（免維持費）",
+    "level": 1,
+    "cost": 20,
+    "alignment": "neutral",
+    "maxHp": 36,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "wrench-slam", "name": "蒸汽扳手", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "net-launcher", "name": "高壓電網砲", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 15 }
+  },
+  "goblin-zeppelin": {
+    "typeId": "goblin-zeppelin",
+    "name": "熱砂飛艇支援艦",
+    "race": "goblin",
+    "unique": true,
+    "flying": true,
+    "specialSummary": "熱砂企業地精王牌飛行艦：飛行無視地形（全地形耗 1）＋領袖光環＋游擊＋神射高空轟炸（免維持費）",
+    "abilities": ["leadership", "skirmisher"],
+    "level": 2,
+    "cost": 28,
+    "alignment": "neutral",
+    "maxHp": 46,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "zeppelin-ram", "name": "鋼鐵艇身撞擊", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "aerial-bombard", "name": "高空轟炸彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 5, "impact": 15, "fire": 15 }
+  },
   "kodo-caravan": {
     "typeId": "kodo-caravan",
     "name": "科多獸商隊",
-    "race": "gnome",
+    "race": "goblin",
     "unique": true,
     "isCaravan": true,
-    "specialSummary": "地精（聯盟・諾姆瑞根地精）特有貿易商隊（免維持費）：可穿梭主城之間進行貿易賺取大量金幣（地精額外 +20%）並提升跨勢力友好度 +15（須友好 ≥ 0；< 0 可付費協調）；具游擊能力方便穿梭戰線",
+    "specialSummary": "地精雙企業（部落污水企業／中立熱砂企業）特有貿易商隊（免維持費）：可穿梭主城之間進行貿易賺取大量金幣（地精企業額外 +20%）並提升跨勢力友好度 +15（須友好 ≥ 0；< 0 可付費協調）；具游擊能力方便穿梭戰線",
     "abilities": ["skirmisher"],
     "level": 1,
     "cost": 16,

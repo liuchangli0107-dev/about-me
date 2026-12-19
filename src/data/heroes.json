@@ -246,11 +246,30 @@
   },
   "hero-goblin": {
     "typeId": "hero-goblin",
-    "name": "貿易親王加茲魯維",
+    "name": "大財主里維加茲",
     "race": "goblin",
     "isHero": true,
     "unique": true,
-    "specialSummary": "哥布林英雄（上限 Lv99・不可轉職）：重裝伐木機甲狂暴電鋸與神射火箭齊射",
+    "specialSummary": "熱砂企業地精英雄（上限 Lv99・不可轉職）：領袖光環＋藏寶海灣護衛火砲與高爆金幣炸彈",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 52,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "revilgaz-cutlass", "name": "藏寶海灣彎刀", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "steamwheedle-cannon", "name": "熱砂高爆艦砲", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 10, "fire": 20 }
+  },
+  "hero-bilgewater-goblin": {
+    "typeId": "hero-bilgewater-goblin",
+    "name": "貿易親王加茲魯維",
+    "race": "bilgewater-goblin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "部落污水企業地精英雄（上限 Lv99・不可轉職）：重裝伐木機甲狂暴電鋸與神射火箭齊射",
     "level": 1,
     "cost": 32,
     "alignment": "chaotic",
@@ -261,6 +280,63 @@
       { "id": "xplodium-rocket", "name": "高爆火箭齊射", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
     ],
     "resistances": { "blade": 15, "pierce": 15, "impact": 10 }
+  },
+  "hero-void-elf": {
+    "typeId": "hero-void-elf",
+    "name": "艾蘭里亞・風行者",
+    "race": "void-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "聯盟虛空精靈英雄（上限 Lv99・不可轉職）：游擊無視 ZoC，虛空裂隙箭具神射＋吸血雙特技",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "neutral",
+    "maxHp": 50,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "void-blade", "name": "虛空星刃", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "void-rift-arrow", "name": "虛空裂隙箭", "damage": 10, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "drain"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 15, "cold": 20 }
+  },
+  "hero-kul-tiran": {
+    "typeId": "hero-kul-tiran",
+    "name": "珍娜・普羅德摩爾",
+    "race": "kul-tiran",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "聯盟庫爾提拉斯英雄（上限 Lv99・不可轉職）：領袖光環＋極寒潮汐法術必中緩速，河流僅耗 1",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 48,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "antonidas-staff", "name": "安東尼達斯之杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "glacial-tide", "name": "極寒怒濤", "damage": 11, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "cold": 45, "fire": 15 }
+  },
+  "hero-zandalari-troll": {
+    "typeId": "hero-zandalari-troll",
+    "name": "塔蘭姬女王",
+    "race": "zandalari-troll",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "部落贊達拉食人妖英雄（上限 Lv99・不可轉職）：領袖光環＋單體聖療 35%，邦桑迪與萊贊神火必中；可招降野怪「森林巨魔狂戰士」",
+    "abilities": ["leadership", "heal-single-plus"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "zandalari-glaive", "name": "黃金帝國戰戟", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "loa-radiance", "name": "萊贊烈焰神光", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "fire": 25 }
   },
   "hero-earthen": {
     "typeId": "hero-earthen",

@@ -75,7 +75,7 @@ function makeMercState(overrides: Partial<GameState>): GameState {
 }
 
 describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
-  it('places neutral merc-camp hexes on all 11 built-in maps and defines all 9 branches / 24 units (including merc-kodo-caravan)', () => {
+  it('places neutral merc-camp hexes on all 12 built-in maps and defines all 8 branches / 20 units (Steamwheedle moved to Neutral faction)', () => {
     for (const id of MAP_PRESET_IDS) {
       const map = createMapFromPreset(id);
       const camps = getMercCampCoords(map);
@@ -83,7 +83,6 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     }
 
     expect(MERCENARY_BRANCH_IDS).toEqual([
-      'goblin',
       'ethereal',
       'tuskarr',
       'nomad',
@@ -93,10 +92,9 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       'insectoid',
       'dragonflight',
     ]);
-    expect(MERCENARY_TEMPLATE_IDS.length).toBe(24);
-    expect(MERCENARY_TEMPLATE_IDS).toContain('merc-kodo-caravan');
-    expect(UNIT_TEMPLATES['merc-kodo-caravan'].mercBranch).toBe('goblin');
-    expect(UNIT_TEMPLATES['merc-kodo-caravan'].isCaravan).toBe(true);
+    expect(MERCENARY_TEMPLATE_IDS.length).toBe(20);
+    expect(UNIT_TEMPLATES['goblin-zeppelin']?.isMercenary).toBeUndefined();
+    expect(UNIT_TEMPLATES['goblin-zeppelin']?.flying).toBe(true);
 
     for (const tplId of MERCENARY_TEMPLATE_IDS) {
       const tpl = UNIT_TEMPLATES[tplId];
@@ -137,7 +135,7 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       ],
     });
     expect(getAccessibleMercCamps(farState, 'player')).toEqual([]);
-    const blocked = hireMercenary(farState, 'merc-goblin-sapper', camp);
+    const blocked = hireMercenary(farState, 'merc-ethereal-arcanist', camp);
     expect(blocked.recruitedUnit).toBeNull();
     expect(blocked.error).toContain('傭兵營地旁');
 
@@ -199,7 +197,7 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
   it('applies flying terrain cost=1, swarm adjacent ally bonus, and Dragon breath 40% AoE splash', () => {
     // 1. Flying units ignore river / forest / hills penalties (cost = 1)
     const terrainMap = createMapFromAscii(['RFHML']);
-    const zeppelin = UNIT_TEMPLATES['merc-goblin-zeppelin'];
+    const zeppelin = UNIT_TEMPLATES['goblin-zeppelin'];
     const mantid = UNIT_TEMPLATES['merc-mantid-flier'];
     const blueDragon = UNIT_TEMPLATES['merc-dragon-blue'];
     for (const flyer of [zeppelin, mantid, blueDragon]) {

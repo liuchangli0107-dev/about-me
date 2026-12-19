@@ -15,9 +15,9 @@ import {
 
 export const CUSTOM_MAP_SCHEMA_VERSION = 1;
 export const CUSTOM_MAP_MIN_COLS = 12;
-export const CUSTOM_MAP_MAX_COLS = 48;
+export const CUSTOM_MAP_MAX_COLS = 60;
 export const CUSTOM_MAP_MIN_ROWS = 8;
-export const CUSTOM_MAP_MAX_ROWS = 32;
+export const CUSTOM_MAP_MAX_ROWS = 40;
 
 export type EditorBrushMode =
   | 'single'
@@ -337,8 +337,8 @@ export function analyzeCustomMap(map: GameMap): CustomMapAnalysis {
   if (castleClusters < 2) {
     warnings.push('至少需要 2 座獨立不相連的城堡方可開戰（建議使用「🏰 三角城堡印章」放置）。');
   }
-  if (castleClusters > 16) {
-    warnings.push(`目前共有 ${castleClusters} 座城堡，對戰人數上限仍為 16 人。`);
+  if (castleClusters > 21) {
+    warnings.push(`目前共有 ${castleClusters} 座城堡，對戰人數上限仍為 21 人（全種族）。`);
   }
   if (villageHexes + townHexes === 0) {
     warnings.push('地圖尚無村落或城鎮，建議放置經濟據點以豐富戰略爭奪。');
@@ -349,7 +349,7 @@ export function analyzeCustomMap(map: GameMap): CustomMapAnalysis {
     rows: map.rows,
     totalHexes: map.cols * map.rows,
     castleClusters,
-    maxPlayers: Math.max(0, Math.min(16, castleClusters)),
+    maxPlayers: Math.max(0, Math.min(21, castleClusters)),
     castleHexes,
     townHexes,
     villageHexes,

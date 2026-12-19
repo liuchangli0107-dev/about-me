@@ -83,6 +83,7 @@ const SIZE_PRESETS: ReadonlyArray<{ readonly label: string; readonly cols: numbe
   { label: '34×22 (四方)', cols: 34, rows: 22 },
   { label: '42×26 (大型)', cols: 42, rows: 26 },
   { label: '48×32 (史詩)', cols: 48, rows: 32 },
+  { label: '56×38 (21全族)', cols: 56, rows: 38 },
 ] as const;
 
 const BRUSH_MODES: ReadonlyArray<{

@@ -1,11 +1,5 @@
 {
   "branches": {
-    "goblin": {
-      "id": "goblin",
-      "name": "熱砂地精商會",
-      "icon": "💣",
-      "summary": "熱砂港／藏寶海灣中立分支：炸彈兵狂暴爆破、工程師緩速支援、飛行飛艇火力壓制與可於主城貿易賺金增友的科多獸商隊。"
-    },
     "ethereal": {
       "id": "ethereal",
       "name": "虛靈星界行者",
@@ -56,86 +50,6 @@
     }
   },
   "units": {
-    "merc-goblin-sapper": {
-      "typeId": "merc-goblin-sapper",
-      "name": "熱砂炸彈兵",
-      "race": "goblin",
-      "isMercenary": true,
-      "mercBranch": "goblin",
-      "upkeepPerTurn": 2,
-      "specialSummary": "熱砂中立傭兵（維持 2G/回合）：火焰狂暴炸藥近戰爆發與投擲高爆彈",
-      "level": 1,
-      "cost": 18,
-      "alignment": "neutral",
-      "maxHp": 32,
-      "maxMoves": 6,
-      "weapons": [
-        { "id": "sapper-charge", "name": "高爆狂暴炸藥", "damage": 9, "strikes": 3, "range": "melee", "type": "fire", "specials": ["berserk"] },
-        { "id": "goblin-bomb", "name": "熱砂手雷", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["marksman"] }
-      ],
-      "resistances": { "fire": 25 }
-    },
-    "merc-goblin-engineer": {
-      "typeId": "merc-goblin-engineer",
-      "name": "藏寶海灣工程師",
-      "race": "goblin",
-      "isMercenary": true,
-      "mercBranch": "goblin",
-      "upkeepPerTurn": 2,
-      "specialSummary": "藏寶海灣傭兵（維持 2G/回合）：蒸汽護甲配遠程電網緩速控場與神射砲塔",
-      "level": 1,
-      "cost": 20,
-      "alignment": "neutral",
-      "maxHp": 36,
-      "maxMoves": 5,
-      "weapons": [
-        { "id": "wrench-slam", "name": "蒸汽扳手", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
-        { "id": "net-launcher", "name": "高壓電網砲", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "slow"] }
-      ],
-      "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 15 }
-    },
-    "merc-goblin-zeppelin": {
-      "typeId": "merc-goblin-zeppelin",
-      "name": "熱砂飛艇支援艦",
-      "race": "goblin",
-      "isMercenary": true,
-      "mercBranch": "goblin",
-      "upkeepPerTurn": 3,
-      "flying": true,
-      "specialSummary": "中立飛行支援艦（維持 3G/回合）：飛行無視地形（全地形耗 1）＋領袖光環＋神射高空轟炸",
-      "abilities": ["leadership", "skirmisher"],
-      "level": 2,
-      "cost": 28,
-      "alignment": "neutral",
-      "maxHp": 46,
-      "maxMoves": 7,
-      "weapons": [
-        { "id": "zeppelin-ram", "name": "鋼鐵艇身撞擊", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
-        { "id": "aerial-bombard", "name": "高空轟炸彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
-      ],
-      "resistances": { "blade": 15, "pierce": 5, "impact": 15, "fire": 15 }
-    },
-    "merc-kodo-caravan": {
-      "typeId": "merc-kodo-caravan",
-      "name": "熱砂科多獸商隊",
-      "race": "goblin",
-      "isMercenary": true,
-      "isCaravan": true,
-      "mercBranch": "goblin",
-      "upkeepPerTurn": 1,
-      "specialSummary": "熱砂地精商會貿易商隊（維持 1G/回合）：供非地精種族僱傭！穿梭於主城之間進行貿易賺取金幣並提升雙方種族友好度 +15（-100 不可調和世仇除外）",
-      "abilities": ["skirmisher"],
-      "level": 1,
-      "cost": 20,
-      "alignment": "neutral",
-      "maxHp": 40,
-      "maxMoves": 6,
-      "weapons": [
-        { "id": "merc-kodo-trample", "name": "科多衝撞", "damage": 5, "strikes": 2, "range": "melee", "type": "impact" },
-        { "id": "merc-caravan-blunderbuss", "name": "護衛火槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
-      ],
-      "resistances": { "blade": 10, "pierce": 10, "impact": 15 }
-    },
     "merc-ethereal-arcanist": {
       "typeId": "merc-ethereal-arcanist",
       "name": "虛靈秘法師",

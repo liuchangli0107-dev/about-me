@@ -75,13 +75,35 @@
     },
     "gnome": {
       "id": "gnome",
-      "name": "地精",
+      "name": "侏儒",
       "camp": "alliance",
       "traitSummary": "逃脫大師（丘陵消耗 1、村莊防禦 70%、草地閃避 50%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1 },
         "village": { "defense": 70 },
         "grassland": { "defense": 50 }
+      }
+    },
+    "void-elf": {
+      "id": "void-elf",
+      "name": "虛空精靈",
+      "camp": "alliance",
+      "traitSummary": "空間裂隙（森林與遠古神殿閃避 65%、森林消耗 1、城堡防禦 70%）",
+      "terrainOverrides": {
+        "forest": { "moveCost": 1, "defense": 65 },
+        "shrine": { "defense": 65 },
+        "castle": { "defense": 70 }
+      }
+    },
+    "kul-tiran": {
+      "id": "kul-tiran",
+      "name": "庫爾提拉斯人",
+      "camp": "alliance",
+      "traitSummary": "海權老兵（河流移動僅耗 1 且閃避 60%、石橋與村莊防禦 65%）",
+      "terrainOverrides": {
+        "river": { "moveCost": 1, "defense": 60 },
+        "bridge": { "defense": 65 },
+        "village": { "defense": 65 }
       }
     },
     "orc": {
@@ -146,6 +168,29 @@
         "forest": { "moveCost": 1, "defense": 60 }
       }
     },
+    "bilgewater-goblin": {
+      "id": "bilgewater-goblin",
+      "name": "污水企業地精",
+      "camp": "horde",
+      "traitSummary": "火箭跳躍（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%；可自家生產「科多獸商隊」且貿易金幣 +20%）",
+      "terrainOverrides": {
+        "hills": { "moveCost": 1 },
+        "desert": { "moveCost": 1, "defense": 55 },
+        "river": { "moveCost": 2 },
+        "village": { "defense": 70 }
+      }
+    },
+    "zandalari-troll": {
+      "id": "zandalari-troll",
+      "name": "贊達拉食人妖",
+      "camp": "horde",
+      "traitSummary": "洛阿庇佑（森林消耗 1 且閃避 65%、城堡與遠古神殿防禦 70%；可招降野怪「森林巨魔狂戰士」）",
+      "terrainOverrides": {
+        "forest": { "moveCost": 1, "defense": 65 },
+        "castle": { "defense": 70 },
+        "shrine": { "defense": 70 }
+      }
+    },
     "pandaren": {
       "id": "pandaren",
       "name": "熊貓人",
@@ -158,9 +203,9 @@
     },
     "goblin": {
       "id": "goblin",
-      "name": "哥布林",
+      "name": "熱砂企業地精",
       "camp": "neutral",
-      "traitSummary": "火箭跳躍（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%）",
+      "traitSummary": "熱砂商會（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%；移入中立並擁有炸彈兵／工程師／飛艇與科多獸商隊，貿易金幣 +20%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1 },
         "desert": { "moveCost": 1, "defense": 55 },
@@ -280,14 +325,36 @@
     },
     "gnome": {
       "id": "gnome",
-      "name": "諾姆瑞根地精",
+      "name": "諾姆瑞根侏儒",
       "camp": "alliance",
       "raceId": "gnome",
       "alignment": "neutral",
-      "description": "聯盟秘法工程與貿易天才，中立全時段穩定，嬌小靈活具高草地與村莊閃避，擁有特有單位「科多獸商隊」（免維持費且貿易金幣 +20%）。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock", "kodo-caravan"],
+      "description": "聯盟秘法工程天才（Gnome），中立全時段穩定，嬌小靈活具高草地與村莊閃避，以法師、術士與盜賊控場。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
       "starterIds": ["warrior", "mage", "warlock"],
       "heroId": "hero-gnome"
+    },
+    "void-elf": {
+      "id": "void-elf",
+      "name": "泰洛古斯虛空精靈",
+      "camp": "alliance",
+      "raceId": "void-elf",
+      "alignment": "neutral",
+      "description": "聯盟裂隙暗影精銳，中立全時段穩定，森林與神殿閃避 65%，融合術士吸血、暗牧與盜賊高機動突襲。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "starterIds": ["rogue", "priest", "warlock"],
+      "heroId": "hero-void-elf"
+    },
+    "kul-tiran": {
+      "id": "kul-tiran",
+      "name": "庫爾提拉斯王國",
+      "camp": "alliance",
+      "raceId": "kul-tiran",
+      "alignment": "lawful",
+      "description": "聯盟海權重裝艦隊，守序白天 +25%，全遊戲罕見的河流僅耗 1 且閃避 60%，結合海潮薩滿、荊棘德魯伊與法師控場。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "druid"],
+      "starterIds": ["warrior", "shaman", "druid"],
+      "heroId": "hero-kul-tiran"
     },
     "orc": {
       "id": "orc",
@@ -355,6 +422,28 @@
       "starterIds": ["warrior", "mage", "priest"],
       "heroId": "hero-nightborne"
     },
+    "bilgewater-goblin": {
+      "id": "bilgewater-goblin",
+      "name": "污水企業地精",
+      "camp": "horde",
+      "raceId": "bilgewater-goblin",
+      "alignment": "chaotic",
+      "description": "加入部落的污水企業地精（對應聯盟矮人），混亂黑夜 +25%，擅長丘陵沙漠機動並可於自家城堡生產免維持費「科多獸商隊」（貿易金幣 +20%）。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "kodo-caravan"],
+      "starterIds": ["rogue", "hunter", "shaman"],
+      "heroId": "hero-bilgewater-goblin"
+    },
+    "zandalari-troll": {
+      "id": "zandalari-troll",
+      "name": "贊達拉帝國食人妖",
+      "camp": "horde",
+      "raceId": "zandalari-troll",
+      "alignment": "lawful",
+      "description": "部落黃金帝國盟友（對應聯盟庫爾提拉斯），守序白天 +25%，坐擁聖騎士、德魯伊與薩滿豪華陣容，且可招降野怪「森林巨魔狂戰士」。",
+      "recruitIds": ["warrior", "paladin", "hunter", "priest", "shaman", "mage", "druid"],
+      "starterIds": ["paladin", "shaman", "druid"],
+      "heroId": "hero-zandalari-troll"
+    },
     "pandaren": {
       "id": "pandaren",
       "name": "迷蹤島熊貓人",
@@ -368,13 +457,13 @@
     },
     "goblin": {
       "id": "goblin",
-      "name": "藏寶海灣哥布林",
+      "name": "熱砂企業地精",
       "camp": "neutral",
       "raceId": "goblin",
-      "alignment": "chaotic",
-      "description": "中立熱砂企業商會，混亂黑夜爆發 +25%，火箭機動跨越丘陵沙漠，以盜賊、獵人與術士打游擊戰。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock"],
-      "starterIds": ["rogue", "hunter", "warlock"],
+      "alignment": "neutral",
+      "description": "由中立傭兵營地獨立移入中立陣營的熱砂企業（藏寶海灣／加基森），全時段穩定且與各勢力預設友好度為 0；坐擁熱砂炸彈兵、工程師、飛行飛艇與免維持費「科多獸商隊」（貿易金幣 +20%）。",
+      "recruitIds": ["goblin-sapper", "goblin-engineer", "goblin-zeppelin", "kodo-caravan", "hunter", "rogue", "mage", "warlock"],
+      "starterIds": ["goblin-sapper", "goblin-engineer", "hunter"],
       "heroId": "hero-goblin"
     },
     "earthen": {

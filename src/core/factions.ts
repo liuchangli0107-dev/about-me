@@ -18,12 +18,16 @@ export type RaceId =
   | 'draenei'
   | 'worgen'
   | 'gnome'
+  | 'void-elf'
+  | 'kul-tiran'
   | 'orc'
   | 'tauren'
   | 'undead'
   | 'blood-elf'
   | 'troll'
   | 'nightborne'
+  | 'bilgewater-goblin'
+  | 'zandalari-troll'
   | 'pandaren'
   | 'goblin'
   | 'earthen'
@@ -86,12 +90,16 @@ export const FACTION_PRESET_IDS: readonly FactionPresetId[] = [
   'draenei',
   'worgen',
   'gnome',
+  'void-elf',
+  'kul-tiran',
   'orc',
   'tauren',
   'undead',
   'blood-elf',
   'troll',
   'nightborne',
+  'bilgewater-goblin',
+  'zandalari-troll',
   'pandaren',
   'goblin',
   'earthen',
@@ -134,6 +142,8 @@ export function getRaceFavoredTerrains(raceId: RaceId): {
     case 'worgen':
     case 'blood-elf':
     case 'nightborne':
+    case 'void-elf':
+    case 'zandalari-troll':
     case 'pandaren':
       return { primary: 'forest', secondary: 'grassland' };
     case 'undead':
@@ -144,6 +154,7 @@ export function getRaceFavoredTerrains(raceId: RaceId): {
       return { primary: 'hills', secondary: 'hills' };
     case 'gnome':
     case 'goblin':
+    case 'bilgewater-goblin':
     case 'ogre':
     case 'dragonkin':
       return { primary: 'hills', secondary: 'grassland' };
@@ -151,6 +162,7 @@ export function getRaceFavoredTerrains(raceId: RaceId): {
       return { primary: 'grassland', secondary: 'hills' };
     case 'human':
     case 'draenei':
+    case 'kul-tiran':
     default:
       return { primary: 'grassland', secondary: 'grassland' };
   }
@@ -256,24 +268,36 @@ function pairKeySorted(a: RaceId, b: RaceId): string {
 const DEFAULT_PAIR_FRIENDLINESS: Readonly<Record<string, number>> = {
   // 聯盟內部（50 .. 0）
   [pairKeySorted('human', 'dwarf')]: 50,
+  [pairKeySorted('human', 'kul-tiran')]: 50,
   [pairKeySorted('dwarf', 'gnome')]: 50,
   [pairKeySorted('human', 'gnome')]: 45,
   [pairKeySorted('human', 'draenei')]: 40,
+  [pairKeySorted('dwarf', 'kul-tiran')]: 40,
   [pairKeySorted('night-elf', 'worgen')]: 40,
   [pairKeySorted('human', 'night-elf')]: 35,
   [pairKeySorted('dwarf', 'draenei')]: 35,
+  [pairKeySorted('gnome', 'kul-tiran')]: 35,
   [pairKeySorted('human', 'worgen')]: 30,
+  [pairKeySorted('human', 'void-elf')]: 30,
   [pairKeySorted('night-elf', 'draenei')]: 30,
+  [pairKeySorted('night-elf', 'void-elf')]: 25,
   [pairKeySorted('worgen', 'gnome')]: 20,
   [pairKeySorted('night-elf', 'gnome')]: 15,
   [pairKeySorted('draenei', 'worgen')]: 25,
   // 部落內部（50 .. 0）
   [pairKeySorted('orc', 'tauren')]: 50,
   [pairKeySorted('orc', 'troll')]: 50,
+  [pairKeySorted('troll', 'zandalari-troll')]: 50,
   [pairKeySorted('blood-elf', 'nightborne')]: 50,
   [pairKeySorted('tauren', 'troll')]: 45,
+  [pairKeySorted('orc', 'bilgewater-goblin')]: 40,
+  [pairKeySorted('orc', 'zandalari-troll')]: 40,
+  [pairKeySorted('tauren', 'zandalari-troll')]: 40,
+  [pairKeySorted('blood-elf', 'zandalari-troll')]: 35,
   [pairKeySorted('blood-elf', 'undead')]: 30,
+  [pairKeySorted('bilgewater-goblin', 'zandalari-troll')]: 30,
   [pairKeySorted('orc', 'blood-elf')]: 25,
+  [pairKeySorted('undead', 'bilgewater-goblin')]: 25,
   [pairKeySorted('troll', 'undead')]: 20,
   [pairKeySorted('orc', 'undead')]: 15,
   [pairKeySorted('nightborne', 'undead')]: 15,
@@ -282,10 +306,14 @@ const DEFAULT_PAIR_FRIENDLINESS: Readonly<Record<string, number>> = {
   [pairKeySorted('worgen', 'undead')]: -100, // 吉爾尼斯滅國血仇：不可調和世仇
   [pairKeySorted('draenei', 'orc')]: -100, // 德拉諾血仇：不可調和世仇
   [pairKeySorted('human', 'undead')]: -85,
+  [pairKeySorted('kul-tiran', 'zandalari-troll')]: -85,
   [pairKeySorted('night-elf', 'undead')]: -80,
+  [pairKeySorted('void-elf', 'blood-elf')]: -80,
   [pairKeySorted('human', 'orc')]: -75,
   [pairKeySorted('dwarf', 'undead')]: -75,
+  [pairKeySorted('gnome', 'bilgewater-goblin')]: -75,
   [pairKeySorted('night-elf', 'orc')]: -70,
+  [pairKeySorted('dwarf', 'bilgewater-goblin')]: -70,
   [pairKeySorted('dwarf', 'orc')]: -65,
   [pairKeySorted('night-elf', 'blood-elf')]: -60,
 };

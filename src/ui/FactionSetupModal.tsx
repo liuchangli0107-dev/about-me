@@ -41,9 +41,9 @@ interface FactionSetupModalProps {
   readonly onCancel: () => void;
 }
 
-const QUICK_PLAYER_COUNTS: readonly PlayerCount[] = [2, 3, 4, 6, 8, 12, 16] as const;
+const QUICK_PLAYER_COUNTS: readonly PlayerCount[] = [2, 3, 4, 6, 8, 12, 16, 21] as const;
 const ALL_PLAYER_COUNTS: readonly PlayerCount[] = [
-  2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+  2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
 ] as const;
 
 const SIDE_COLORS: Readonly<
@@ -65,6 +65,11 @@ const SIDE_COLORS: Readonly<
   side14: { text: 'text-fuchsia-300', border: 'border-fuchsia-400 bg-fuchsia-950/40' },
   side15: { text: 'text-slate-200', border: 'border-slate-400 bg-slate-800/60' },
   side16: { text: 'text-yellow-300', border: 'border-yellow-500 bg-yellow-950/40' },
+  side17: { text: 'text-amber-200', border: 'border-amber-400 bg-amber-950/40' },
+  side18: { text: 'text-emerald-200', border: 'border-emerald-400 bg-emerald-950/40' },
+  side19: { text: 'text-rose-200', border: 'border-rose-400 bg-rose-950/40' },
+  side20: { text: 'text-sky-100', border: 'border-sky-300 bg-sky-950/40' },
+  side21: { text: 'text-violet-200', border: 'border-violet-400 bg-violet-950/40' },
 };
 
 const CAMP_BADGE: Readonly<Record<CampId, string>> = {
@@ -118,7 +123,15 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
     }
   };
 
-  const handleAssignAll16Distinct = () => {
+  const handleLaunchAll21RacesPreset = () => {
+    onSelectMapId('azeroth-grand-war');
+    onSelectPlayerCount(21);
+    ALL_FACTION_IDS.forEach((side, idx) => {
+      onSelectFaction(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
+    });
+  };
+
+  const handleAssignAllDistinct = () => {
     activeSides.forEach((side, idx) => {
       onSelectFaction(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
     });
@@ -258,10 +271,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
           <div>
             <h3 className="text-lg font-bold">
-              ⚔️ 魔獸戰場設定（2～16 人 · 17 種族 · 種族仇恨外交）
+              ⚔️ 魔獸戰場設定（2～21 人 · 全 21 種族 · 聯盟 8 vs 部落 8 · 外交友好度）
             </h3>
             <p className="text-xs text-slate-400">
-              支援最多 16 位玩家同場爭霸；聯盟與部落各自陣營內的種族 AI 嚴格不互相攻擊，並可自訂跨種族仇恨值。
+              支援最多 21 位玩家全種族同場大戰！選擇「艾澤拉斯全種族大戰（56×38 · 21城）」即可一次讓全部 21 種族上場。
             </p>
           </div>
           <button
@@ -281,12 +294,20 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
               👥 選擇玩家人數（此地圖最多 {maxPlayersForMap} 位，不可超過地圖城堡數）
             </div>
             <p className="text-[11px] text-slate-400">
-              {maxPlayersForMap < 16
-                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要更多玩家，請先於下方選擇 4 / 6 / 8 / 16 城地圖`
-                : '「十六城大遠征」共有 16 座城堡，可選擇 2～16 位玩家同場爭霸'}
+              {maxPlayersForMap < 21
+                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要全 21 種族上場，請點右側「🌍 一鍵 21 全種族」或選擇「艾澤拉斯全種族大戰」`
+                : '「艾澤拉斯全種族大戰」共有 21 座城堡，可選擇 2～21 位玩家讓全 21 種族同場開戰！'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleLaunchAll21RacesPreset}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow"
+              title="自動切換為 56×38 廿一城超大型地圖並配滿全部 21 個不重複魔獸種族"
+            >
+              🌍 一鍵 21 全種族
+            </button>
             <div className="inline-flex flex-wrap rounded-xl bg-slate-950 p-1 border border-slate-700 gap-1">
               {QUICK_PLAYER_COUNTS.map((count) => {
                 const active = clampedPlayerCount === count;
@@ -631,7 +652,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={handleAssignAll16Distinct}
+                onClick={handleAssignAllDistinct}
                 className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40"
               >
                 ✨ 依序分配不同種族

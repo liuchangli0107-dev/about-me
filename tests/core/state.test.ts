@@ -167,6 +167,8 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'draenei',
       'worgen',
       'gnome',
+      'void-elf',
+      'kul-tiran',
     ]);
     expect(getFactionsByCamp('horde').map((f) => f.id)).toEqual([
       'orc',
@@ -175,6 +177,8 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'blood-elf',
       'troll',
       'nightborne',
+      'bilgewater-goblin',
+      'zandalari-troll',
     ]);
     expect(getFactionsByCamp('neutral').map((f) => f.id)).toEqual([
       'pandaren',
@@ -183,6 +187,8 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'ogre',
       'dragonkin',
     ]);
+    // Alliance & Horde race counts are strictly balanced (8 vs 8)
+    expect(getFactionsByCamp('alliance')).toHaveLength(getFactionsByCamp('horde').length);
 
     const state = createInitialSkirmishState(99, undefined, {
       player: 'night-elf',
@@ -596,11 +602,11 @@ describe('Undo history stack', () => {
 });
 
 describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abilities', () => {
-  it('defines 17 WoW races (Alliance 6, Horde 6, Neutral 5) covering all classes and Lv2 specializations', () => {
+  it('defines 21 WoW races (Alliance 8, Horde 8, Neutral 5) covering all classes and Lv2 specializations', () => {
     const allRecruitableClasses = new Set<string>();
     const allLv2Specs = new Set<string>();
 
-    expect(FACTION_PRESET_IDS).toHaveLength(17);
+    expect(FACTION_PRESET_IDS).toHaveLength(21);
     for (const factionId of FACTION_PRESET_IDS) {
       const preset = FACTION_PRESETS[factionId];
       if (factionId === 'ogre') {
@@ -619,10 +625,15 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         allRecruitableClasses.add(unitId);
         const tpl = UNIT_TEMPLATES[unitId];
         expect(tpl).toBeDefined();
-        expect(tpl.level).toBe(1);
+        expect(tpl.level).toBeGreaterThanOrEqual(1);
 
         const options = getAdvancementOptions(unitId);
-        if (!tpl.isCaravan) {
+        const isSpecialistWithoutAdvancement =
+          Boolean(tpl.isCaravan) ||
+          unitId === 'goblin-sapper' ||
+          unitId === 'goblin-engineer' ||
+          unitId === 'goblin-zeppelin';
+        if (!isSpecialistWithoutAdvancement) {
           expect(options).toHaveLength(2);
         }
         for (const lv2Id of options) {
@@ -633,7 +644,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(13);
+    expect(allRecruitableClasses.size).toBe(16);
     expect(allLv2Specs.size).toBe(24);
   });
 
@@ -770,7 +781,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(promoted.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
   });
 
-  it('supports all 11 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
+  it('supports all 12 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
     const expectedDims: Record<string, [number, number]> = {
       'classic-river': [26, 16],
       'bridge-crossing': [28, 18],
@@ -783,9 +794,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'uldum-canyon': [32, 20],
       'maelstrom-islands': [36, 24],
       'mercenary-citadel': [34, 22],
+      'azeroth-grand-war': [56, 38],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(11);
+    expect(MAP_PRESET_IDS).toHaveLength(12);
     for (const mapId of MAP_PRESET_IDS) {
       const state = createInitialSkirmishState(77, mapId);
       const [cols, rows] = expectedDims[mapId];
@@ -879,7 +891,57 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(skipped.turn).toBe(2);
   });
 
-  it('enforces exact building clusters on all 11 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
+  it('supports a full 21-player all-races grand war on azeroth-grand-war (56x38, 21 castles)', () => {
+    const state21 = createInitialSkirmishState(2026, 'azeroth-grand-war', undefined, 21);
+    expect(state21.mapId).toBe('azeroth-grand-war');
+    expect(state21.map.cols).toBe(56);
+    expect(state21.map.rows).toBe(38);
+    expect(state21.activeSides).toHaveLength(21);
+    const expectedStarterCount = state21.activeSides!.reduce(
+      (sum, side) => sum + FACTION_PRESETS[state21.factions[side]].starterIds.length,
+      0,
+    );
+    expect(expectedStarterCount).toBe(62); // 20 races * 3 starters + Dragonkin * 2 elite starters
+    expect(state21.units).toHaveLength(expectedStarterCount);
+
+    // All 21 playable races are uniquely represented
+    const activeRaces = new Set(state21.activeSides!.map((side) => state21.factions[side]));
+    expect(activeRaces.size).toBe(21);
+    for (const raceId of FACTION_PRESET_IDS) {
+      expect(activeRaces.has(raceId)).toBe(true);
+    }
+
+    // Every starter unit is in-bounds, non-overlapping, and on walkable terrain
+    const occupied = new Set<string>();
+    for (const u of state21.units) {
+      expect(isInBounds(u.position, state21.map)).toBe(true);
+      const key = hexKey(u.position);
+      expect(occupied.has(key)).toBe(false);
+      occupied.add(key);
+      const tid = getTerrainAt(state21.map, u.position)?.id;
+      expect(tid).not.toBe('river');
+      expect(tid).not.toBe('mountain');
+      expect(tid).not.toBe('lair');
+      expect(tid).not.toBe('merc-camp');
+    }
+
+    // Every one of the 21 sides owns exactly 1 castle (3 hexes) and has >= 1 empty recruitable castle hex
+    for (const side of state21.activeSides!) {
+      const ownedCastleHexes = Object.values(state21.castleOwners).filter((o) => o === side).length;
+      expect(ownedCastleHexes).toBe(3);
+      expect(getRecruitableCastleHexes(state21, side).length).toBeGreaterThan(0);
+    }
+
+    // Full 21-side turn cycle wraps back to player on Turn 2
+    let cur = state21;
+    for (let i = 0; i < 21; i++) {
+      cur = endTurn(cur);
+    }
+    expect(cur.activeFaction).toBe('player');
+    expect(cur.turn).toBe(2);
+  });
+
+  it('enforces exact building clusters on all 12 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
     const getClusters = (
       map: GameState['map'],
       targetId: 'village' | 'town' | 'castle',
@@ -1830,9 +1892,14 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(feudAttempt.nextValue).toBe(IRRECONCILABLE_FEUD);
 
     // 3. Friendliness < 0 blocks direct trade -> Caravan pays gold to mediate -> killing target's sworn enemy raises friendliness -> unlocks trade!
-    // Gnome (Alliance 地精) owns `kodo-caravan` in castle recruitIds; Goblin / Human / Orc do NOT!
-    expect(FACTION_PRESETS.gnome.recruitIds).toContain('kodo-caravan');
-    expect(FACTION_PRESETS.goblin.recruitIds).not.toContain('kodo-caravan');
+    // BOTH Goblin enterprises (Neutral Steamwheedle `goblin` & Horde Bilgewater `bilgewater-goblin`) can produce `kodo-caravan` in their own castles;
+    // Steamwheedle (`goblin`) now also owns goblin-sapper, goblin-engineer, goblin-zeppelin directly as a Neutral race!
+    expect(FACTION_PRESETS.goblin.recruitIds).toContain('kodo-caravan');
+    expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-sapper');
+    expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-engineer');
+    expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-zeppelin');
+    expect(FACTION_PRESETS['bilgewater-goblin'].recruitIds).toContain('kodo-caravan');
+    expect(FACTION_PRESETS.gnome.recruitIds).not.toContain('kodo-caravan');
     expect(FACTION_PRESETS.human.recruitIds).not.toContain('kodo-caravan');
     expect(FACTION_PRESETS.orc.recruitIds).not.toContain('kodo-caravan');
 
@@ -1842,32 +1909,32 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     ]);
     const homeCastle = { col: 0, row: 0 };
     const partnerCastle = { col: 7, row: 0 };
-    const gnomeCaravan = {
+    const goblinCaravan = {
       ...createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 6, row: 0 }, {
-        race: 'gnome',
+        race: 'bilgewater-goblin',
       }),
       caravanOrigin: homeCastle,
     };
-    const gnomeFighter = createGameUnit('p-fighter', 'warrior', 'player', { col: 2, row: 1 }, {
-      race: 'gnome',
+    const goblinFighter = createGameUnit('p-fighter', 'warrior', 'player', { col: 2, row: 1 }, {
+      race: 'bilgewater-goblin',
     });
-    const orcGuard = createGameUnit('e-guard', 'warrior', 'enemy', { col: 7, row: 1 }, {
-      race: 'orc',
+    const humanGuard = createGameUnit('e-guard', 'warrior', 'enemy', { col: 7, row: 1 }, {
+      race: 'human',
     });
-    const draeneiSwornEnemy = createGameUnit('s3-draenei', 'warrior', 'side3', { col: 3, row: 1 }, {
-      race: 'draenei',
+    const undeadSwornEnemy = createGameUnit('s3-undead', 'warrior', 'side3', { col: 3, row: 1 }, {
+      race: 'undead',
       hp: 4,
     });
 
     const hostileTradeState = makeTestState({
       map: tradeMap,
       activeSides: ['player', 'enemy', 'side3'],
-      units: [gnomeCaravan, gnomeFighter, orcGuard, draeneiSwornEnemy],
+      units: [goblinCaravan, goblinFighter, humanGuard, undeadSwornEnemy],
       factions: {
         ...DEFAULT_FACTION_MATCHUP,
-        player: 'gnome',
-        enemy: 'orc',
-        side3: 'draenei',
+        player: 'bilgewater-goblin',
+        enemy: 'human',
+        side3: 'undead',
       },
       castleOwners: {
         [hexKey(homeCastle)]: 'player',
@@ -1875,44 +1942,48 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       },
       gold: createGoldMap({ player: 30, enemy: 20, side3: 20 }),
       racialHatred: {
-        'gnome->orc': -15,
-        'orc->gnome': -15,
+        'bilgewater-goblin->human': -15,
+        'human->bilgewater-goblin': -15,
       },
     });
 
-    // gnome <-> orc set to -15 (< 0): direct trade MUST fail, mediation MUST be offered!
-    const relBefore = getRacialFriendliness('gnome', 'orc', hostileTradeState.racialHatred);
+    // bilgewater-goblin <-> human set to -15 (< 0): direct trade MUST fail, mediation MUST be offered!
+    const relBefore = getRacialFriendliness(
+      'bilgewater-goblin',
+      'human',
+      hostileTradeState.racialHatred,
+    );
     expect(relBefore).toBeLessThan(0);
-    const hostileOpts = getCaravanTradeOptions(hostileTradeState, gnomeCaravan);
+    const hostileOpts = getCaravanTradeOptions(hostileTradeState, goblinCaravan);
     expect(hostileOpts).toHaveLength(1);
     expect(hostileOpts[0].canTrade).toBe(false);
     expect(hostileOpts[0].blockedByHostility).toBe(true);
     expect(hostileOpts[0].canMediate).toBe(true);
-    expect(hostileOpts[0].mediationFeudRaces).toContain('draenei');
+    expect(hostileOpts[0].mediationFeudRaces).toContain('undead');
 
     const blockedDirect = tradeWithCastle(hostileTradeState, 'p-caravan', partnerCastle);
     expect(blockedDirect.traded).toBe(false);
     expect(blockedDirect.error).toContain('友好度低於 0');
 
-    // Pay 12G to mediate with Orc (Orc receives +6G goodwill gold)
+    // Pay 12G to mediate with Human (Human receives +6G goodwill gold)
     const medRes = mediateWithCastle(hostileTradeState, 'p-caravan', partnerCastle);
     expect(medRes.mediated).toBe(true);
-    expect(medRes.pact?.feudRaces).toContain('draenei');
+    expect(medRes.pact?.feudRaces).toContain('undead');
     expect(medRes.state.gold.player).toBe(30 - CARAVAN_MEDIATION_COST);
     expect(medRes.state.gold.enemy).toBe(20 + CARAVAN_MEDIATION_PARTNER_GOLD);
 
-    // Gnome kills Orc's sworn enemy (draenei) -> gnome <-> orc friendliness jumps +20 (-15 -> +5 >= 0) and pact completes!
+    // Bilgewater kills Human's sworn enemy (undead) -> friendliness jumps +20 (-15 -> +5 >= 0) and pact completes!
     const killFeudRes = attackUnit(
       medRes.state,
       'p-fighter',
-      's3-draenei',
-      gnomeFighter.weapons[0].id,
+      's3-undead',
+      goblinFighter.weapons[0].id,
       createFixedRng([0.01]),
     );
     expect(killFeudRes.resolution?.defenderKilled).toBe(true);
     const relAfterFeudKill = getRacialFriendliness(
-      'gnome',
-      'orc',
+      'bilgewater-goblin',
+      'human',
       killFeudRes.state.racialHatred,
     );
     expect(relAfterFeudKill).toBe(relBefore + MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN);
@@ -1933,19 +2004,19 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(traded.state.gold.player).toBe(goldBeforeTrade + traded.goldEarned);
     expect(traded.state.gold.enemy).toBe(enemyGoldBeforeTrade + traded.partnerGoldEarned);
     expect(
-      getRacialFriendliness('gnome', 'orc', traded.state.racialHatred),
+      getRacialFriendliness('bilgewater-goblin', 'human', traded.state.racialHatred),
     ).toBe(relAfterFeudKill + 15);
 
     // 4. Irreconcilable feud (-100) castle rejects BOTH trade AND mediation!
     const feudCaravan = {
-      ...createGameUnit('p-feud-caravan', 'merc-kodo-caravan', 'player', { col: 6, row: 0 }, {
-        race: 'goblin',
+      ...createGameUnit('p-feud-caravan', 'kodo-caravan', 'player', { col: 6, row: 0 }, {
+        race: 'worgen',
       }),
       caravanOrigin: homeCastle,
     };
     const feudState = makeTestState({
       map: tradeMap,
-      units: [feudCaravan, orcGuard],
+      units: [feudCaravan, humanGuard],
       factions: { ...DEFAULT_FACTION_MATCHUP, player: 'worgen', enemy: 'undead' },
       castleOwners: {
         [hexKey(homeCastle)]: 'player',
@@ -1960,18 +2031,19 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(tradeWithCastle(feudState, 'p-feud-caravan', partnerCastle).traded).toBe(false);
     expect(mediateWithCastle(feudState, 'p-feud-caravan', partnerCastle).mediated).toBe(false);
 
-    // 5. ONLY peaceful Neutral races (e.g. pandaren, friendliness >= 0) moving adjacent to a Gnome (聯盟地精) castle can commission a Kodo Caravan (18G), paying Gnome +8G commission;
-    //    Horde (orc) is hostile to Alliance Gnome and CANNOT commission at Gnome's castle!
-    const hordeNearGnome = createGameUnit('p-orc', 'warrior', 'player', { col: 6, row: 0 }, {
-      race: 'orc',
+    // 5. Peaceful factions (friendliness >= 0) adjacent to Neutral Steamwheedle (`goblin`) or Horde Bilgewater (`bilgewater-goblin`) castle can commission a Kodo Caravan (18G -> +8G commission):
+    //    - Alliance (`human`) CAN commission at Neutral Steamwheedle (`goblin`, friendliness 0), CANNOT at Horde Bilgewater (`bilgewater-goblin`, hostile < 0)!
+    //    - Horde (`orc`) & Neutral (`pandaren`) CAN commission at BOTH Steamwheedle and Bilgewater!
+    const humanNearGoblin = createGameUnit('p-hum', 'warrior', 'player', { col: 6, row: 0 }, {
+      race: 'human',
     });
-    const gnomeKeeper = createGameUnit('e-gnm', 'warrior', 'enemy', { col: 7, row: 1 }, {
-      race: 'gnome',
+    const steamwheedleKeeper = createGameUnit('e-gob', 'warrior', 'enemy', { col: 7, row: 1 }, {
+      race: 'goblin',
     });
-    const hordeGnomeState = makeTestState({
+    const allianceAtSteamwheedle = makeTestState({
       map: tradeMap,
-      units: [hordeNearGnome, gnomeKeeper],
-      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'gnome' },
+      units: [humanNearGoblin, steamwheedleKeeper],
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'goblin' },
       castleOwners: {
         [hexKey(homeCastle)]: 'player',
         [hexKey(partnerCastle)]: 'enemy',
@@ -1979,39 +2051,32 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       gold: createGoldMap({ player: 30, enemy: 10 }),
     });
 
-    // Horde cannot commission at Alliance Gnome castle (hostile — will be attacked!)
-    expect(getAccessibleGoblinCaravanCastles(hordeGnomeState, 'player')).toHaveLength(0);
-    expect(recruitCaravanAtGoblinCastle(hordeGnomeState, partnerCastle).recruitedUnit).toBeNull();
+    expect(getAccessibleGoblinCaravanCastles(allianceAtSteamwheedle, 'player')).toHaveLength(1);
+    const allyComm = recruitCaravanAtGoblinCastle(allianceAtSteamwheedle, partnerCastle);
+    expect(allyComm.recruitedUnit?.isCaravan).toBe(true);
+    expect(allyComm.state.gold.player).toBe(30 - HORDE_GOBLIN_CASTLE_CARAVAN_COST);
+    expect(allyComm.state.gold.enemy).toBe(10 + GOBLIN_CASTLE_CARAVAN_COMMISSION);
+    expect(getRacialFriendliness('human', 'goblin', allyComm.state.racialHatred)).toBe(5);
 
-    // Neutral faction (pandaren, default friendliness 0) adjacent to Gnome castle CAN commission a Kodo Caravan
-    const neutralNearGnomeState: GameState = {
-      ...hordeGnomeState,
-      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'pandaren', enemy: 'gnome' },
+    // Alliance adjacent to Horde Bilgewater (`bilgewater-goblin`, friendliness < 0) is rejected!
+    const allianceAtBilgewater: GameState = {
+      ...allianceAtSteamwheedle,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'bilgewater-goblin' },
+    };
+    expect(getAccessibleGoblinCaravanCastles(allianceAtBilgewater, 'player')).toHaveLength(0);
+
+    // Horde (`orc`) adjacent to Horde Bilgewater (`bilgewater-goblin`, friendly +40) CAN commission!
+    const hordeAtBilgewater: GameState = {
+      ...allianceAtBilgewater,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'bilgewater-goblin' },
       units: [
-        createGameUnit('p-pan', 'warrior', 'player', { col: 6, row: 0 }, { race: 'pandaren' }),
-        gnomeKeeper,
+        createGameUnit('p-orc', 'warrior', 'player', { col: 6, row: 0 }, { race: 'orc' }),
+        steamwheedleKeeper,
       ],
     };
-    expect(getAccessibleGoblinCaravanCastles(neutralNearGnomeState, 'player')).toHaveLength(1);
-    const neutralComm = recruitCaravanAtGoblinCastle(neutralNearGnomeState, partnerCastle);
-    expect(neutralComm.recruitedUnit?.isCaravan).toBe(true);
-    expect(neutralComm.recruitedUnit?.faction).toBe('player');
-    expect(neutralComm.state.gold.player).toBe(30 - HORDE_GOBLIN_CASTLE_CARAVAN_COST);
-    expect(neutralComm.state.gold.enemy).toBe(10 + GOBLIN_CASTLE_CARAVAN_COMMISSION);
-    expect(getRacialFriendliness('pandaren', 'gnome', neutralComm.state.racialHatred)).toBe(5);
-
-    // If Neutral becomes hostile to Gnome (< 0), Gnome refuses commissioning too
-    const hostileNeutralState: GameState = {
-      ...neutralNearGnomeState,
-      racialHatred: { 'pandaren->gnome': -10, 'gnome->pandaren': -10 },
-    };
-    expect(getAccessibleGoblinCaravanCastles(hostileNeutralState, 'player')).toHaveLength(0);
-
-    // Non-gnome Alliance faction (human) uses Mercenary Camp instead of Neutral castle commissioning
-    const allianceNearGnomeState: GameState = {
-      ...hordeGnomeState,
-      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'gnome' },
-    };
-    expect(getAccessibleGoblinCaravanCastles(allianceNearGnomeState, 'player')).toHaveLength(0);
+    expect(getAccessibleGoblinCaravanCastles(hordeAtBilgewater, 'player')).toHaveLength(1);
+    const hordeComm = recruitCaravanAtGoblinCastle(hordeAtBilgewater, partnerCastle);
+    expect(hordeComm.recruitedUnit?.isCaravan).toBe(true);
+    expect(hordeComm.state.gold.enemy).toBe(10 + GOBLIN_CASTLE_CARAVAN_COMMISSION);
   });
 });

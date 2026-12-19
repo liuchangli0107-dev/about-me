@@ -145,7 +145,8 @@ export type MapPresetId =
   | 'six-kingdoms'
   | 'mercenary-citadel'
   | 'eight-realms'
-  | 'sixteen-castles';
+  | 'sixteen-castles'
+  | 'azeroth-grand-war';
 
 export interface MapPresetDef {
   readonly id: MapPresetId;
@@ -865,6 +866,119 @@ function buildSixteenCastlesAsciiRows(): readonly string[] {
   return grid.map((row) => row.join(''));
 }
 
+/**
+ * 建構「艾澤拉斯全種族大戰」56×38（2,128 格）21 城全種族超大型戰場：
+ * - 7×3 均勻配置 21 座等邊三角形 3 格城堡（支援全 21 大種族同場參戰！每座皆可升至 Lv7）
+ * - 三大生態帶：北裂境冰原（雪原＋山嶺）、中央核心大陸（森林／丘陵／雙大河石橋）、南方奧丹姆大沙漠（沙漠＋峽谷山脈）
+ * - 21 座 2 格城鎮、42 座 1 格村落（滿編 21 人局人均 1 鎮 2 村）、6 座遠古神殿、12 座中立傭兵營地與 12 座對稱野怪巢穴
+ */
+function buildAzerothGrandWarAsciiRows(): readonly string[] {
+  const cols = 56;
+  const rows = 38;
+  const grid: string[][] = Array.from({ length: rows }, (_, r) =>
+    Array.from({ length: cols }, () => (r <= 10 ? 'S' : r >= 27 ? 'D' : 'G')),
+  );
+  const setTile = (c: number, r: number, ch: string) => {
+    if (c >= 0 && c < cols && r >= 0 && r < rows) {
+      grid[r][c] = ch;
+    }
+  };
+
+  // 7×3 = 21 座城堡基準點（偶數欄 c 確保 (c,r), (c,r+1), (c+1,r) 為嚴格等邊三角形）
+  const castleCols = [2, 10, 18, 26, 34, 42, 50] as const;
+  const castleRows = [3, 18, 33] as const;
+
+  const isNearCastle = (c: number, r: number, pad = 2): boolean =>
+    castleCols.some((cc) =>
+      castleRows.some((cr) => Math.abs(c - cc) <= pad && Math.abs(r - cr) <= pad),
+    );
+
+  // 1. 貫穿大陸的南北兩道大河（row 12 與 row 25）＋石橋通道（每座城堡縱軸皆設石橋）
+  for (let c = 0; c < cols; c++) {
+    setTile(c, 12, 'R');
+    setTile(c, 25, 'R');
+  }
+  for (const bc of castleCols) {
+    setTile(bc, 12, 'B');
+    setTile(bc + 1, 12, 'B');
+    setTile(bc, 25, 'B');
+    setTile(bc + 1, 25, 'B');
+  }
+
+  // 2. 自然森林、丘陵與點綴山脈（嚴格避開城堡周邊 2 格與河道）
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (grid[r][c] === 'R' || grid[r][c] === 'B') continue;
+      if (isNearCastle(c, r, 2)) continue;
+      const h = (c * 17 + r * 31 + (c ^ r) * 7) % 23;
+      if (r <= 10) {
+        if (h === 0 || h === 7) grid[r][c] = 'F';
+        else if (h === 3 || h === 11) grid[r][c] = 'H';
+        else if (h === 19 && r >= 2 && r <= 7 && c % 4 === 0) grid[r][c] = 'X';
+      } else if (r >= 27) {
+        if (h === 2 || h === 9) grid[r][c] = 'H';
+        else if (h === 17 && r >= 30 && r <= 35 && c % 4 === 0) grid[r][c] = 'X';
+      } else {
+        if (h === 0 || h === 5 || h === 12 || h === 18) grid[r][c] = 'F';
+        else if (h === 2 || h === 8 || h === 15) grid[r][c] = 'H';
+        else if (h === 21 && (r === 17 || r === 20) && (c === 7 || c === 23 || c === 39)) {
+          grid[r][c] = 'X';
+        }
+      }
+    }
+  }
+
+  // 3. 21 座 2 格商業城鎮（人均 1 鎮）與 42 座 1 格村落（人均 2 村）— 嚴格互不相鄰
+  for (const cc of castleCols) {
+    for (const tr of [8, 15, 29] as const) {
+      setTile(cc + 2, tr, 'T');
+      setTile(cc + 3, tr, 'T');
+    }
+    for (const vr of [2, 6, 18, 22, 32, 36] as const) {
+      setTile(cc + 4, vr, 'V');
+    }
+  }
+
+  // 4. 6 座遠古神殿（A）、12 座中立傭兵營地（M）與 12 座對稱荒越野怪巢穴（L）
+  const shrines: readonly [number, number][] = [
+    [6, 10], [26, 10], [46, 10],
+    [6, 27], [26, 27], [46, 27],
+  ];
+  for (const [sc, sr] of shrines) {
+    setTile(sc, sr, 'A');
+  }
+
+  const mercCamps: readonly [number, number][] = [
+    [10, 10], [18, 10], [34, 10], [42, 10],
+    [14, 14], [30, 14], [14, 21], [30, 21],
+    [10, 27], [18, 27], [34, 27], [42, 27],
+  ];
+  for (const [mc, mr] of mercCamps) {
+    setTile(mc, mr, 'M');
+  }
+
+  const lairs: readonly [number, number][] = [
+    [14, 11], [30, 11], [46, 11],
+    [6, 13], [22, 13], [38, 13], [52, 13],
+    [6, 24], [22, 24], [38, 24], [52, 24],
+    [30, 26],
+  ];
+  for (const [lc, lr] of lairs) {
+    setTile(lc, lr, 'L');
+  }
+
+  // 5. 最後壓印 7×3 = 21 座等邊三角形 3 格城堡（確保所有出生點周圍安全暢通）
+  for (const cc of castleCols) {
+    for (const cr of castleRows) {
+      setTile(cc, cr, 'C');
+      setTile(cc, cr + 1, 'C');
+      setTile(cc + 1, cr, 'C');
+    }
+  }
+
+  return grid.map((row) => row.join(''));
+}
+
 export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
   'classic-river': {
     id: 'classic-river',
@@ -1360,6 +1474,44 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       { col: 44, row: 27 },
     ],
   },
+  'azeroth-grand-war': {
+    id: 'azeroth-grand-war',
+    name: '艾澤拉斯全種族大戰',
+    sizeLabel: '56×38 · 21城全族',
+    castleCount: 21,
+    description: '2,128 格史詩全種族超大型大陸！7×3 均勻配置 21 座城堡（支援聯盟 8＋部落 8＋中立 5 全 21 種族同場開戰！），橫跨北裂境雪原、中央林河石橋與南方奧丹姆沙漠，含 21 鎮、42 村、6 神殿、12 傭兵營地與 12 座野怪巢穴。',
+    asciiRows: buildAzerothGrandWarAsciiRows(),
+    westStarters: [
+      { col: 2, row: 3 },
+      { col: 3, row: 3 },
+      { col: 3, row: 4 },
+    ],
+    eastStarters: [
+      { col: 50, row: 33 },
+      { col: 51, row: 33 },
+      { col: 51, row: 32 },
+    ],
+    northWestStarters: [
+      { col: 2, row: 3 },
+      { col: 3, row: 3 },
+      { col: 3, row: 4 },
+    ],
+    northEastStarters: [
+      { col: 50, row: 3 },
+      { col: 51, row: 3 },
+      { col: 51, row: 4 },
+    ],
+    southWestStarters: [
+      { col: 2, row: 33 },
+      { col: 3, row: 33 },
+      { col: 3, row: 32 },
+    ],
+    southEastStarters: [
+      { col: 50, row: 33 },
+      { col: 51, row: 33 },
+      { col: 51, row: 32 },
+    ],
+  },
 };
 
 export const MAP_PRESET_IDS: readonly MapPresetId[] = [
@@ -1374,6 +1526,7 @@ export const MAP_PRESET_IDS: readonly MapPresetId[] = [
   'mercenary-citadel',
   'eight-realms',
   'sixteen-castles',
+  'azeroth-grand-war',
 ] as const;
 
 export function getMapPreset(id: MapPresetId): MapPresetDef {
@@ -1415,14 +1568,14 @@ export function countMapCastles(map: GameMap): number {
 }
 
 /**
- * 取得地圖可容納的最多玩家人數（不得大於地圖城堡數量，上限 16、下限 2）。
+ * 取得地圖可容納的最多玩家人數（不得大於地圖城堡數量，上限 21、下限 2）。
  */
 export function getMapMaxPlayers(mapOrPreset: GameMap | MapPresetId): number {
   const castles =
     typeof mapOrPreset === 'string'
       ? MAP_PRESETS[mapOrPreset].castleCount
       : countMapCastles(mapOrPreset);
-  return Math.max(2, Math.min(16, castles));
+  return Math.max(2, Math.min(21, castles));
 }
 
 /**

@@ -68,6 +68,11 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
     side14: { border: 'border-fuchsia-500/35', headerBg: 'bg-fuchsia-950/35', title: 'text-fuchsia-300' },
     side15: { border: 'border-slate-400/35', headerBg: 'bg-slate-800/60', title: 'text-slate-200' },
     side16: { border: 'border-yellow-600/40', headerBg: 'bg-yellow-950/40', title: 'text-yellow-300' },
+    side17: { border: 'border-amber-400/40', headerBg: 'bg-amber-950/45', title: 'text-amber-200' },
+    side18: { border: 'border-emerald-400/40', headerBg: 'bg-emerald-950/45', title: 'text-emerald-200' },
+    side19: { border: 'border-rose-500/40', headerBg: 'bg-rose-950/45', title: 'text-rose-200' },
+    side20: { border: 'border-sky-300/40', headerBg: 'bg-sky-950/45', title: 'text-sky-100' },
+    side21: { border: 'border-violet-400/40', headerBg: 'bg-violet-950/45', title: 'text-violet-200' },
   };
 
   const renderSideTable = (side: PlayableFactionId) => {

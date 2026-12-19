@@ -42,6 +42,11 @@ export const DEFAULT_SIDE_CONTROL: SideControlMap = {
   side14: 'ai',
   side15: 'ai',
   side16: 'ai',
+  side17: 'ai',
+  side18: 'ai',
+  side19: 'ai',
+  side20: 'ai',
+  side21: 'ai',
 };
 
 export function normalizeSideControl(

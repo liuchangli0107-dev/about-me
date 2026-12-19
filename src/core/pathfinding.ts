@@ -30,7 +30,12 @@ export type PlayableFactionId =
   | 'side13'
   | 'side14'
   | 'side15'
-  | 'side16';
+  | 'side16'
+  | 'side17'
+  | 'side18'
+  | 'side19'
+  | 'side20'
+  | 'side21';
 
 export type FactionId = PlayableFactionId | 'creep';
 
@@ -51,9 +56,14 @@ export const ALL_FACTION_IDS: readonly PlayableFactionId[] = [
   'side14',
   'side15',
   'side16',
+  'side17',
+  'side18',
+  'side19',
+  'side20',
+  'side21',
 ] as const;
 
-export const MAX_PLAYER_COUNT = 16;
+export const MAX_PLAYER_COUNT = 21;
 
 export type PlayerCount =
   | 2
@@ -70,7 +80,12 @@ export type PlayerCount =
   | 13
   | 14
   | 15
-  | 16;
+  | 16
+  | 17
+  | 18
+  | 19
+  | 20
+  | 21;
 
 export interface PathUnit {
   readonly id: string;
