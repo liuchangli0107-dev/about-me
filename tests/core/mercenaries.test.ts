@@ -10,6 +10,7 @@ import {
   MAP_PRESET_IDS,
   createMapFromAscii,
   createMapFromPreset,
+  getBuildingMaxHp,
   getMercCampCoords,
 } from '../../src/core/map';
 import {
@@ -23,17 +24,32 @@ import {
   DEFAULT_FACTION_MATCHUP,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
+  MERC_HATRED_PER_CAMP_BREACH,
+  MERC_HATRED_PER_CAMP_CAPTURE,
+  MERC_HATRED_PER_CAMP_SIEGE,
+  MERC_HATRED_PER_UNIT_ATTACK,
+  MERC_HATRED_PER_UNIT_KILL,
   UNIT_TEMPLATES,
+  attackBuilding,
   attackUnit,
+  buildInitialBuildingHp,
   createGameUnit,
   createGoldMap,
   endTurn,
   getAccessibleMercCamps,
+  getBuildingHp,
+  getEffectiveMercenaryCost,
   getFactionIncome,
+  getMercCampOwner,
   getMercCampSpawnHexes,
+  getMercHatred,
+  getMercenaryUnitCombatHatredBonus,
   hireMercenary,
+  isSiegeableBuilding,
+  moveUnit,
   type GameState,
 } from '../../src/core/state';
+import { loadSoundEnabled } from '../../src/utils/soundEffects';
 
 function makeMercState(overrides: Partial<GameState>): GameState {
   const map = overrides.map ?? createMapFromAscii(['GGGGGG', 'GGMGGG', 'GGGGGG']);
@@ -59,7 +75,7 @@ function makeMercState(overrides: Partial<GameState>): GameState {
 }
 
 describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
-  it('places neutral merc-camp hexes on all 11 built-in maps and defines all 9 branches / 23 units', () => {
+  it('places neutral merc-camp hexes on all 11 built-in maps and defines all 9 branches / 24 units (including merc-kodo-caravan)', () => {
     for (const id of MAP_PRESET_IDS) {
       const map = createMapFromPreset(id);
       const camps = getMercCampCoords(map);
@@ -77,7 +93,10 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       'insectoid',
       'dragonflight',
     ]);
-    expect(MERCENARY_TEMPLATE_IDS.length).toBe(23);
+    expect(MERCENARY_TEMPLATE_IDS.length).toBe(24);
+    expect(MERCENARY_TEMPLATE_IDS).toContain('merc-kodo-caravan');
+    expect(UNIT_TEMPLATES['merc-kodo-caravan'].mercBranch).toBe('goblin');
+    expect(UNIT_TEMPLATES['merc-kodo-caravan'].isCaravan).toBe(true);
 
     for (const tplId of MERCENARY_TEMPLATE_IDS) {
       const tpl = UNIT_TEMPLATES[tplId];
@@ -258,5 +277,149 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     expect(res.state.units.find((u) => u.id === 'e-side')?.hp).toBeLessThan(30);
     expect(res.state.units.find((u) => u.id === 'e-far')?.hp).toBe(30);
     expect(res.state.log.some((l) => l.includes('吐息濺射'))).toBe(true);
+  });
+
+  it('gives merc-camps 45 HP to siege/capture for a 25% hire discount, raises Mercenary Hatred on attacks, and defaults sound to OFF', () => {
+    // 0. Sound effects strictly default to OFF
+    expect(loadSoundEnabled()).toBe(false);
+
+    // 1. Unowned merc-camp initializes with 45 HP and blocks entry until breached
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GPMGMG',
+      'GGGGGG',
+    ].map((r) => r.replace('P', 'G')));
+    const camp1 = { col: 2, row: 1 };
+    const camp2 = { col: 4, row: 1 };
+    const warrior = {
+      ...createGameUnit('p1', 'warrior', 'player', { col: 1, row: 1 }, {
+        alignment: 'neutral',
+      }),
+      weapons: [
+        {
+          id: 'heavy-axe',
+          name: '重斧',
+          damage: 25,
+          strikes: 2,
+          range: 'melee' as const,
+          type: 'blade' as const,
+        },
+      ],
+    };
+    const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 2 }, {
+      alignment: 'neutral',
+    });
+
+    let state = makeMercState({
+      map,
+      units: [warrior, enemy],
+      buildingHp: buildInitialBuildingHp(map),
+      mercCampOwners: {},
+      mercHatred: {},
+      gold: createGoldMap({ player: 100, enemy: 100 }),
+    });
+
+    expect(getBuildingMaxHp('merc-camp')).toBe(45);
+    expect(getBuildingHp(state, camp1)).toBe(45);
+    expect(isSiegeableBuilding(state, camp1)).toBe(true);
+    expect(moveUnit(state, 'p1', camp1).moved).toBe(false);
+
+    // 2. Siege & breach camp1 -> HP drops to 0 and Mercenary Guild hatred rises (+12 siege + 8 breach = +20)
+    const siegeRes = attackBuilding(state, 'p1', camp1, 'heavy-axe', createFixedRng([0.1]));
+    expect(siegeRes.attacked).toBe(true);
+    expect(siegeRes.breached).toBe(true);
+    expect(siegeRes.remainingHp).toBe(0);
+    expect(getMercHatred(siegeRes.state, 'player')).toBe(
+      MERC_HATRED_PER_CAMP_SIEGE + MERC_HATRED_PER_CAMP_BREACH,
+    );
+
+    // Next turn: march onto breached camp1 to capture it -> restores 45 HP, raises hatred +10 (total 30)
+    state = endTurn(endTurn(siegeRes.state));
+    const capRes = moveUnit(state, 'p1', camp1);
+    expect(capRes.moved).toBe(true);
+    expect(capRes.capturedMercCamp).toBe(true);
+    expect(getMercCampOwner(capRes.state, camp1)).toBe('player');
+    expect(getBuildingHp(capRes.state, camp1)).toBe(45);
+    expect(getMercHatred(capRes.state, 'player')).toBe(
+      MERC_HATRED_PER_CAMP_SIEGE + MERC_HATRED_PER_CAMP_BREACH + MERC_HATRED_PER_CAMP_CAPTURE,
+    );
+    state = capRes.state;
+
+    // 3. Owned camp1 grants 25% discount (75折) even without adjacent unit; enemy cannot hire from player's camp1
+    const baseDragonCost = UNIT_TEMPLATES['merc-dragon-red'].cost;
+    const ownedDragonCost = getEffectiveMercenaryCost('merc-dragon-red', true, getMercHatred(state, 'player'));
+    const neutralDragonCost = getEffectiveMercenaryCost('merc-dragon-red', false, 0);
+    const hatedNeutralCost = getEffectiveMercenaryCost(
+      'merc-dragon-red',
+      false,
+      getMercHatred(state, 'player'),
+    );
+    expect(ownedDragonCost).toBeLessThan(neutralDragonCost);
+    expect(ownedDragonCost).toBe(Math.round(baseDragonCost * 0.75));
+    expect(hatedNeutralCost).toBeGreaterThan(neutralDragonCost);
+
+    // Move warrior away from camp1; player can STILL hire from owned camp1 at discounted price!
+    state = endTurn(endTurn(state));
+    const movedAway = moveUnit(state, 'p1', { col: 0, row: 0 });
+    expect(movedAway.moved).toBe(true);
+    expect(getAccessibleMercCamps(movedAway.state, 'player')).toContainEqual(camp1);
+    expect(getAccessibleMercCamps(movedAway.state, 'enemy')).not.toContainEqual(camp1);
+
+    const goldBeforeHire = movedAway.state.gold.player;
+    const hiredDiscount = hireMercenary(movedAway.state, 'merc-dragon-red', camp1);
+    expect(hiredDiscount.recruitedUnit).not.toBeNull();
+    expect(hiredDiscount.state.gold.player).toBe(goldBeforeHire - ownedDragonCost);
+
+    // Save/Load preserves mercCampOwners & mercHatred
+    const saved = parseGameSave(serializeGameSave(hiredDiscount.state, true));
+    expect(saved.ok).toBe(true);
+    if (saved.ok) {
+      expect(getMercCampOwner(saved.payload.state, camp1)).toBe('player');
+      expect(getMercHatred(saved.payload.state, 'player')).toBe(30);
+    }
+
+    // 4. Attacking & killing an enemy mercenary raises Mercenary Hatred (+8 attack + 7 kill = +15)
+    //    and mercenaries gain vengeance combat bonus against high-hatred factions (+5% per 20 hatred)
+    const enemyMerc = createGameUnit('e-merc', 'merc-murloc-swarm', 'enemy', { col: 3, row: 1 }, {
+      hp: 5,
+    });
+    const attackerNearMerc = createGameUnit('p-atk', 'warrior', 'player', { col: 2, row: 1 });
+    const hatredState: GameState = {
+      ...hiredDiscount.state,
+      units: [attackerNearMerc, enemyMerc, enemy],
+      mercHatred: { player: 60 },
+      activeFaction: 'player',
+      winner: null,
+    };
+
+    // At 60 hatred, enemyMerc gets +15% vengeance bonus fighting player!
+    expect(getMercenaryUnitCombatHatredBonus(hatredState, enemyMerc, attackerNearMerc)).toBe(15);
+    const predWithHatred = predictCombat({
+      attacker: enemyMerc,
+      defender: attackerNearMerc,
+      attackerWeapon: enemyMerc.weapons[0],
+      attackerDefense: 40,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerMercHatredBonus: getMercenaryUnitCombatHatredBonus(
+        hatredState,
+        enemyMerc,
+        attackerNearMerc,
+      ),
+    });
+    expect(predWithHatred.attacker.mercHatredBonus).toBe(15);
+
+    const killMercRes = attackUnit(
+      hatredState,
+      'p-atk',
+      'e-merc',
+      attackerNearMerc.weapons[0].id,
+      createFixedRng([0.01]),
+    );
+    expect(killMercRes.resolution?.defenderKilled).toBe(true);
+    expect(getMercHatred(killMercRes.state, 'player')).toBe(
+      60 + MERC_HATRED_PER_UNIT_ATTACK + MERC_HATRED_PER_UNIT_KILL,
+    );
+    expect(getMercCampOwner(killMercRes.state, camp2)).toBeUndefined();
   });
 });

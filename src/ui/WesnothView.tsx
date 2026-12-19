@@ -14,7 +14,11 @@ import {
   type Weapon,
 } from '../core/combat';
 import {
+  FACTION_PRESETS,
+  IRRECONCILABLE_FEUD,
   RACES,
+  getFriendlinessStatusLabel,
+  getRacialFriendliness,
   getUnitMoveCost,
   getUnitTerrainDefense,
   type FactionPresetId,
@@ -63,6 +67,7 @@ import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
   MAX_UNIT_LEVEL,
+  MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   PROMOTION_LEVEL,
   advanceUnit,
   attackBuilding,
@@ -75,12 +80,18 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getActiveSides,
   getBuildingHp,
   getBuildingUpgradeInfo,
+  getCaravanTradeOptions,
   getFactionIncome,
+  getMercCampOwner,
   getMercCampSpawnHexes,
+  getMercHatred,
+  getMercHatredStatusLabel,
+  getMercenaryUnitCombatHatredBonus,
   getMinRecruitCost,
   getPromotionCost,
   getRecruitableCastleHexes,
@@ -91,10 +102,13 @@ import {
   hireMercenary,
   isSiegeableBuilding,
   isUnownedBuilding,
+  mediateWithCastle,
   moveUnit,
+  recruitCaravanAtGoblinCastle,
   recruitUnit,
   subjugateCreep,
   toggleFogOfWar,
+  tradeWithCastle,
   undoLastAction,
   upgradeBuilding,
   waitUnit,
@@ -116,6 +130,11 @@ import {
 import { renderHexGrid, type HexRenderOptions } from '../renderer/hexRenderer';
 import LoginCard from '../components/LoginCard';
 import { useAuth } from '../context/AuthContext';
+import {
+  loadSoundEnabled,
+  playSoundEffect,
+  saveSoundEnabled,
+} from '../utils/soundEffects';
 import {
   deleteCloudSlot,
   fetchCloudSaves,
@@ -157,6 +176,9 @@ const WesnothView: React.FC = () => {
     ...DEFAULT_SIDE_CONTROL,
   });
   const [aiSpeedMs, setAiSpeedMs] = useState<number>(420);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
+    loadSoundEnabled(),
+  );
   const [aiStepTick, setAiStepTick] = useState<number>(0);
   const [factionDraft, setFactionDraft] = useState<
     Record<PlayableFactionId, FactionPresetId>
@@ -674,6 +696,7 @@ const WesnothView: React.FC = () => {
     if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
       return;
     }
+    playSoundEffect('turnEnd', soundEnabled);
     aiProcessedRef.current.clear();
     const next = endTurn(gameState);
     setHistory((prev) => commitState(prev, next));
@@ -991,6 +1014,19 @@ const WesnothView: React.FC = () => {
     [accessibleMercCamps],
   );
 
+  const accessibleGoblinCaravanCastles = useMemo(
+    () =>
+      gameState.winner === null && !isAiTurn
+        ? getAccessibleGoblinCaravanCastles(gameState, gameState.activeFaction)
+        : [],
+    [gameState, isAiTurn],
+  );
+
+  const goblinCaravanCastleKeys = useMemo(
+    () => new Set(accessibleGoblinCaravanCastles.map((c) => hexKey(c.castleCoord))),
+    [accessibleGoblinCaravanCastles],
+  );
+
   const readyUnits = useMemo(
     () =>
       gameState.units.filter(
@@ -1008,6 +1044,19 @@ const WesnothView: React.FC = () => {
     }
     return ids;
   }, [gameState]);
+
+  const selectedCaravanTradeOptions = useMemo(() => {
+    if (
+      !selectedUnit ||
+      !selectedUnit.isCaravan ||
+      selectedUnit.hasAttacked ||
+      isAiTurn ||
+      gameState.winner !== null
+    ) {
+      return [];
+    }
+    return getCaravanTradeOptions(gameState, selectedUnit);
+  }, [gameState, selectedUnit, isAiTurn]);
 
   const centerCameraOnCoord = useCallback(
     (coord: OffsetCoord) => {
@@ -1276,11 +1325,13 @@ const WesnothView: React.FC = () => {
       activeFaction: gameState.activeFaction,
       villageOwners: gameState.villageOwners,
       castleOwners: gameState.castleOwners,
+      mercCampOwners: gameState.mercCampOwners,
       castleLevels: gameState.castleLevels,
       buildingHp: gameState.buildingHp,
       lairTerritories: gameState.lairTerritories,
       siegeableBuildingKeys,
       recruitableCastleKeys,
+      goblinCaravanCastleKeys,
       accessibleMercCampKeys,
       hoveredHex,
       selectedUnitId,
@@ -1311,6 +1362,7 @@ const WesnothView: React.FC = () => {
     gameState.buildingHp,
     gameState.lairTerritories,
     siegeableBuildingKeys,
+    goblinCaravanCastleKeys,
     accessibleMercCampKeys,
     hoveredHex,
     selectedUnitId,
@@ -1441,6 +1493,7 @@ const WesnothView: React.FC = () => {
 
       // 2. Clicking an active-faction unit selects/toggles it
       if (clickedUnit.faction === gameState.activeFaction) {
+        playSoundEffect('select', soundEnabled);
         setSelectedUnitId((prev) => (prev === clickedUnit.id ? null : clickedUnit.id));
         return;
       }
@@ -1457,6 +1510,7 @@ const WesnothView: React.FC = () => {
     ) {
       const siegeRes = attackBuilding(gameState, selectedUnit.id, picked);
       if (siegeRes.attacked) {
+        playSoundEffect(siegeRes.breached ? 'capture' : 'siege', soundEnabled);
         pushAttackLunge(selectedUnit.id, selectedUnit.position, picked);
         pushFloatingText(
           picked,
@@ -1473,9 +1527,15 @@ const WesnothView: React.FC = () => {
       const fromPos = selectedUnit.position;
       const result = moveUnit(gameState, selectedUnit.id, picked);
       if (result.moved) {
+        playSoundEffect(
+          result.capturedVillage || result.capturedMercCamp ? 'capture' : 'move',
+          soundEnabled,
+        );
         pushMoveTween(selectedUnit.id, fromPos, picked);
         if (result.capturedVillage) {
           pushFloatingText(picked, '🏴 佔領!', '#4ade80');
+        } else if (result.capturedMercCamp) {
+          pushFloatingText(picked, '⛺ 佔領75折!', '#34d399', -8, 1100);
         }
         setHistory((prev) => commitState(prev, result.state));
         return;
@@ -1495,6 +1555,12 @@ const WesnothView: React.FC = () => {
       setSelectedBuildingCoord(null);
       setRecruitCastle(null);
       setActiveMercCamp(picked);
+      return;
+    }
+
+    // 4.6 Horde player clicking an adjacent Goblin castle directly commissions a Kodo Caravan
+    if (goblinCaravanCastleKeys.has(hexKey(picked))) {
+      handleHordeRecruitGoblinCaravan(picked);
       return;
     }
 
@@ -1530,6 +1596,7 @@ const WesnothView: React.FC = () => {
   ) => {
     const res = recruitUnit(gameState, templateId, castleCoord);
     if (res.recruitedUnit) {
+      playSoundEffect('recruit', soundEnabled);
       setHistory((prev) => commitState(prev, res.state));
       setSelectedUnitId(res.recruitedUnit.id);
       setRecruitCastle(null);
@@ -1543,11 +1610,74 @@ const WesnothView: React.FC = () => {
   ) => {
     const res = hireMercenary(gameState, templateId, campCoord, spawnCoord);
     if (res.recruitedUnit) {
+      playSoundEffect('recruit', soundEnabled);
       pushFloatingText(spawnCoord, `⛺ ${res.recruitedUnit.name}`, '#fbbf24');
       setHistory((prev) => commitState(prev, res.state));
       setSelectedUnitId(res.recruitedUnit.id);
       setActiveMercCamp(null);
       setSaveNotice(`⛺ 已僱傭中立傭兵「${res.recruitedUnit.name}」！`);
+    }
+  };
+
+  const handleCaravanTrade = (unitId: string, targetCastleCoord: OffsetCoord) => {
+    const res = tradeWithCastle(gameState, unitId, targetCastleCoord);
+    if (res.traded) {
+      playSoundEffect('recruit', soundEnabled);
+      pushFloatingText(
+        targetCastleCoord,
+        `🐪 +${res.goldEarned}G${res.friendlinessGain > 0 ? ` 🤝+${res.friendlinessGain}` : ''}`,
+        '#fde047',
+        -10,
+        1300,
+      );
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(
+        `🐪 主城貿易完成！獲得 +${res.goldEarned}G${res.friendlinessGain > 0 ? `，跨勢力友好度 +${res.friendlinessGain}` : ''}！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleCaravanMediate = (unitId: string, targetCastleCoord: OffsetCoord) => {
+    const res = mediateWithCastle(gameState, unitId, targetCastleCoord);
+    if (res.mediated && res.pact) {
+      playSoundEffect('capture', soundEnabled);
+      pushFloatingText(
+        targetCastleCoord,
+        `🕊️ 外交協調 (-${res.costPaid}G)`,
+        '#7dd3fc',
+        -10,
+        1300,
+      );
+      setHistory((prev) => commitState(prev, res.state));
+      const feudNames = res.pact.feudRaces.map((r) => RACES[r].name).join('／');
+      setSaveNotice(
+        `🕊️ 外交協調成立！擊殺【${feudNames}】單位可提升雙方友好度 +${MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN}！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleHordeRecruitGoblinCaravan = (castleCoord: OffsetCoord) => {
+    const res = recruitCaravanAtGoblinCastle(gameState, castleCoord);
+    if (res.recruitedUnit) {
+      playSoundEffect('recruit', soundEnabled);
+      pushFloatingText(
+        res.recruitedUnit.position,
+        `🐪 科多獸商隊`,
+        '#fdba74',
+        -10,
+        1200,
+      );
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(res.recruitedUnit.id);
+      setSaveNotice(
+        `🐪 已於地精城堡花費 ${res.costPaid}G 招募科多獸商隊（地精獲得 +${res.goblinCommission}G 分潤）！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -1564,6 +1694,13 @@ const WesnothView: React.FC = () => {
       weapon.id,
     );
     if (atkBefore && defBefore && result.resolution) {
+      if (result.state.winner !== null) {
+        playSoundEffect('victory', soundEnabled);
+      } else if (result.leveledUpUnitIds.length > 0) {
+        playSoundEffect('levelUp', soundEnabled);
+      } else {
+        playSoundEffect('attack', soundEnabled);
+      }
       pushAttackLunge(atkBefore.id, atkBefore.position, defBefore.position);
       if (result.resolution.defenderKilled) {
         pushFloatingText(defBefore.position, `💀 -${result.resolution.totalDamageToDefender}`, '#fb7185');
@@ -1745,6 +1882,14 @@ const WesnothView: React.FC = () => {
             <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-yellow-500/15 text-yellow-200 border border-yellow-500/35">
               🪙 {activeGold}G（+{activeIncome.totalIncome}/回合 · {activeIncome.villageCount}村{activeIncome.townCount > 0 ? ` ${activeIncome.townCount}鎮` : ''}）
             </span>
+            {getMercHatred(gameState, gameState.activeFaction) > 0 && (
+              <span
+                className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-orange-500/15 text-orange-200 border border-orange-400/45"
+                title="攻擊傭兵營地或傭兵單位會提升傭兵集團仇恨值：中立營地溢價（最高 +50%）且傭兵交戰獲得復仇加成（最高 +25%）"
+              >
+                🔥 傭兵仇恨 {getMercHatred(gameState, gameState.activeFaction)}（{getMercHatredStatusLabel(getMercHatred(gameState, gameState.activeFaction))}）
+              </span>
+            )}
             <span className="text-xs font-mono text-slate-400">
               {activeSides
                 .map(
@@ -1760,6 +1905,43 @@ const WesnothView: React.FC = () => {
                 </span>
               )}
             </span>
+            {/* Live Diplomacy / Friendliness Strip for active side */}
+            {activeSides.length >= 2 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                <span className="text-slate-400">🤝外交:</span>
+                {activeSides
+                  .filter((side) => side !== gameState.activeFaction)
+                  .slice(0, 5)
+                  .map((otherSide) => {
+                    const myRace = FACTION_PRESETS[gameState.factions[gameState.activeFaction]].raceId;
+                    const otherRace = FACTION_PRESETS[gameState.factions[otherSide]].raceId;
+                    const rel = getRacialFriendliness(
+                      myRace,
+                      otherRace,
+                      gameState.racialHatred,
+                    );
+                    const isFeud = rel <= IRRECONCILABLE_FEUD;
+                    return (
+                      <span
+                        key={otherSide}
+                        title={`${RACES[myRace].name} ↔ ${RACES[otherRace].name}：${rel > 0 ? `+${rel}` : rel}（${getFriendlinessStatusLabel(rel)}）`}
+                        className={`px-1.5 py-0.5 rounded border ${
+                          isFeud
+                            ? 'bg-rose-950/90 text-rose-200 border-rose-500/70 font-bold'
+                            : rel < 0
+                              ? 'bg-orange-950/50 text-orange-200 border-orange-500/40'
+                              : rel === 0
+                                ? 'bg-slate-800 text-slate-300 border-slate-600'
+                                : 'bg-emerald-950/60 text-emerald-200 border-emerald-500/45'
+                        }`}
+                      >
+                        {FACTION_SHORT_LABELS[otherSide]} {rel > 0 ? `+${rel}` : rel}
+                        {isFeud ? '世仇' : ''}
+                      </span>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1864,6 +2046,25 @@ const WesnothView: React.FC = () => {
                 })}
               </select>
             </label>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                saveSoundEnabled(next);
+                if (next) {
+                  playSoundEffect('select', true);
+                }
+              }}
+              title="切換戰棋音效（預設關閉）"
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                soundEnabled
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/50'
+                  : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600'
+              }`}
+            >
+              {soundEnabled ? '🔊 音效：開' : '🔇 音效：關'}
+            </button>
             <button
               type="button"
               onClick={handleToggleFogOfWar}
@@ -2097,25 +2298,196 @@ const WesnothView: React.FC = () => {
             );
           })()}
 
-        {/* Ogre Racial Subjugation Banner: Recruit adjacent wild Forest Troll Berserker */}
+        {/* Active Diplomatic Mediation Pacts Banner */}
+        {!isAiTurn &&
+          gameState.winner === null &&
+          (gameState.mediationPacts ?? []).some(
+            (p) => p.initiatorFaction === gameState.activeFaction,
+          ) && (
+            <div className="mb-3 px-4 py-2.5 rounded-xl bg-sky-950/55 border border-sky-400/50 space-y-1 text-xs">
+              {(gameState.mediationPacts ?? [])
+                .filter((p) => p.initiatorFaction === gameState.activeFaction)
+                .map((pact) => {
+                  const curRel = getRacialFriendliness(
+                    pact.initiatorRace,
+                    pact.targetRace,
+                    gameState.racialHatred,
+                  );
+                  const feudNames = pact.feudRaces
+                    .map((r) => RACES[r].name)
+                    .join('／');
+                  return (
+                    <div
+                      key={pact.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-sky-100"
+                    >
+                      <span>
+                        <strong className="text-sky-300">🕊️ 外交協調任務</strong>：擊殺
+                        <strong className="text-rose-300 mx-1">【{feudNames}】</strong>
+                        單位以提升與
+                        <strong className="text-amber-200 mx-1">
+                          {getSideLabel(gameState, pact.targetFaction)}
+                        </strong>
+                        友好度（每次 +{MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN}）
+                      </span>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-sky-200 border border-sky-500/40">
+                        目前友好 {curRel} → 達 0 開放貿易（已擊殺 {pact.killsCompleted}）
+                      </span>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+
+        {/* Neutral -> Gnome Castle Caravan Commission Banner */}
+        {!isAiTurn &&
+          gameState.winner === null &&
+          accessibleGoblinCaravanCastles.length > 0 && (
+            <div className="mb-3 px-4 py-2.5 rounded-xl bg-orange-950/50 border border-orange-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-orange-100">
+                <span className="font-bold text-orange-300">
+                  🐪 地精（gnome）城堡商隊委託（中立種族）
+                </span>
+                <span className="ml-2 text-slate-200">
+                  中立單位已抵達地精城堡旁，可花費{' '}
+                  <strong className="text-amber-300 font-mono">
+                    {accessibleGoblinCaravanCastles[0].cost}G
+                  </strong>{' '}
+                  招募「科多獸商隊」（免維持費；地精獲得{' '}
+                  <strong className="text-emerald-300 font-mono">
+                    +{accessibleGoblinCaravanCastles[0].goblinCommission}G
+                  </strong>{' '}
+                  金幣分潤且雙方友好 +5）！
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {accessibleGoblinCaravanCastles.map((opt) => {
+                  const canAfford =
+                    activeGold >= opt.cost && opt.spawnHexes.length > 0;
+                  return (
+                    <button
+                      key={`${opt.castleCoord.col},${opt.castleCoord.row}`}
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() =>
+                        handleHordeRecruitGoblinCaravan(opt.castleCoord)
+                      }
+                      className="px-3.5 py-1.5 rounded-lg font-bold bg-orange-500 hover:bg-orange-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
+                    >
+                      {opt.spawnHexes.length === 0
+                        ? '地精城堡周圍無空位'
+                        : `🐪 招募商隊 (${opt.cost}G · 地精+${opt.goblinCommission}G)`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+        {/* Kodo Caravan Castle Trade & Mediation Action Banner */}
         {selectedUnit &&
           !isAiTurn &&
           gameState.winner === null &&
-          (selectedUnit.race === 'ogre' || Boolean(selectedUnit.affinityRaces?.includes('ogre'))) &&
+          selectedUnit.isCaravan &&
+          !selectedUnit.hasAttacked && (
+            <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-950/55 border border-amber-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-amber-100">
+                <span className="font-bold text-amber-300">
+                  🐪 科多獸商隊（貿易／外交協調）
+                </span>
+                <span className="ml-2 text-slate-200">
+                  {selectedCaravanTradeOptions.length > 0
+                    ? `已抵達目標主城旁（出發起點 ${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}，已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）！`
+                    : `目前起點 (${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}) · 移動至其他主城旁：友好 ≥ 0 可直接貿易賺金增友，友好 < 0 可付金幣外交協調（已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）。`}
+                </span>
+              </div>
+              {selectedCaravanTradeOptions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedCaravanTradeOptions.map((opt) => {
+                    const feudNames = opt.mediationFeudRaces
+                      .map((r) => RACES[r].name)
+                      .join('／');
+                    if (opt.blockedByFeud) {
+                      return (
+                        <button
+                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          type="button"
+                          disabled
+                          className="px-3.5 py-1.5 rounded-lg font-bold bg-rose-950/70 text-rose-300 border border-rose-500/50 cursor-not-allowed"
+                        >
+                          🚫 不可調和世仇(-100)拒絕通商與協調
+                        </button>
+                      );
+                    }
+                    if (opt.canTrade) {
+                      return (
+                        <button
+                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          type="button"
+                          onClick={() =>
+                            handleCaravanTrade(selectedUnit.id, opt.targetCastleCoord)
+                          }
+                          className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow"
+                        >
+                          🐪 貿易 ({opt.targetCastleCoord.col},{opt.targetCastleCoord.row}) +{opt.goldEarned}G
+                          {opt.friendlinessGain > 0 ? ` · 友好+${opt.friendlinessGain}` : ''}
+                        </button>
+                      );
+                    }
+                    if (opt.canMediate) {
+                      const canAfford = activeGold >= opt.mediationCost;
+                      return (
+                        <button
+                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() =>
+                            handleCaravanMediate(selectedUnit.id, opt.targetCastleCoord)
+                          }
+                          className="px-3.5 py-1.5 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
+                        >
+                          🕊️ 友好 {opt.currentFriendliness}&lt;0 不可貿易 · 付 {opt.mediationCost}G 協調（擊殺{feudNames}）
+                        </button>
+                      );
+                    }
+                    if (opt.hasActiveMediationPact) {
+                      return (
+                        <span
+                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          className="px-3 py-1.5 rounded-lg font-bold bg-sky-950/80 text-sky-200 border border-sky-400/50"
+                        >
+                          🕊️ 已協調（友好 {opt.currentFriendliness}）：請擊殺對方世仇【{feudNames}】單位達 0 開放貿易
+                        </span>
+                      );
+                    }
+                    return null;
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+        {/* Troll / Ogre / Rexxar Wild Creep Subjugation Banner */}
+        {selectedUnit &&
+          !isAiTurn &&
+          gameState.winner === null &&
           !selectedUnit.hasAttacked &&
           (() => {
             const targets = gameState.units.filter((u) =>
               canSubjugateCreep(gameState, selectedUnit, u),
             );
             if (targets.length === 0) return null;
+            const isTrollSubjugation = targets[0].typeId === 'forest-troll-berserker';
             return (
               <div className="mb-3 px-4 py-2.5 rounded-xl bg-purple-950/60 border border-purple-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="text-purple-100">
                   <span className="font-bold text-purple-300">
-                    🤝 食人魔（Ogre）血脈招降能力
+                    {isTrollSubjugation
+                      ? '🤝 食人妖（Troll）部族招降能力'
+                      : '🤝 食人魔（Ogre）血脈招降能力'}
                   </span>
                   <span className="ml-2 text-slate-200">
-                    「{selectedUnit.name}」相鄰野怪「森林巨魔狂戰士」，可消耗本回合行動將其招降入隊！
+                    「{selectedUnit.name}」相鄰野怪「{targets[0].name}」，可消耗本回合行動將其招降入隊！
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2197,7 +2569,9 @@ const WesnothView: React.FC = () => {
                         isBuildingTerrain(hoveredTerrain.id)
                           ? isUnownedBuilding(gameState, hoveredHex)
                             ? ` · 無主 ${getBuildingHp(gameState, hoveredHex)}/${getBuildingMaxHp(hoveredTerrain.id)}HP`
-                            : ' · 已佔領'
+                            : hoveredTerrain.id === 'merc-camp'
+                              ? ` · 已佔領(${FACTION_SHORT_LABELS[getMercCampOwner(gameState, hoveredHex) ?? 'player']}·75折)`
+                              : ' · 已佔領'
                           : hoveredTerrain.id === 'lair'
                             ? ` · 不可佔領 · 領域 R${gameState.lairTerritories?.[hexKey(hoveredHex)] ?? 2}`
                             : ''
@@ -2443,6 +2817,16 @@ const WesnothView: React.FC = () => {
             gameState.map,
             modalDefender.position,
           )}
+          attackerMercHatredBonus={getMercenaryUnitCombatHatredBonus(
+            gameState,
+            modalAttacker,
+            modalDefender,
+          )}
+          defenderMercHatredBonus={getMercenaryUnitCombatHatredBonus(
+            gameState,
+            modalDefender,
+            modalAttacker,
+          )}
           timeOfDay={gameState.timeOfDay}
           selectedWeaponId={pendingCombat.weaponId}
           onSelectWeapon={(weaponId) =>
@@ -2552,6 +2936,8 @@ const WesnothView: React.FC = () => {
         <MercenaryCampModal
           faction={gameState.activeFaction}
           campCoord={activeMercCamp}
+          campOwner={getMercCampOwner(gameState, activeMercCamp)}
+          mercHatred={getMercHatred(gameState, gameState.activeFaction)}
           gold={activeGold}
           income={getFactionIncome(gameState, gameState.activeFaction)}
           spawnHexes={getMercCampSpawnHexes(gameState, activeMercCamp)}

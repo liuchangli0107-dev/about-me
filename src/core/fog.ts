@@ -26,6 +26,7 @@ export const BUILDING_VISION_RADIUS: Readonly<Partial<Record<TerrainId, number>>
   castle: 3,
   town: 2,
   village: 2,
+  'merc-camp': 2,
 };
 
 /**
@@ -71,7 +72,7 @@ export function addHexesInRadius(
  * and owned buildings (castles, towns, villages).
  */
 export function computeFactionVisibleHexes(
-  state: Pick<GameState, 'map' | 'units' | 'castleOwners' | 'villageOwners'>,
+  state: Pick<GameState, 'map' | 'units' | 'castleOwners' | 'villageOwners' | 'mercCampOwners'>,
   viewerFaction: PlayableFactionId,
 ): Set<string> {
   const visible = new Set<string>();
@@ -99,6 +100,17 @@ export function computeFactionVisibleHexes(
     const terrainId = getTerrainAt(state.map, coord)?.id;
     if (terrainId === 'town' || terrainId === 'village') {
       addHexesInRadius(state.map, coord, BUILDING_VISION_RADIUS[terrainId] ?? 2, visible);
+    }
+  }
+
+  if (state.mercCampOwners) {
+    for (const [key, owner] of Object.entries(state.mercCampOwners)) {
+      if (owner !== viewerFaction) continue;
+      const [colStr, rowStr] = key.split(',');
+      const coord: OffsetCoord = { col: Number(colStr), row: Number(rowStr) };
+      if (getTerrainAt(state.map, coord)?.id === 'merc-camp') {
+        addHexesInRadius(state.map, coord, BUILDING_VISION_RADIUS['merc-camp'] ?? 2, visible);
+      }
     }
   }
 

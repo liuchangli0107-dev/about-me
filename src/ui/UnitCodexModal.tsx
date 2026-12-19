@@ -18,6 +18,7 @@ import {
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_HERO_TEMPLATE_ID,
   CREEP_LV1_TEMPLATE_IDS,
+  CREEP_OGRE_ELITE_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
   MERCENARY_BRANCHES,
@@ -279,7 +280,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-amber-300">
-                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（食人魔（Ogre）另可招降相鄰野怪「森林巨魔狂戰士」）
+                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（食人魔（Ogre）另可招降相鄰野怪「荒野食人魔」）
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -444,7 +445,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <br />1. <strong>招募優惠</strong>：原混血親和種族招募享 <strong>-{HYBRID_AFFINITY_COST_DISCOUNT}G</strong> 折扣。
           <br />2. <strong>血脈地形天賦</strong>：自動繼承所有原混血種族中的最優移動消耗與最高地形閃避率。
           <br />3. <strong>相鄰共鳴光環（+15%）</strong>：與相鄰 1 格的己方原混血種族單位並肩作戰時，雙方攻防皆獲得 <strong>+15% 傷害加成</strong>。
-          <br />4. <strong>外交仇恨親和</strong>：AI 面對具血脈親和的目標時仇恨值減半；具食人魔血脈的<strong>雷克薩</strong>亦可招降相鄰野怪「森林巨魔狂戰士」。
+          <br />4. <strong>外交仇恨親和</strong>：AI 面對具血脈親和的目標時敵意減半；具食人魔血脈的<strong>雷克薩</strong>亦可招降相鄰野怪「荒野食人魔」。
         </p>
       </div>
 
@@ -520,7 +521,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           ⛺ 中立傭兵營地（Neutral Camp）與每回合維持費規則
         </h4>
         <p className="text-slate-300 leading-relaxed">
-          • <strong>就近僱傭</strong>：全 11 張戰場地圖皆設有中立傭兵營地（地圖編輯器亦可自由放置）；任一勢力只要將單位移動至營地旁（距離 1 格內），點擊營地或頂部「⛺ 傭兵營地」按鈕即可僱傭 9 大中立分支共 23 支特殊兵種。
+          • <strong>中立僱傭 vs 攻城佔領（45 HP · 75 折優惠）</strong>：全 11 張戰場地圖皆設有中立傭兵營地（45 HP，地圖編輯器亦可自由放置）；未佔領時只要單位移至營地旁（距離 1 格內）即可原價僱傭 9 大中立分支共 23 支特殊兵種。若以單位攻破營地 45 HP 並進駐佔領，己方往後可<strong>免駐軍隨時於該營地僱傭並享 75 折優惠（-25%）</strong>，同時提供 2 格戰爭迷霧視野且封鎖敵方使用。
+          <br />• <strong>🔥 傭兵集團仇恨值（0～100）</strong>：攻打／佔領中立傭兵營地或攻擊／擊殺敵方傭兵單位皆會提升傭兵集團對你的仇恨值；仇恨愈高，於其他<strong>未佔領中立營地</strong>僱傭時將加收最高 <strong>+50% 溢價</strong>，且所有傭兵單位與你交戰時將獲得每 20 仇恨 +5%（上限 <strong>+25%</strong>）的復仇傷害加成！
           <br />• <strong>每回合維持費（Upkeep）</strong>：所有傭兵每回合開始自動扣除維持費（1G～6G/回合）；若該勢力金幣不足支付維持費，金幣歸零且己方傭兵該回合士氣低落（傷害與移動力減半）。
           <br />• <strong>三大特色機制</strong>：<strong>✈️ 飛行無視地形</strong>（飛艇、螳螂人、守護巨龍全地形耗 1）、<strong>🐟 群聚加成</strong>（魚人／豺狼人每相鄰 1 友軍 +10% 傷，上限 +40%）、<strong>🐉 吐息範圍攻擊</strong>（四大守護巨龍命中時對鄰格敵軍濺射 40% 傷害）。
         </p>
@@ -575,6 +577,11 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                         ✈️ 飛行
                       </span>
                     )}
+                    {tpl.isCaravan && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/45">
+                        🐪 主城貿易
+                      </span>
+                    )}
                     {tpl.abilities?.map((ab) => (
                       <span
                         key={ab}
@@ -612,6 +619,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
       CREEP_DRAGON_HERO_TEMPLATE_ID,
       CREEP_HERO_TEMPLATE_ID,
       CREEP_ELITE_TEMPLATE_ID,
+      CREEP_OGRE_ELITE_TEMPLATE_ID,
       ...CREEP_LV1_TEMPLATE_IDS,
     ];
     return (
@@ -623,7 +631,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-slate-300 leading-relaxed">
             • <strong>不可佔領</strong>：荒野巢穴不可通行、不可攻城亦不可佔領，每座巢穴場上最多同時存活 3 隻野怪。
             <br />• <strong>定期產怪與領域擴張</strong>：第 2 回合起首次孵化野怪，之後每 3 回合領域半徑向外擴張 +1（初始 R2 → 上限 R6）；R3 起有機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R5 或第 11 回合覺醒特殊野怪英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
-            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>食人魔（Ogre）</strong>與具食人魔血脈的<strong>雷克薩</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
+            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>食人妖（Troll）</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>食人魔（Ogre）</strong>與<strong>雷克薩</strong>限定可招降相鄰的「<strong>荒野食人魔</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
           </p>
         </div>
 
@@ -706,7 +714,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-slate-300 leading-relaxed">
             每回合依序切換「黎明 → 白天 → 黃昏 → 黑夜」：
             <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
-            <br />• <strong>同陣營 AI 不互攻</strong>：聯盟內種族、部落內種族 AI 嚴格不互攻，並可於陣營設定自訂跨種族仇恨值（0～100）。
+            <br />• <strong>🤝 友好度外交（+100 至 -100）、🐪 科多獸商隊貿易與 🕊️ 付費協調</strong>：聯盟內／部落內預設友好度 <strong>+50～0</strong>、<strong>中立種族與其他種族預設為 0</strong>、聯盟↔部落為 <strong>-50 以下</strong>（<strong>-100 為不可調和世仇</strong>）。跨勢力友好度 <strong>≥ 0</strong> 時可派「<strong>科多獸商隊</strong>」於主城貿易賺金並提升友好 <strong>+15</strong>；友好度 <strong>&lt; 0</strong>（非 -100）時<strong>不可貿易</strong>，須由商隊花費 <strong>12G</strong>（對方獲 6G）簽訂外交協調，隨後<strong>擊殺對方的世仇種族單位</strong>每次提升 <strong>+20</strong> 友好度直至開放通商！
+            <br />• <strong>🐪 地精特有科多獸商隊與營地／城堡招募</strong>：<strong>地精（聯盟・諾姆瑞根地精 `gnome`）</strong>可直接在自家城堡生產免維持費科多獸商隊（16G，貿易金幣 +20%）；<strong>除地精外之其他種族（含部落）</strong>須至<strong>地精傭兵營地</strong>招募商隊（部落靠近聯盟地精城堡會遭攻擊）；<strong>中立種族</strong>（友好度 ≥ 0）除傭兵營地外，亦可派單位移至地精（gnome）城堡旁花費 <strong>18G</strong> 委託招募（地精獲得 <strong>+8G</strong> 金幣分潤且雙方友好 +5）。
             <br />• <strong>鏡頭控制</strong>：支援滑鼠滾輪縮放（80%～280%）與右鍵／中鍵／Shift＋左鍵拖曳平移。
             <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製 14 種地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
             <br />• <strong>🏔️ 14 種戰術地形與 11 張主題戰場</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（地精／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並支援北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 11 張地圖。

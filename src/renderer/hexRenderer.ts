@@ -30,11 +30,13 @@ export interface HexRenderOptions {
   readonly activeFaction: FactionId;
   readonly villageOwners: Readonly<Record<string, FactionId>>;
   readonly castleOwners?: Readonly<Record<string, FactionId>>;
+  readonly mercCampOwners?: Readonly<Record<string, FactionId>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
+  readonly goblinCaravanCastleKeys?: ReadonlySet<string>;
   readonly accessibleMercCampKeys?: ReadonlySet<string>;
   readonly hoveredHex: OffsetCoord | null;
   readonly selectedUnitId: string | null;
@@ -304,17 +306,17 @@ function drawTerrainEmblem(
       ctx.closePath();
       ctx.fill();
 
-      // Golden pennant flag on tent peak
+      // Pennant flag on tent peak (golden when neutral, owner faction color when captured)
       ctx.strokeStyle = '#fef3c7';
       ctx.lineWidth = 1.3;
       ctx.beginPath();
       ctx.moveTo(cx, cy - r * 0.85);
-      ctx.lineTo(cx, cy - r * 1.25);
+      ctx.lineTo(cx, cy - r * 1.28);
       ctx.stroke();
-      ctx.fillStyle = '#fbbf24';
+      ctx.fillStyle = villageOwner ? FACTION_COLORS[villageOwner].flag : '#fbbf24';
       ctx.beginPath();
-      ctx.moveTo(cx, cy - r * 1.25);
-      ctx.lineTo(cx + r * 0.52, cy - r * 1.08);
+      ctx.moveTo(cx, cy - r * 1.28);
+      ctx.lineTo(cx + r * 0.56, cy - r * 1.1);
       ctx.lineTo(cx, cy - r * 0.92);
       ctx.closePath();
       ctx.fill();
@@ -589,7 +591,8 @@ function drawUnitToken(
     'gnoll-raider': '豺狼',
     'murloc-tidehunter': '魚人',
     'kobold-geomancer': '狗頭',
-    'forest-troll-berserker': '狂魔',
+    'forest-troll-berserker': '林妖',
+    'wild-ogre-bruiser': '野魔',
     'dragonkin-vanguard': '龍衛',
     'dragonkin-skystalker': '翔空',
     'dragonkin-flamecaster': '炎龍',
@@ -627,9 +630,11 @@ function drawUnitToken(
     'restoration-druid': '恢德',
     'feral-druid': '野德',
     'two-headed-ogre': '雙頭',
+    'kodo-caravan': '商隊',
     'merc-goblin-sapper': '炸彈',
     'merc-goblin-engineer': '工程',
     'merc-goblin-zeppelin': '飛艇',
+    'merc-kodo-caravan': '商隊',
     'merc-ethereal-arcanist': '虛法',
     'merc-ethereal-stalker': '虛刺',
     'merc-tuskarr-guard': '海象',
@@ -742,6 +747,9 @@ function drawUnitToken(
   if (unit.flying) {
     leftBadges.push({ label: '飛', fill: '#0c4a6e', stroke: '#38bdf8', text: '#e0f2fe' });
   }
+  if (unit.isCaravan) {
+    leftBadges.push({ label: '商', fill: '#78350f', stroke: '#fbbf24', text: '#fef08a' });
+  }
 
   leftBadges.slice(0, 3).forEach((badge, idx) => {
     const bx = cx - radius * 0.82;
@@ -853,11 +861,13 @@ export function renderHexGrid(
     activeFaction,
     villageOwners,
     castleOwners,
+    mercCampOwners,
     castleLevels,
     buildingHp,
     lairTerritories,
     siegeableBuildingKeys,
     recruitableCastleKeys,
+    goblinCaravanCastleKeys,
     accessibleMercCampKeys,
     hoveredHex,
     selectedUnitId,
@@ -988,9 +998,11 @@ export function renderHexGrid(
         terrain.accentColor,
         terrain.id === 'castle'
           ? castleOwners?.[key]
-          : terrain.id === 'village' || terrain.id === 'town'
-            ? villageOwners[key]
-            : undefined,
+          : terrain.id === 'merc-camp'
+            ? mercCampOwners?.[key]
+            : terrain.id === 'village' || terrain.id === 'town'
+              ? villageOwners[key]
+              : undefined,
       );
 
       // Lair territory radius badge (e.g. R2..R6)
@@ -1015,27 +1027,57 @@ export function renderHexGrid(
         ctx.restore();
       }
 
-      // Mercenary Camp pill badge
+      // Mercenary Camp pill badge (shows 75折 when owned by active faction, 敵營 when enemy-owned, 僱傭/營地 when neutral)
       if (terrain.id === 'merc-camp') {
+        const campOwner = mercCampOwners?.[key];
+        const isOwnedByActive = campOwner === activeFaction;
+        const isOwnedByOther = Boolean(campOwner && campOwner !== activeFaction);
         const isAccessibleCamp = Boolean(accessibleMercCampKeys?.has(key));
+        const hasUnownedHpBar =
+          !campOwner && typeof buildingHp?.[key] === 'number' && buildingHp[key] > 0;
         ctx.save();
-        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const pillW = hexSize * 0.92;
-        const pillH = Math.max(10, hexSize * 0.28);
-        const pillY = center.y + hexSize * 0.56;
-        ctx.fillStyle = isAccessibleCamp
-          ? 'rgba(180, 83, 9, 0.95)'
-          : 'rgba(69, 26, 3, 0.85)';
-        ctx.strokeStyle = isAccessibleCamp ? '#fde047' : 'rgba(245, 158, 11, 0.7)';
-        ctx.lineWidth = isAccessibleCamp ? 1.5 : 1;
+        const pillW = hexSize * 0.94;
+        const pillH = Math.max(10, hexSize * 0.27);
+        const pillY = hasUnownedHpBar
+          ? center.y + hexSize * 0.68
+          : center.y + hexSize * 0.56;
+        ctx.fillStyle = isOwnedByActive
+          ? 'rgba(6, 95, 70, 0.94)'
+          : isOwnedByOther
+            ? 'rgba(136, 19, 55, 0.9)'
+            : isAccessibleCamp
+              ? 'rgba(180, 83, 9, 0.95)'
+              : 'rgba(69, 26, 3, 0.85)';
+        ctx.strokeStyle = isOwnedByActive
+          ? '#34d399'
+          : isOwnedByOther
+            ? '#fb7185'
+            : isAccessibleCamp
+              ? '#fde047'
+              : 'rgba(245, 158, 11, 0.7)';
+        ctx.lineWidth = isOwnedByActive || isAccessibleCamp ? 1.5 : 1;
         ctx.beginPath();
         ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = isAccessibleCamp ? '#fef9c3' : '#fde68a';
-        ctx.fillText(isAccessibleCamp ? '⛺僱傭' : '⛺營地', center.x, pillY + 0.5);
+        ctx.fillStyle = isOwnedByActive
+          ? '#a7f3d0'
+          : isOwnedByOther
+            ? '#fecdd3'
+            : isAccessibleCamp
+              ? '#fef9c3'
+              : '#fde68a';
+        const pillLabel = isOwnedByActive
+          ? '⛺75折'
+          : isOwnedByOther
+            ? '⛺敵營'
+            : isAccessibleCamp
+              ? '⛺僱傭'
+              : '⛺營地';
+        ctx.fillText(pillLabel, center.x, pillY + 0.5);
         ctx.restore();
       }
 
@@ -1061,15 +1103,18 @@ export function renderHexGrid(
       }
 
       const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
+      const isGoblinCaravanCastle = Boolean(goblinCaravanCastleKeys?.has(key));
       const isAccessibleCamp = Boolean(accessibleMercCampKeys?.has(key));
       const isSiegeable = Boolean(siegeableBuildingKeys?.has(key));
       const isBuilding = isBuildingTerrain(terrain.id);
       const isOwnedBuilding =
         terrain.id === 'castle'
           ? Boolean(castleOwners?.[key])
-          : terrain.id === 'village' || terrain.id === 'town'
-            ? Boolean(villageOwners[key])
-            : false;
+          : terrain.id === 'merc-camp'
+            ? Boolean(mercCampOwners?.[key])
+            : terrain.id === 'village' || terrain.id === 'town'
+              ? Boolean(villageOwners[key])
+              : false;
       const bHp = buildingHp?.[key];
       const bMaxHp = getBuildingMaxHp(terrain.id);
 
@@ -1102,6 +1147,11 @@ export function renderHexGrid(
         traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
         ctx.lineWidth = 1.8;
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+        ctx.stroke();
+      } else if (isGoblinCaravanCastle) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.95)';
         ctx.stroke();
       } else if (isAccessibleCamp) {
         traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
@@ -1161,6 +1211,10 @@ export function renderHexGrid(
         ctx.fillStyle = '#fde047';
         ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
         ctx.fillText('+召喚', center.x, center.y + hexSize * 0.56);
+      } else if (isGoblinCaravanCastle && !unitHere) {
+        ctx.fillStyle = '#fdba74';
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
+        ctx.fillText('🐪募商隊', center.x, center.y + hexSize * 0.56);
       }
 
       if (isEnemyThreatHex && !isAttackableHex) {

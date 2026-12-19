@@ -95,6 +95,8 @@ export interface CombatSidePrediction {
   readonly swarmBonus: number;
   /** Ancient Shrine blessing percentage bonus when fighting on a Shrine hex (0 or 15) */
   readonly shrineBonus: number;
+  /** Mercenary Guild hatred vengeance percentage bonus when a mercenary fights a hostile faction (0..25) */
+  readonly mercHatredBonus: number;
   /** Target resistance percentage against this weapon's damage type */
   readonly targetResistance: number;
   /** Raw expected total damage = damagePerStrike * strikes * (hitChance / 100) */
@@ -330,8 +332,17 @@ export function getSwarmBonus(
 }
 
 /**
+ * Compute mercenary guild vengeance bonus (%) when a mercenary fights a faction
+ * that has accumulated Mercenary Guild hatred (+5% per 20 hatred, max +25%).
+ */
+export function getMercenaryHatredCombatBonus(hatred: number): number {
+  const clamped = Math.max(0, Math.min(100, Math.floor(hatred)));
+  return Math.floor(clamped / 20) * 5;
+}
+
+/**
  * Compute modified damage per strike after Time of Day, Leadership, Hybrid Affinity, Swarm,
- * target resistance, and Slowed penalty (halved damage rounded down, minimum 1).
+ * Shrine, Mercenary Hatred, target resistance, and Slowed penalty (halved damage rounded down, minimum 1).
  * Minimum 1 damage if baseDamage > 0.
  */
 export function calculateModifiedDamage(
@@ -344,13 +355,21 @@ export function calculateModifiedDamage(
   affinityBonus = 0,
   swarmBonus = 0,
   shrineBonus = 0,
+  mercHatredBonus = 0,
 ): number {
   if (baseDamage <= 0) {
     return 0;
   }
   const todBonus = getTimeOfDayBonus(alignment, timeOfDay);
   const offenseMultiplier =
-    (100 + todBonus + leadershipBonus + affinityBonus + swarmBonus + shrineBonus) / 100;
+    (100 +
+      todBonus +
+      leadershipBonus +
+      affinityBonus +
+      swarmBonus +
+      shrineBonus +
+      mercHatredBonus) /
+    100;
   const resistanceMultiplier = (100 - targetResistance) / 100;
   const scaled = Math.round(baseDamage * offenseMultiplier * resistanceMultiplier);
   const finalDamage = isSlowed ? Math.floor(scaled / 2) : scaled;
@@ -503,6 +522,8 @@ export interface PredictCombatParams {
   readonly defenderSwarmBonus?: number;
   readonly attackerShrineBonus?: number;
   readonly defenderShrineBonus?: number;
+  readonly attackerMercHatredBonus?: number;
+  readonly defenderMercHatredBonus?: number;
 }
 
 /**
@@ -525,6 +546,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     defenderSwarmBonus = 0,
     attackerShrineBonus = 0,
     defenderShrineBonus = 0,
+    attackerMercHatredBonus = 0,
+    defenderMercHatredBonus = 0,
   } = params;
 
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
@@ -541,6 +564,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attackerAffinityBonus,
     attackerSwarmBonus,
     attackerShrineBonus,
+    attackerMercHatredBonus,
   );
   const atkHitChance = calculateEffectiveHitChance(
     defenderDefense,
@@ -566,6 +590,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         defenderAffinityBonus,
         defenderSwarmBonus,
         defenderShrineBonus,
+        defenderMercHatredBonus,
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
@@ -609,6 +634,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       affinityBonus: attackerAffinityBonus,
       swarmBonus: attackerSwarmBonus,
       shrineBonus: attackerShrineBonus,
+      mercHatredBonus: attackerMercHatredBonus,
       targetResistance: defResVsAtk,
       expectedTotalDamage: atkRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToDefender,
@@ -626,6 +652,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       affinityBonus: defenderAffinityBonus,
       swarmBonus: defenderSwarmBonus,
       shrineBonus: defenderShrineBonus,
+      mercHatredBonus: defenderMercHatredBonus,
       targetResistance: atkResVsDef,
       expectedTotalDamage: defRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToAttacker,

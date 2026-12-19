@@ -9,12 +9,17 @@ import {
   CAMPS,
   FACTION_PRESETS,
   FACTION_PRESET_IDS,
+  IRRECONCILABLE_FEUD,
   RACES,
+  adjustRacialFriendliness,
+  getDefaultRacialFriendliness,
   getEffectiveUnitHatred,
   getFactionsByCamp,
+  getRacialFriendliness,
   getRacialHatred,
   getUnitMoveCost,
   getUnitTerrainDefense,
+  isIrreconcilableFeud,
 } from '../../src/core/factions';
 import { getNeighbors, hexDistance, hexKey, isInBounds } from '../../src/core/hex';
 import {
@@ -27,14 +32,18 @@ import { computeReachableHexes } from '../../src/core/pathfinding';
 import { createFixedRng } from '../../src/core/rng';
 import {
   BASE_TURN_INCOME,
+  CARAVAN_MEDIATION_COST,
+  CARAVAN_MEDIATION_PARTNER_GOLD,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_HERO_TEMPLATE_ID,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
+  GOBLIN_CASTLE_CARAVAN_COMMISSION,
   GOLD_PER_CASTLE_LEVEL,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
+  HORDE_GOBLIN_CASTLE_CARAVAN_COST,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
   LAIR_INITIAL_TERRITORY_RADIUS,
@@ -45,6 +54,7 @@ import {
   MAX_CREEPS_PER_LAIR,
   MAX_HERO_LEVEL,
   MAX_UNIT_LEVEL,
+  MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
   PROMOTION_LEVEL,
@@ -69,9 +79,11 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  getAccessibleGoblinCaravanCastles,
   getAdvancementOptions,
   getBuildingHp,
   getBuildingUpgradeInfo,
+  getCaravanTradeOptions,
   getCastleKeepAndLevel,
   getCastleUpgradeCost,
   getEffectiveRecruitCost,
@@ -84,10 +96,13 @@ import {
   getUnitMaxLevel,
   getUnitPromotionOptions,
   isSiegeableBuilding,
+  mediateWithCastle,
   moveUnit,
+  recruitCaravanAtGoblinCastle,
   recruitUnit,
   runCreepPhase,
   subjugateCreep,
+  tradeWithCastle,
   undoLastAction,
   upgradeBuilding,
   waitUnit,
@@ -607,7 +622,9 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         expect(tpl.level).toBe(1);
 
         const options = getAdvancementOptions(unitId);
-        expect(options).toHaveLength(2);
+        if (!tpl.isCaravan) {
+          expect(options).toHaveLength(2);
+        }
         for (const lv2Id of options) {
           allLv2Specs.add(lv2Id);
           const lv2Tpl = UNIT_TEMPLATES[lv2Id];
@@ -616,7 +633,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(12);
+    expect(allRecruitableClasses.size).toBe(13);
     expect(allLv2Specs.size).toBe(24);
   });
 
@@ -1321,19 +1338,26 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(runCreepPhase(onlyPlayerAndCreep).winner).toBe('player');
   });
 
-  it('allows Ogre units to subjugate adjacent wild Forest Troll Berserkers, and adds Neutral Dragonkin (ignores terrain, neutral alignment, high power & high cost)', () => {
-    // 1. Ogre subjugation of wild forest-troll-berserker
+  it('allows Troll to subjugate Forest Troll Berserker and Ogre/Rexxar to subjugate Wild Ogre, plus Neutral Dragonkin', () => {
+    // 1. Troll subjugates forest-troll-berserker; Ogre & Rexxar subjugate wild-ogre-bruiser
     const map = createMapFromAscii([
       'GGGGGG',
       'GGGGGG',
     ]);
-    const ogreWarrior = createGameUnit('p-ogre', 'warrior', 'player', { col: 1, row: 0 }, {
+    const trollWarrior = createGameUnit('p-troll', 'warrior', 'player', { col: 1, row: 0 }, {
+      race: 'troll',
+    });
+    const ogreWarrior = createGameUnit('p-ogre', 'warrior', 'player', { col: 3, row: 0 }, {
       race: 'ogre',
     });
-    const humanWarrior = createGameUnit('p-human', 'warrior', 'player', { col: 3, row: 0 }, {
+    const humanWarrior = createGameUnit('p-human', 'warrior', 'player', { col: 2, row: 1 }, {
       race: 'human',
     });
     const berserker = createGameUnit('creep-1', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, {
+      race: 'creep',
+      homeLair: { col: 5, row: 1 },
+    });
+    const wildOgre = createGameUnit('creep-ogre', 'wild-ogre-bruiser', 'creep', { col: 4, row: 0 }, {
       race: 'creep',
       homeLair: { col: 5, row: 1 },
     });
@@ -1345,22 +1369,36 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
     const state = makeTestState({
       map,
-      units: [ogreWarrior, humanWarrior, berserker, gnoll, enemy],
+      units: [trollWarrior, ogreWarrior, humanWarrior, berserker, wildOgre, gnoll, enemy],
     });
 
-    // Human cannot subjugate; Ogre cannot subjugate Gnoll; Ogre CAN subjugate Forest Troll Berserker
+    // Strict species matching:
+    // - Forest Troll Berserker: Troll ONLY (Ogre & Human CANNOT)
     expect(canSubjugateCreep(state, humanWarrior, berserker)).toBe(false);
-    expect(canSubjugateCreep(state, ogreWarrior, gnoll)).toBe(false);
-    expect(canSubjugateCreep(state, ogreWarrior, berserker)).toBe(true);
+    expect(canSubjugateCreep(state, ogreWarrior, berserker)).toBe(false);
+    expect(canSubjugateCreep(state, trollWarrior, gnoll)).toBe(false);
+    expect(canSubjugateCreep(state, trollWarrior, berserker)).toBe(true);
 
-    const res = subjugateCreep(state, 'p-ogre', 'creep-1');
-    expect(res.subjugated).toBe(true);
-    const recruited = res.state.units.find((u) => u.id === 'creep-1');
-    expect(recruited?.faction).toBe('player');
-    expect(recruited?.race).toBe('ogre');
-    expect(recruited?.homeLair).toBeUndefined();
-    expect(res.state.units.find((u) => u.id === 'p-ogre')?.hasAttacked).toBe(true);
-    expect(res.state.log[0]).toContain('招降');
+    // - Wild Ogre: Ogre / Rexxar ONLY (Troll & Human CANNOT)
+    expect(canSubjugateCreep(state, trollWarrior, wildOgre)).toBe(false);
+    expect(canSubjugateCreep(state, humanWarrior, wildOgre)).toBe(false);
+    expect(canSubjugateCreep(state, ogreWarrior, wildOgre)).toBe(true);
+
+    const trollSub = subjugateCreep(state, 'p-troll', 'creep-1');
+    expect(trollSub.subjugated).toBe(true);
+    const recruitedTroll = trollSub.state.units.find((u) => u.id === 'creep-1');
+    expect(recruitedTroll?.faction).toBe('player');
+    expect(recruitedTroll?.race).toBe('troll');
+    expect(recruitedTroll?.homeLair).toBeUndefined();
+    expect(trollSub.state.log[0]).toContain('食人妖部族號召');
+
+    const ogreSub = subjugateCreep(trollSub.state, 'p-ogre', 'creep-ogre');
+    expect(ogreSub.subjugated).toBe(true);
+    const recruitedOgre = ogreSub.state.units.find((u) => u.id === 'creep-ogre');
+    expect(recruitedOgre?.faction).toBe('player');
+    expect(recruitedOgre?.race).toBe('ogre');
+    expect(recruitedOgre?.homeLair).toBeUndefined();
+    expect(ogreSub.state.log[0]).toContain('食人魔威壓');
 
     // 2. Neutral Dragonkin: ignores all passable terrains (moveCost = 1 even on river/forest/hills), neutral alignment, high stats & high cost
     const terrainMap = createMapFromAscii(['GFHRCTV']);
@@ -1633,20 +1671,24 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(predWithAff.attacker.affinityBonus).toBe(15);
     expect(predWithAff.attacker.damagePerStrike).toBeGreaterThan(predNoAff.attacker.damagePerStrike);
 
-    // 6. Parental hatred affinity (halved hatred) & Rexxar ogre subjugation of wild forest-troll-berserker
+    // 6. Parental bloodline affinity (halved negative hostility) & Rexxar ogre subjugation of wild forest-troll-berserker
     const garonaUnit = createGameUnit('p-garona', 'hero-hybrid-garona', 'player', { col: 0, row: 0 });
     const draeneiTarget = createGameUnit('e-draenei', 'warrior', 'enemy', { col: 1, row: 0 }, { race: 'draenei' });
     const baseHatred = getRacialHatred('orc', 'draenei');
-    expect(getEffectiveUnitHatred(garonaUnit, draeneiTarget)).toBe(Math.floor(baseHatred * 0.5));
+    expect(baseHatred).toBe(-100);
+    expect(getEffectiveUnitHatred(garonaUnit, draeneiTarget)).toBe(Math.ceil(baseHatred * 0.5));
 
     const rexxarReady = createGameUnit('p-rex', 'hero-hybrid-rexxar', 'player', { col: 1, row: 0 });
     const wildTroll = createGameUnit('creep-ft', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, { race: 'creep' });
+    const wildOgre = createGameUnit('creep-wo', 'wild-ogre-bruiser', 'creep', { col: 1, row: 1 }, { race: 'creep' });
     const subState = makeTestState({
       map: castleMap,
-      units: [rexxarReady, wildTroll, enemyOrc],
+      units: [rexxarReady, wildTroll, wildOgre, enemyOrc],
     });
-    expect(canSubjugateCreep(subState, rexxarReady, wildTroll)).toBe(true);
-    const subRes = subjugateCreep(subState, 'p-rex', 'creep-ft');
+    // Rexxar has Ogre bloodline: CANNOT subjugate Forest Troll (Troll-only), CAN subjugate Wild Ogre!
+    expect(canSubjugateCreep(subState, rexxarReady, wildTroll)).toBe(false);
+    expect(canSubjugateCreep(subState, rexxarReady, wildOgre)).toBe(true);
+    const subRes = subjugateCreep(subState, 'p-rex', 'creep-wo');
     expect(subRes.subjugated).toBe(true);
     expect(subRes.state.log[0]).toContain('食人魔威壓');
   });
@@ -1742,5 +1784,234 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'human')).toBe(2);
     expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'dwarf')).toBe(1);
     expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'draenei')).toBe(1);
+  });
+
+  it('enforces friendliness diplomacy (-100..+100), irreconcilable feud (-100), and Goblin Kodo Caravan castle trading', () => {
+    // 1. Default camp friendliness ranges:
+    //    Alliance <-> Alliance: 0..50
+    //    Horde <-> Horde: 0..50
+    //    Alliance <-> Horde: <= -50 (down to -100 irreconcilable feud)
+    //    Neutral <-> any other playable race: 0
+    const allianceRaces = getFactionsByCamp('alliance').map((f) => f.raceId);
+    const hordeRaces = getFactionsByCamp('horde').map((f) => f.raceId);
+    const neutralRaces = getFactionsByCamp('neutral').map((f) => f.raceId);
+    for (const a of allianceRaces) {
+      for (const b of allianceRaces) {
+        const rel = getDefaultRacialFriendliness(a, b);
+        expect(rel).toBeGreaterThanOrEqual(0);
+        expect(rel).toBeLessThanOrEqual(50);
+      }
+    }
+    for (const a of hordeRaces) {
+      for (const b of hordeRaces) {
+        const rel = getDefaultRacialFriendliness(a, b);
+        expect(rel).toBeGreaterThanOrEqual(0);
+        expect(rel).toBeLessThanOrEqual(50);
+      }
+    }
+    for (const a of allianceRaces) {
+      for (const h of hordeRaces) {
+        const rel = getDefaultRacialFriendliness(a, h);
+        expect(rel).toBeLessThanOrEqual(-50);
+        expect(rel).toBeGreaterThanOrEqual(-100);
+      }
+    }
+    for (const n of neutralRaces) {
+      for (const other of FACTION_PRESET_IDS) {
+        if (n === other) continue;
+        expect(getDefaultRacialFriendliness(n, other)).toBe(0);
+      }
+    }
+
+    // 2. -100 is an irreconcilable feud: cannot be improved via adjustRacialFriendliness
+    expect(isIrreconcilableFeud(getDefaultRacialFriendliness('worgen', 'undead'))).toBe(true);
+    const feudAttempt = adjustRacialFriendliness({}, 'worgen', 'undead', 25, true);
+    expect(feudAttempt.blockedByFeud).toBe(true);
+    expect(feudAttempt.nextValue).toBe(IRRECONCILABLE_FEUD);
+
+    // 3. Friendliness < 0 blocks direct trade -> Caravan pays gold to mediate -> killing target's sworn enemy raises friendliness -> unlocks trade!
+    // Gnome (Alliance 地精) owns `kodo-caravan` in castle recruitIds; Goblin / Human / Orc do NOT!
+    expect(FACTION_PRESETS.gnome.recruitIds).toContain('kodo-caravan');
+    expect(FACTION_PRESETS.goblin.recruitIds).not.toContain('kodo-caravan');
+    expect(FACTION_PRESETS.human.recruitIds).not.toContain('kodo-caravan');
+    expect(FACTION_PRESETS.orc.recruitIds).not.toContain('kodo-caravan');
+
+    const tradeMap = createMapFromAscii([
+      'CGGGGGGC',
+      'GGGGGGGG',
+    ]);
+    const homeCastle = { col: 0, row: 0 };
+    const partnerCastle = { col: 7, row: 0 };
+    const gnomeCaravan = {
+      ...createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 6, row: 0 }, {
+        race: 'gnome',
+      }),
+      caravanOrigin: homeCastle,
+    };
+    const gnomeFighter = createGameUnit('p-fighter', 'warrior', 'player', { col: 2, row: 1 }, {
+      race: 'gnome',
+    });
+    const orcGuard = createGameUnit('e-guard', 'warrior', 'enemy', { col: 7, row: 1 }, {
+      race: 'orc',
+    });
+    const draeneiSwornEnemy = createGameUnit('s3-draenei', 'warrior', 'side3', { col: 3, row: 1 }, {
+      race: 'draenei',
+      hp: 4,
+    });
+
+    const hostileTradeState = makeTestState({
+      map: tradeMap,
+      activeSides: ['player', 'enemy', 'side3'],
+      units: [gnomeCaravan, gnomeFighter, orcGuard, draeneiSwornEnemy],
+      factions: {
+        ...DEFAULT_FACTION_MATCHUP,
+        player: 'gnome',
+        enemy: 'orc',
+        side3: 'draenei',
+      },
+      castleOwners: {
+        [hexKey(homeCastle)]: 'player',
+        [hexKey(partnerCastle)]: 'enemy',
+      },
+      gold: createGoldMap({ player: 30, enemy: 20, side3: 20 }),
+      racialHatred: {
+        'gnome->orc': -15,
+        'orc->gnome': -15,
+      },
+    });
+
+    // gnome <-> orc set to -15 (< 0): direct trade MUST fail, mediation MUST be offered!
+    const relBefore = getRacialFriendliness('gnome', 'orc', hostileTradeState.racialHatred);
+    expect(relBefore).toBeLessThan(0);
+    const hostileOpts = getCaravanTradeOptions(hostileTradeState, gnomeCaravan);
+    expect(hostileOpts).toHaveLength(1);
+    expect(hostileOpts[0].canTrade).toBe(false);
+    expect(hostileOpts[0].blockedByHostility).toBe(true);
+    expect(hostileOpts[0].canMediate).toBe(true);
+    expect(hostileOpts[0].mediationFeudRaces).toContain('draenei');
+
+    const blockedDirect = tradeWithCastle(hostileTradeState, 'p-caravan', partnerCastle);
+    expect(blockedDirect.traded).toBe(false);
+    expect(blockedDirect.error).toContain('友好度低於 0');
+
+    // Pay 12G to mediate with Orc (Orc receives +6G goodwill gold)
+    const medRes = mediateWithCastle(hostileTradeState, 'p-caravan', partnerCastle);
+    expect(medRes.mediated).toBe(true);
+    expect(medRes.pact?.feudRaces).toContain('draenei');
+    expect(medRes.state.gold.player).toBe(30 - CARAVAN_MEDIATION_COST);
+    expect(medRes.state.gold.enemy).toBe(20 + CARAVAN_MEDIATION_PARTNER_GOLD);
+
+    // Gnome kills Orc's sworn enemy (draenei) -> gnome <-> orc friendliness jumps +20 (-15 -> +5 >= 0) and pact completes!
+    const killFeudRes = attackUnit(
+      medRes.state,
+      'p-fighter',
+      's3-draenei',
+      gnomeFighter.weapons[0].id,
+      createFixedRng([0.01]),
+    );
+    expect(killFeudRes.resolution?.defenderKilled).toBe(true);
+    const relAfterFeudKill = getRacialFriendliness(
+      'gnome',
+      'orc',
+      killFeudRes.state.racialHatred,
+    );
+    expect(relAfterFeudKill).toBe(relBefore + MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN);
+    expect(relAfterFeudKill).toBeGreaterThanOrEqual(0);
+    expect(killFeudRes.state.mediationPacts ?? []).toHaveLength(0);
+
+    // Next player turn: friendliness >= 0 now unlocks direct caravan trade!
+    const nextTurnState = endTurn(endTurn(killFeudRes.state));
+    const readyCaravan = nextTurnState.units.find((u) => u.id === 'p-caravan')!;
+    const unlockedOpts = getCaravanTradeOptions(nextTurnState, readyCaravan);
+    expect(unlockedOpts).toHaveLength(1);
+    expect(unlockedOpts[0].canTrade).toBe(true);
+
+    const goldBeforeTrade = nextTurnState.gold.player;
+    const enemyGoldBeforeTrade = nextTurnState.gold.enemy;
+    const traded = tradeWithCastle(nextTurnState, 'p-caravan', partnerCastle);
+    expect(traded.traded).toBe(true);
+    expect(traded.state.gold.player).toBe(goldBeforeTrade + traded.goldEarned);
+    expect(traded.state.gold.enemy).toBe(enemyGoldBeforeTrade + traded.partnerGoldEarned);
+    expect(
+      getRacialFriendliness('gnome', 'orc', traded.state.racialHatred),
+    ).toBe(relAfterFeudKill + 15);
+
+    // 4. Irreconcilable feud (-100) castle rejects BOTH trade AND mediation!
+    const feudCaravan = {
+      ...createGameUnit('p-feud-caravan', 'merc-kodo-caravan', 'player', { col: 6, row: 0 }, {
+        race: 'goblin',
+      }),
+      caravanOrigin: homeCastle,
+    };
+    const feudState = makeTestState({
+      map: tradeMap,
+      units: [feudCaravan, orcGuard],
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'worgen', enemy: 'undead' },
+      castleOwners: {
+        [hexKey(homeCastle)]: 'player',
+        [hexKey(partnerCastle)]: 'enemy',
+      },
+      gold: createGoldMap({ player: 30, enemy: 20 }),
+    });
+    const feudOpts = getCaravanTradeOptions(feudState, feudCaravan);
+    expect(feudOpts).toHaveLength(1);
+    expect(feudOpts[0].blockedByFeud).toBe(true);
+    expect(feudOpts[0].canMediate).toBe(false);
+    expect(tradeWithCastle(feudState, 'p-feud-caravan', partnerCastle).traded).toBe(false);
+    expect(mediateWithCastle(feudState, 'p-feud-caravan', partnerCastle).mediated).toBe(false);
+
+    // 5. ONLY peaceful Neutral races (e.g. pandaren, friendliness >= 0) moving adjacent to a Gnome (聯盟地精) castle can commission a Kodo Caravan (18G), paying Gnome +8G commission;
+    //    Horde (orc) is hostile to Alliance Gnome and CANNOT commission at Gnome's castle!
+    const hordeNearGnome = createGameUnit('p-orc', 'warrior', 'player', { col: 6, row: 0 }, {
+      race: 'orc',
+    });
+    const gnomeKeeper = createGameUnit('e-gnm', 'warrior', 'enemy', { col: 7, row: 1 }, {
+      race: 'gnome',
+    });
+    const hordeGnomeState = makeTestState({
+      map: tradeMap,
+      units: [hordeNearGnome, gnomeKeeper],
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'gnome' },
+      castleOwners: {
+        [hexKey(homeCastle)]: 'player',
+        [hexKey(partnerCastle)]: 'enemy',
+      },
+      gold: createGoldMap({ player: 30, enemy: 10 }),
+    });
+
+    // Horde cannot commission at Alliance Gnome castle (hostile — will be attacked!)
+    expect(getAccessibleGoblinCaravanCastles(hordeGnomeState, 'player')).toHaveLength(0);
+    expect(recruitCaravanAtGoblinCastle(hordeGnomeState, partnerCastle).recruitedUnit).toBeNull();
+
+    // Neutral faction (pandaren, default friendliness 0) adjacent to Gnome castle CAN commission a Kodo Caravan
+    const neutralNearGnomeState: GameState = {
+      ...hordeGnomeState,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'pandaren', enemy: 'gnome' },
+      units: [
+        createGameUnit('p-pan', 'warrior', 'player', { col: 6, row: 0 }, { race: 'pandaren' }),
+        gnomeKeeper,
+      ],
+    };
+    expect(getAccessibleGoblinCaravanCastles(neutralNearGnomeState, 'player')).toHaveLength(1);
+    const neutralComm = recruitCaravanAtGoblinCastle(neutralNearGnomeState, partnerCastle);
+    expect(neutralComm.recruitedUnit?.isCaravan).toBe(true);
+    expect(neutralComm.recruitedUnit?.faction).toBe('player');
+    expect(neutralComm.state.gold.player).toBe(30 - HORDE_GOBLIN_CASTLE_CARAVAN_COST);
+    expect(neutralComm.state.gold.enemy).toBe(10 + GOBLIN_CASTLE_CARAVAN_COMMISSION);
+    expect(getRacialFriendliness('pandaren', 'gnome', neutralComm.state.racialHatred)).toBe(5);
+
+    // If Neutral becomes hostile to Gnome (< 0), Gnome refuses commissioning too
+    const hostileNeutralState: GameState = {
+      ...neutralNearGnomeState,
+      racialHatred: { 'pandaren->gnome': -10, 'gnome->pandaren': -10 },
+    };
+    expect(getAccessibleGoblinCaravanCastles(hostileNeutralState, 'player')).toHaveLength(0);
+
+    // Non-gnome Alliance faction (human) uses Mercenary Camp instead of Neutral castle commissioning
+    const allianceNearGnomeState: GameState = {
+      ...hordeGnomeState,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'gnome' },
+    };
+    expect(getAccessibleGoblinCaravanCastles(allianceNearGnomeState, 'player')).toHaveLength(0);
   });
 });

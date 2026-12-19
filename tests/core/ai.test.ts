@@ -227,7 +227,7 @@ describe('Scoring AI decision making', () => {
     expect(chooseBestUnitAction(hordeState, 'e1')?.kind).not.toBe('move_and_attack');
   });
 
-  it('respects custom racialHatred priority and 0-hatred ceasefire for AI targeting', () => {
+  it('respects custom racial friendliness (-100..+100) priority and >=0 ceasefire for AI targeting', () => {
     const map = createMapFromAscii([
       'GGGGGG',
       'GGGGGG',
@@ -253,8 +253,8 @@ describe('Scoring AI decision making', () => {
       activeFaction: 'side4',
       timeOfDay: 'day',
       racialHatred: {
-        'pandaren->orc': 100,
-        'pandaren->human': 10,
+        'pandaren->orc': -100,
+        'pandaren->human': -10,
       },
     });
     const atkOrc = chooseBestUnitAction(preferOrc, 's4');
@@ -269,7 +269,7 @@ describe('Scoring AI decision making', () => {
       activeFaction: 'side4',
       racialHatred: {
         'pandaren->orc': 0,
-        'pandaren->human': 0,
+        'pandaren->human': 25,
       },
     });
     expect(chooseBestUnitAction(ceasefire, 's4')?.kind).not.toBe('move_and_attack');

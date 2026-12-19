@@ -166,12 +166,15 @@ export const DEFAULT_MAP_PRESET_ID: MapPresetId = 'classic-river';
 
 export const BUILDING_MAX_HP: Readonly<Partial<Record<TerrainId, number>>> = {
   village: 30,
+  'merc-camp': 45,
   town: 50,
   castle: 80,
 };
 
-export function isBuildingTerrain(id: TerrainId | undefined): id is 'village' | 'town' | 'castle' {
-  return id === 'village' || id === 'town' || id === 'castle';
+export function isBuildingTerrain(
+  id: TerrainId | undefined,
+): id is 'village' | 'town' | 'castle' | 'merc-camp' {
+  return id === 'village' || id === 'town' || id === 'castle' || id === 'merc-camp';
 }
 
 export function getBuildingMaxHp(id: TerrainId | undefined): number {

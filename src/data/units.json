@@ -226,7 +226,7 @@
     "typeId": "forest-troll-berserker",
     "name": "森林巨魔狂戰士",
     "race": "creep",
-    "specialSummary": "精英野怪（Lv2）：領地擴張後期自巢穴現身，近戰狂暴雙斧威脅極高，可被食人魔（Ogre）招降",
+    "specialSummary": "精英野怪（Lv2・森林食人妖）：領地擴張後期自巢穴現身，近戰狂暴雙斧威脅極高；限定食人妖（Troll）可招降",
     "level": 2,
     "cost": 22,
     "alignment": "chaotic",
@@ -237,6 +237,22 @@
       { "id": "troll-throwing-axe", "name": "重型擲斧", "damage": 7, "strikes": 2, "range": "ranged", "type": "blade" }
     ],
     "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "wild-ogre-bruiser": {
+    "typeId": "wild-ogre-bruiser",
+    "name": "荒野食人魔",
+    "race": "creep",
+    "specialSummary": "精英野怪（Lv2・荒野食人魔）：領地擴張後期自巢穴現身，高血量重棒附緩速且投石威力強大；限定食人魔（Ogre）與雷克薩可招降",
+    "level": 2,
+    "cost": 24,
+    "alignment": "chaotic",
+    "maxHp": 50,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "wild-ogre-club", "name": "巨型重棒", "damage": 10, "strikes": 2, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "wild-ogre-boulder", "name": "投擲巨石", "damage": 8, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 10, "pierce": 5, "impact": 20 }
   },
   "dragonkin-vanguard": {
     "typeId": "dragonkin-vanguard",
@@ -292,5 +308,24 @@
       { "id": "searing-breath", "name": "熾焰龍息", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
     ],
     "resistances": { "blade": 5, "pierce": 5, "impact": 10, "fire": 40 }
+  },
+  "kodo-caravan": {
+    "typeId": "kodo-caravan",
+    "name": "科多獸商隊",
+    "race": "gnome",
+    "unique": true,
+    "isCaravan": true,
+    "specialSummary": "地精（聯盟・諾姆瑞根地精）特有貿易商隊（免維持費）：可穿梭主城之間進行貿易賺取大量金幣（地精額外 +20%）並提升跨勢力友好度 +15（須友好 ≥ 0；< 0 可付費協調）；具游擊能力方便穿梭戰線",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 16,
+    "alignment": "neutral",
+    "maxHp": 40,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "kodo-trample", "name": "科多衝撞", "damage": 5, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "caravan-blunderbuss", "name": "護衛火槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 15 }
   }
 }

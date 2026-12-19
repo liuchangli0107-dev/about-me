@@ -16,6 +16,7 @@ import {
   calculateModifiedDamage,
   getHybridAffinityBonus,
   getLeadershipBonus,
+  getMercenaryHatredCombatBonus,
   getSwarmBonus,
   hasWeaponSpecial,
   resolveCombat,
@@ -32,9 +33,14 @@ import {
   CAMPS,
   FACTION_PRESETS,
   RACES,
+  adjustRacialFriendliness,
   getFactionPreset,
+  getFriendlinessStatusLabel,
   getRaceFavoredTerrains,
+  getRacialFriendliness,
+  getSwornEnemyRaces,
   getUnitTerrainDefense,
+  isIrreconcilableFeud,
   type FactionPresetId,
   type RaceId,
   type RacialHatredMap,
@@ -90,6 +96,9 @@ export interface GameUnit extends CombatUnit {
   readonly isHybridHero?: boolean;
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
+  readonly isCaravan?: boolean;
+  readonly caravanOrigin?: OffsetCoord;
+  readonly caravanTradesCompleted?: number;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
@@ -175,6 +184,7 @@ export interface UnitTemplate {
   readonly isHybridHero?: boolean;
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
+  readonly isCaravan?: boolean;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
@@ -212,6 +222,18 @@ export interface FactionIncomeInfo {
   readonly netIncome: number;
 }
 
+export interface MediationPact {
+  readonly id: string;
+  readonly initiatorFaction: PlayableFactionId;
+  readonly targetFaction: PlayableFactionId;
+  readonly initiatorRace: RaceId;
+  readonly targetRace: RaceId;
+  /** 協調後須擊殺之「對方的世仇／宿敵種族」清單 */
+  readonly feudRaces: readonly RaceId[];
+  readonly startedTurn: number;
+  readonly killsCompleted: number;
+}
+
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
@@ -228,6 +250,9 @@ export interface GameState {
   readonly timeOfDay: TimeOfDay;
   readonly villageOwners: Readonly<Record<string, PlayableFactionId>>;
   readonly castleOwners: Readonly<Record<string, PlayableFactionId>>;
+  readonly mercCampOwners?: Readonly<Record<string, PlayableFactionId>>;
+  readonly mercHatred?: Readonly<Partial<Record<PlayableFactionId, number>>>;
+  readonly mediationPacts?: readonly MediationPact[];
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
@@ -243,6 +268,7 @@ export interface MoveActionResult {
   readonly state: GameState;
   readonly moved: boolean;
   readonly capturedVillage: boolean;
+  readonly capturedMercCamp?: boolean;
   readonly stoppedByZoc: boolean;
 }
 
@@ -353,9 +379,15 @@ export const CREEP_LV1_TEMPLATE_IDS = [
   'kobold-geomancer',
 ] as const;
 export const CREEP_ELITE_TEMPLATE_ID = 'forest-troll-berserker';
+export const CREEP_OGRE_ELITE_TEMPLATE_ID = 'wild-ogre-bruiser';
+export const CREEP_ELITE_TEMPLATE_IDS = [
+  CREEP_ELITE_TEMPLATE_ID,
+  CREEP_OGRE_ELITE_TEMPLATE_ID,
+] as const;
 export const CREEP_HERO_TEMPLATE_ID = 'hero-creep-chieftain';
 export const CREEP_DRAGON_HERO_TEMPLATE_ID = 'hero-creep-dragon';
 export const SUBJUGATABLE_CREEP_TYPE_ID = 'forest-troll-berserker';
+export const SUBJUGATABLE_OGRE_CREEP_TYPE_ID = 'wild-ogre-bruiser';
 
 export const HYBRID_HERO_TEMPLATE_IDS = [
   'hero-hybrid-rexxar',
@@ -402,7 +434,9 @@ export function getHybridHeroesForRace(raceId: RaceId): readonly UnitTemplate[] 
 }
 
 /**
- * 判斷指定單位是否可招降相鄰的野怪（規則：食人魔（Ogre）單位或具食人魔血脈的混血英雄雷克薩可招降相鄰的「森林巨魔狂戰士」）。
+ * 判斷指定單位是否可招降相鄰野怪：
+ * - 「森林巨魔狂戰士」（森林食人妖）：限定食人妖（troll）種族單位可招降
+ * - 「荒野食人魔」（wild-ogre-bruiser）：限定食人魔（ogre）種族單位與混血英雄雷克薩（hero-hybrid-rexxar）可招降
  */
 export function canSubjugateCreep(
   state: GameState,
@@ -413,21 +447,32 @@ export function canSubjugateCreep(
   if (recruiter.faction !== state.activeFaction || recruiter.hasAttacked) {
     return false;
   }
-  const hasOgreBlood =
-    recruiter.race === 'ogre' || Boolean(recruiter.affinityRaces?.includes('ogre'));
-  if (!hasOgreBlood) return false;
-  if (
-    target.faction !== 'creep' ||
-    target.typeId !== SUBJUGATABLE_CREEP_TYPE_ID ||
-    target.hp <= 0
-  ) {
+  if (target.faction !== 'creep' || target.hp <= 0) {
     return false;
   }
-  return hexDistance(recruiter.position, target.position) === 1;
+  if (hexDistance(recruiter.position, target.position) !== 1) {
+    return false;
+  }
+  if (target.typeId === SUBJUGATABLE_CREEP_TYPE_ID) {
+    return (
+      recruiter.race === 'troll' ||
+      Boolean(recruiter.affinityRaces?.includes('troll'))
+    );
+  }
+  if (target.typeId === SUBJUGATABLE_OGRE_CREEP_TYPE_ID) {
+    return (
+      recruiter.race === 'ogre' ||
+      recruiter.typeId === 'hero-hybrid-rexxar' ||
+      Boolean(recruiter.affinityRaces?.includes('ogre'))
+    );
+  }
+  return false;
 }
 
 /**
- * 食人魔（Ogre）單位（或具食人魔血脈之混血英雄）消耗本回合行動，招降相鄰的野怪「森林巨魔狂戰士」歸入己方陣營（下回合起可行動）。
+ * 消耗本回合行動，依血脈／部族招降相鄰野怪歸入己方陣營（下回合起可行動）：
+ * - 食人妖（troll）招降「森林巨魔狂戰士」
+ * - 食人魔（ogre）與雷克薩招降「荒野食人魔」
  */
 export function subjugateCreep(
   state: GameState,
@@ -441,6 +486,8 @@ export function subjugateCreep(
   }
 
   const nextFaction = state.activeFaction;
+  const convertedRace: RaceId =
+    target.typeId === SUBJUGATABLE_CREEP_TYPE_ID ? 'troll' : 'ogre';
   const nextUnits = state.units.map((u) => {
     if (u.id === recruiter.id) {
       return {
@@ -454,7 +501,7 @@ export function subjugateCreep(
       const converted: GameUnit = {
         ...u,
         faction: nextFaction,
-        race: 'ogre',
+        race: convertedRace,
         homeLair: undefined,
         movesLeft: 0,
         hasMoved: true,
@@ -465,7 +512,10 @@ export function subjugateCreep(
     return u;
   });
 
-  const logEntry = `🤝 ${recruiter.name} 施展食人魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
+  const logEntry =
+    convertedRace === 'troll'
+      ? `🤝 ${recruiter.name} 施展食人妖部族號召，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`
+      : `🤝 ${recruiter.name} 施展食人魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
 
   return {
     state: {
@@ -836,8 +886,90 @@ export function getShrineBonus(map: GameMap, coord: OffsetCoord): number {
   return getTerrainAt(map, coord)?.id === 'shrine' ? SHRINE_COMBAT_BONUS : 0;
 }
 
+export const MERC_CAMP_OWNED_DISCOUNT_RATE = 0.25;
+export const MAX_MERC_HATRED = 100;
+export const MERC_HATRED_PER_CAMP_SIEGE = 12;
+export const MERC_HATRED_PER_CAMP_BREACH = 8;
+export const MERC_HATRED_PER_CAMP_CAPTURE = 10;
+export const MERC_HATRED_PER_UNIT_ATTACK = 8;
+export const MERC_HATRED_PER_UNIT_KILL = 7;
+export const MERC_HATRED_PER_SPLASH_HIT = 4;
+
+export function getMercCampOwner(
+  state: Pick<GameState, 'mercCampOwners'>,
+  coord: OffsetCoord,
+): PlayableFactionId | undefined {
+  return state.mercCampOwners?.[hexKey(coord)];
+}
+
+export function getMercHatred(
+  state: Pick<GameState, 'mercHatred'>,
+  faction: FactionId,
+): number {
+  if (faction === 'creep') return 0;
+  const raw = state.mercHatred?.[faction] ?? 0;
+  return Math.max(0, Math.min(MAX_MERC_HATRED, Math.round(raw)));
+}
+
+export function addMercHatred(
+  existing: GameState['mercHatred'],
+  faction: FactionId,
+  delta: number,
+): Readonly<Partial<Record<PlayableFactionId, number>>> | undefined {
+  if (faction === 'creep' || delta <= 0) {
+    return existing;
+  }
+  const prev = existing?.[faction] ?? 0;
+  const next = Math.max(0, Math.min(MAX_MERC_HATRED, Math.round(prev + delta)));
+  return {
+    ...(existing ?? {}),
+    [faction]: next,
+  };
+}
+
+export function getMercHatredStatusLabel(hatred: number): string {
+  if (hatred >= 80) return '血仇';
+  if (hatred >= 50) return '敵視';
+  if (hatred >= 20) return '警戒';
+  return '友好';
+}
+
+export function getMercenaryUnitCombatHatredBonus(
+  state: Pick<GameState, 'mercHatred'>,
+  unit: GameUnit,
+  opponent: GameUnit,
+): number {
+  if (!unit.isMercenary) return 0;
+  return getMercenaryHatredCombatBonus(getMercHatred(state, opponent.faction));
+}
+
 /**
- * 找出指定勢力目前有存活單位駐守於相鄰 1 格（或營地本格）的所有中立傭兵營地座標。
+ * 計算於指定傭兵營地僱傭該傭兵的實際金幣花費：
+ * - 已佔領己方營地：固定享 75 折優惠（-25%），不受中立仇恨溢價影響
+ * - 未佔領中立營地：基礎原價 × (1 + 傭兵集團仇恨值 × 0.5%)（最高 +50% 溢價）
+ */
+export function getEffectiveMercenaryCost(
+  templateId: string,
+  isCampOwned: boolean,
+  mercHatred = 0,
+): number {
+  const tpl = UNIT_TEMPLATES[templateId];
+  if (!tpl) return 0;
+  if (isCampOwned) {
+    return Math.max(1, Math.round(tpl.cost * (1 - MERC_CAMP_OWNED_DISCOUNT_RATE)));
+  }
+  const clampedHatred = Math.max(0, Math.min(MAX_MERC_HATRED, mercHatred));
+  if (clampedHatred <= 0) {
+    return tpl.cost;
+  }
+  return Math.max(1, Math.round(tpl.cost * (1 + clampedHatred * 0.005)));
+}
+
+/**
+ * 找出指定勢力目前可僱傭的傭兵營地座標：
+ * - 己方已佔領之營地：隨時可直接僱傭（享 75 折優惠）
+ * - 未佔領之中立營地：須有己方存活單位駐守於相鄰 1 格內（依仇恨值計價）
+ * - 敵方已佔領之營地：不可直接僱傭，須先奪取
  */
 export function getAccessibleMercCamps(
   state: GameState,
@@ -848,24 +980,30 @@ export function getAccessibleMercCamps(
   const factionUnits = state.units.filter(
     (u) => u.faction === faction && u.hp > 0,
   );
-  if (factionUnits.length === 0) return [];
-  return camps.filter((camp) =>
-    factionUnits.some((u) => hexDistance(u.position, camp) <= 1),
-  );
+  return camps.filter((camp) => {
+    const owner = getMercCampOwner(state, camp);
+    if (owner === faction) {
+      return true;
+    }
+    if (owner !== undefined) {
+      return false;
+    }
+    return factionUnits.some((u) => hexDistance(u.position, camp) <= 1);
+  });
 }
 
 /**
- * 取得指定中立傭兵營地周圍（含營地本格與 6 鄰格）可用來部署新傭兵的空地列表。
+ * 取得指定傭兵營地周圍（已佔領或已攻破含營地本格，未攻破無主營地僅限 6 鄰格）可用來部署新傭兵的空地列表。
  */
 export function getMercCampSpawnHexes(
   state: GameState,
   campCoord: OffsetCoord,
 ): readonly OffsetCoord[] {
   const occupied = new Set(state.units.map((u) => hexKey(u.position)));
-  const candidates: OffsetCoord[] = [
-    campCoord,
-    ...getNeighbors(campCoord, state.map),
-  ];
+  const canSpawnOnCamp = !isSiegeableBuilding(state, campCoord);
+  const candidates: OffsetCoord[] = canSpawnOnCamp
+    ? [campCoord, ...getNeighbors(campCoord, state.map)]
+    : [...getNeighbors(campCoord, state.map)];
   return candidates.filter((coord) => {
     const key = hexKey(coord);
     if (occupied.has(key)) return false;
@@ -875,7 +1013,7 @@ export function getMercCampSpawnHexes(
 }
 
 /**
- * 玩家於單位相鄰（距離 <= 1）之中立傭兵營地花費金幣僱傭特殊中立傭兵（每回合依 upkeepPerTurn 扣除維持費）。
+ * 玩家於已佔領或鄰近之中立傭兵營地花費金幣僱傭特殊中立傭兵（每回合依 upkeepPerTurn 扣除維持費）。
  */
 export function hireMercenary(
   state: GameState,
@@ -897,26 +1035,40 @@ export function hireMercenary(
   }
 
   const faction = state.activeFaction;
-  const hasAdjacentAlly = state.units.some(
-    (u) =>
-      u.faction === faction &&
-      u.hp > 0 &&
-      hexDistance(u.position, campCoord) <= 1,
-  );
-  if (!hasAdjacentAlly) {
+  const owner = getMercCampOwner(state, campCoord);
+  if (owner !== undefined && owner !== faction) {
     return {
       state,
       recruitedUnit: null,
-      error: '需有己方單位移動至傭兵營地旁（距離 1 格內）方可僱傭',
+      error: '此傭兵營地已被其他勢力佔領，須先奪取方可僱傭',
     };
   }
 
+  const isOwned = owner === faction;
+  if (!isOwned) {
+    const hasAdjacentAlly = state.units.some(
+      (u) =>
+        u.faction === faction &&
+        u.hp > 0 &&
+        hexDistance(u.position, campCoord) <= 1,
+    );
+    if (!hasAdjacentAlly) {
+      return {
+        state,
+        recruitedUnit: null,
+        error: '需有己方單位移動至傭兵營地旁（距離 1 格內）方可僱傭',
+      };
+    }
+  }
+
+  const hatred = getMercHatred(state, faction);
+  const effectiveCost = getEffectiveMercenaryCost(templateId, isOwned, hatred);
   const currentGold = state.gold[faction];
-  if (currentGold < tpl.cost) {
+  if (currentGold < effectiveCost) {
     return {
       state,
       recruitedUnit: null,
-      error: `金幣不足（僱傭需要 ${tpl.cost}G，目前僅 ${currentGold}G）`,
+      error: `金幣不足（僱傭需要 ${effectiveCost}G，目前僅 ${currentGold}G）`,
     };
   }
 
@@ -942,8 +1094,13 @@ export function hireMercenary(
     },
   );
 
-  const nextGold = currentGold - tpl.cost;
+  const nextGold = currentGold - effectiveCost;
   const upkeep = tpl.upkeepPerTurn ?? 0;
+  const priceTag = isOwned
+    ? `（🏴 佔領營地 75 折，原價 ${tpl.cost}G）`
+    : effectiveCost > tpl.cost
+      ? `（🔥 傭兵仇恨溢價，原價 ${tpl.cost}G）`
+      : '';
   const nextState = refreshFogForState({
     ...state,
     units: [...state.units, mercUnit],
@@ -954,7 +1111,7 @@ export function hireMercenary(
     nextUnitSeq: state.nextUnitSeq + 1,
     log: appendLog(
       state.log,
-      `⛺ ${getSideLabel(state, faction)} 於傭兵營地 (${campCoord.col},${campCoord.row}) 花費 ${tpl.cost}G 僱傭「${mercUnit.name}」（每回合維持 -${upkeep}G，剩餘 ${nextGold}G）！`,
+      `⛺ ${getSideLabel(state, faction)} 於傭兵營地 (${campCoord.col},${campCoord.row}) 花費 ${effectiveCost}G${priceTag} 僱傭「${mercUnit.name}」（每回合維持 -${upkeep}G，剩餘 ${nextGold}G）！`,
     ),
   });
 
@@ -1028,6 +1185,13 @@ export function createGameUnit(
     ...(tpl.isHybridHero ? { isHybridHero: true } : {}),
     ...(tpl.affinityRaces?.length ? { affinityRaces: tpl.affinityRaces } : {}),
     ...(tpl.isMercenary ? { isMercenary: true } : {}),
+    ...(tpl.isCaravan
+      ? {
+          isCaravan: true,
+          caravanOrigin: position,
+          caravanTradesCompleted: 0,
+        }
+      : {}),
     ...(tpl.mercBranch ? { mercBranch: tpl.mercBranch } : {}),
     ...(typeof tpl.upkeepPerTurn === 'number' ? { upkeepPerTurn: tpl.upkeepPerTurn } : {}),
     ...(tpl.flying ? { flying: true } : {}),
@@ -1125,7 +1289,6 @@ export function applyRacialCastleTerrain(
           isBuildingTerrain(existing) ||
           existing === 'river' ||
           existing === 'lair' ||
-          existing === 'merc-camp' ||
           existing === 'mountain' ||
           existing === 'bridge' ||
           existing === 'shrine'
@@ -1260,6 +1423,7 @@ export function createInitialSkirmishState(
           terr !== 'castle' &&
           terr !== 'mountain' &&
           terr !== 'lair' &&
+          terr !== 'merc-camp' &&
           !candidatePool.some((p) => hexEquals(p, nb))
         ) {
           candidatePool.push(nb);
@@ -1356,6 +1520,8 @@ export function createInitialSkirmishState(
     timeOfDay: 'dawn',
     villageOwners: {},
     castleOwners,
+    mercCampOwners: {},
+    mercHatred: {},
     buildingHp: buildInitialBuildingHp(adaptedMap),
     ...(Object.keys(lairTerritories).length > 0 ? { lairTerritories } : {}),
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
@@ -1792,6 +1958,9 @@ export function isUnownedBuilding(state: GameState, coord: OffsetCoord): boolean
   const key = hexKey(coord);
   if (terrain.id === 'castle') {
     return state.castleOwners[key] === undefined;
+  }
+  if (terrain.id === 'merc-camp') {
+    return state.mercCampOwners?.[key] === undefined;
   }
   return state.villageOwners[key] === undefined;
 }
@@ -2251,6 +2420,17 @@ export function attackBuilding(
     );
   }
 
+  let nextMercHatred = state.mercHatred;
+  if (terrain.id === 'merc-camp') {
+    const hatredGain =
+      MERC_HATRED_PER_CAMP_SIEGE + (breached ? MERC_HATRED_PER_CAMP_BREACH : 0);
+    nextMercHatred = addMercHatred(state.mercHatred, attacker.faction, hatredGain);
+    const updatedHatred = nextMercHatred?.[attacker.faction] ?? 0;
+    newLogs.push(
+      `🔥 攻打傭兵營地激怒了傭兵集團！對${getSideLabel(state, attacker.faction)}仇恨值 +${hatredGain}（目前 ${updatedHatred}/${MAX_MERC_HATRED}・${getMercHatredStatusLabel(updatedHatred)}）。`,
+    );
+  }
+
   const nextUnits = state.units.map((u) => (u.id === attacker.id ? xpRes.unit : u));
   const pendingAdvancement =
     state.winner === null ? findNextPendingAdvancement() : null;
@@ -2263,6 +2443,7 @@ export function attackBuilding(
         ...(state.buildingHp ?? {}),
         [key]: remainingHp,
       },
+      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       pendingAdvancement,
       rngSeed: (state.rngSeed + 1) >>> 0,
       log: appendLog(state.log, ...newLogs),
@@ -2271,6 +2452,722 @@ export function attackBuilding(
     damageDealt: totalDamage,
     remainingHp,
     breached,
+  };
+}
+
+export const CARAVAN_TRADE_BASE_GOLD = 10;
+export const CARAVAN_TRADE_CROSS_FACTION_BONUS = 4;
+export const CARAVAN_TRADE_PARTNER_GOLD = 6;
+export const CARAVAN_TRADE_FRIENDLINESS_GAIN = 15;
+export const CARAVAN_MIN_ROUTE_DISTANCE = 3;
+export const CARAVAN_MEDIATION_COST = 12;
+export const CARAVAN_MEDIATION_PARTNER_GOLD = 6;
+export const MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN = 20;
+export const HORDE_GOBLIN_CASTLE_CARAVAN_COST = 18;
+export const GOBLIN_CASTLE_CARAVAN_COMMISSION = 8;
+export const HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN = 5;
+export const COMBAT_ATTACK_FRIENDLINESS_DROP = -5;
+export const COMBAT_KILL_FRIENDLINESS_DROP = -5;
+
+export interface CaravanTradeOption {
+  readonly targetCastleCoord: OffsetCoord;
+  readonly targetCastleOwner: PlayableFactionId | null;
+  readonly targetRace: RaceId | null;
+  readonly distance: number;
+  readonly currentFriendliness: number;
+  readonly goldEarned: number;
+  readonly partnerGoldEarned: number;
+  readonly friendlinessGain: number;
+  readonly canTrade: boolean;
+  readonly blockedByFeud: boolean;
+  readonly blockedByHostility: boolean;
+  readonly canMediate: boolean;
+  readonly hasActiveMediationPact: boolean;
+  readonly mediationCost: number;
+  readonly mediationFeudRaces: readonly RaceId[];
+}
+
+export interface CaravanTradeResult {
+  readonly state: GameState;
+  readonly traded: boolean;
+  readonly goldEarned: number;
+  readonly partnerGoldEarned: number;
+  readonly friendlinessGain: number;
+  readonly nextFriendliness?: number;
+  readonly error?: string;
+}
+
+export interface CaravanMediationResult {
+  readonly state: GameState;
+  readonly mediated: boolean;
+  readonly costPaid: number;
+  readonly partnerGoldEarned: number;
+  readonly pact: MediationPact | null;
+  readonly error?: string;
+}
+
+export interface HordeGoblinCaravanCastleOption {
+  readonly castleCoord: OffsetCoord;
+  readonly goblinOwner: PlayableFactionId;
+  readonly cost: number;
+  readonly goblinCommission: number;
+  readonly spawnHexes: readonly OffsetCoord[];
+}
+
+export interface HordeGoblinCaravanRecruitResult {
+  readonly state: GameState;
+  readonly recruitedUnit: GameUnit | null;
+  readonly costPaid: number;
+  readonly goblinCommission: number;
+  readonly goblinOwner: PlayableFactionId | null;
+  readonly error?: string;
+}
+
+function getCastleClusterAnchor(
+  map: GameMap,
+  start: OffsetCoord,
+): OffsetCoord {
+  if (getTerrainAt(map, start)?.id !== 'castle') {
+    return start;
+  }
+  const visited = new Set<string>([hexKey(start)]);
+  const queue: OffsetCoord[] = [start];
+  const members: OffsetCoord[] = [];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    members.push(cur);
+    for (const nb of getNeighbors(cur, map)) {
+      const k = hexKey(nb);
+      if (!visited.has(k) && getTerrainAt(map, nb)?.id === 'castle') {
+        visited.add(k);
+        queue.push(nb);
+      }
+    }
+  }
+  members.sort((a, b) => a.col - b.col || a.row - b.row);
+  return members[0] ?? start;
+}
+
+/**
+ * 查詢指定科多獸商隊目前於所在位置（或相鄰 1 格內）可進行主城貿易或外交協調的目標城堡清單：
+ * - 己方主城之間／中立城堡：距離原起點 >= 3 格即可直接貿易賺取金幣
+ * - 跨勢力主城且友好度 >= 0：距離 >= 3 格可直接貿易（雙方賺金幣＋友好度 +15）
+ * - 跨勢力主城且友好度 < 0（非 -100）：不可貿易，可由商隊花費 12G 進行外交協調，協調後擊殺對方世仇單位可提升友好度 +20
+ * - 跨勢力主城且友好度 === -100：不可調和世仇，不可貿易亦不可協調
+ */
+export function getCaravanTradeOptions(
+  state: GameState,
+  unit: GameUnit,
+): readonly CaravanTradeOption[] {
+  if (
+    state.winner !== null ||
+    !unit.isCaravan ||
+    unit.hasAttacked ||
+    unit.hp <= 0 ||
+    unit.faction === 'creep'
+  ) {
+    return [];
+  }
+
+  const origin = unit.caravanOrigin ?? unit.position;
+  const originAnchor = getCastleClusterAnchor(state.map, origin);
+  const originAnchorKey = hexKey(originAnchor);
+
+  const actorRace =
+    FACTION_PRESETS[state.factions[unit.faction]]?.raceId ?? unit.race;
+
+  const candidates: OffsetCoord[] = [
+    unit.position,
+    ...getNeighbors(unit.position, state.map),
+  ];
+  const seenAnchors = new Set<string>();
+  const options: CaravanTradeOption[] = [];
+
+  for (const coord of candidates) {
+    if (getTerrainAt(state.map, coord)?.id !== 'castle') {
+      continue;
+    }
+    const anchor = getCastleClusterAnchor(state.map, coord);
+    const anchorKey = hexKey(anchor);
+    if (seenAnchors.has(anchorKey)) {
+      continue;
+    }
+    seenAnchors.add(anchorKey);
+
+    const owner =
+      state.castleOwners[hexKey(coord)] ??
+      state.castleOwners[anchorKey] ??
+      null;
+    const isCrossFaction = Boolean(owner && owner !== unit.faction);
+    const targetRace =
+      isCrossFaction && owner
+        ? (FACTION_PRESETS[state.factions[owner]]?.raceId ?? null)
+        : null;
+    const currentFriendliness =
+      targetRace !== null
+        ? getRacialFriendliness(actorRace, targetRace, state.racialHatred)
+        : 0;
+
+    const routeDist = hexDistance(originAnchor, anchor);
+    const blockedByFeud = Boolean(
+      isCrossFaction && targetRace && isIrreconcilableFeud(currentFriendliness),
+    );
+    const blockedByHostility = Boolean(
+      isCrossFaction && targetRace && !blockedByFeud && currentFriendliness < 0,
+    );
+
+    const isValidTradeRoute =
+      anchorKey !== originAnchorKey && routeDist >= CARAVAN_MIN_ROUTE_DISTANCE;
+    // 若非敵對主城且不滿足主城距離條件則跳過；若是敵對主城則允許顯示「付金幣外交協調」選項
+    if (!isValidTradeRoute && !blockedByHostility && !blockedByFeud) {
+      continue;
+    }
+
+    const hasActiveMediationPact = Boolean(
+      owner &&
+        state.mediationPacts?.some(
+          (p) => p.initiatorFaction === unit.faction && p.targetFaction === owner,
+        ),
+    );
+    const mediationFeudRaces =
+      blockedByHostility && targetRace
+        ? getSwornEnemyRaces(targetRace, state.racialHatred, actorRace)
+        : [];
+    const canMediate = Boolean(
+      blockedByHostility && !hasActiveMediationPact && mediationFeudRaces.length > 0,
+    );
+    const canTrade = Boolean(
+      isValidTradeRoute && !blockedByFeud && !blockedByHostility,
+    );
+
+    const rawGold =
+      CARAVAN_TRADE_BASE_GOLD +
+      Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
+      (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
+    const goldEarned =
+      actorRace === 'gnome' ? Math.round(rawGold * 1.2) : rawGold;
+    const partnerGoldEarned =
+      isCrossFaction && canTrade ? CARAVAN_TRADE_PARTNER_GOLD : 0;
+    const friendlinessGain =
+      isCrossFaction && canTrade ? CARAVAN_TRADE_FRIENDLINESS_GAIN : 0;
+
+    options.push({
+      targetCastleCoord: coord,
+      targetCastleOwner: owner,
+      targetRace,
+      distance: routeDist,
+      currentFriendliness,
+      goldEarned,
+      partnerGoldEarned,
+      friendlinessGain,
+      canTrade,
+      blockedByFeud,
+      blockedByHostility,
+      canMediate,
+      hasActiveMediationPact,
+      mediationCost: CARAVAN_MEDIATION_COST,
+      mediationFeudRaces,
+    });
+  }
+
+  return options;
+}
+
+/**
+ * 執行科多獸商隊的主城貿易（跨勢力主城須友好度 >= 0）：
+ * 獲得金幣（跨勢力雙方互惠），提升雙方種族友好度 +15，並將此次貿易主城設為新起點以便往返跑商。
+ */
+export function tradeWithCastle(
+  state: GameState,
+  unitId: string,
+  targetCastleCoord: OffsetCoord,
+): CaravanTradeResult {
+  if (state.winner !== null) {
+    return {
+      state,
+      traded: false,
+      goldEarned: 0,
+      partnerGoldEarned: 0,
+      friendlinessGain: 0,
+      error: '對戰已結束',
+    };
+  }
+  const unit = state.units.find((u) => u.id === unitId);
+  if (
+    !unit ||
+    !unit.isCaravan ||
+    unit.faction !== state.activeFaction ||
+    unit.hasAttacked
+  ) {
+    return {
+      state,
+      traded: false,
+      goldEarned: 0,
+      partnerGoldEarned: 0,
+      friendlinessGain: 0,
+      error: '此單位目前無法執行商隊貿易',
+    };
+  }
+
+  const targetAnchorKey = hexKey(getCastleClusterAnchor(state.map, targetCastleCoord));
+  const option = getCaravanTradeOptions(state, unit).find(
+    (opt) =>
+      hexEquals(opt.targetCastleCoord, targetCastleCoord) ||
+      hexKey(getCastleClusterAnchor(state.map, opt.targetCastleCoord)) === targetAnchorKey,
+  );
+  if (!option) {
+    return {
+      state,
+      traded: false,
+      goldEarned: 0,
+      partnerGoldEarned: 0,
+      friendlinessGain: 0,
+      error: '商隊需移動至另一座主城旁（距原起點至少 3 格）方可進行貿易',
+    };
+  }
+  if (option.blockedByFeud) {
+    return {
+      state,
+      traded: false,
+      goldEarned: 0,
+      partnerGoldEarned: 0,
+      friendlinessGain: 0,
+      error: '雙方友好度為 -100（不可調和世仇），該主城拒絕與商隊通商與協調！',
+    };
+  }
+  if (option.blockedByHostility || !option.canTrade) {
+    return {
+      state,
+      traded: false,
+      goldEarned: 0,
+      partnerGoldEarned: 0,
+      friendlinessGain: 0,
+      error: `雙方友好度低於 0（目前 ${option.currentFriendliness}），無法直接貿易！請先由商隊花費 ${CARAVAN_MEDIATION_COST}G 進行外交協調，再擊殺對方的世仇單位提升友好度。`,
+    };
+  }
+
+  const faction = state.activeFaction;
+  const actorRace = FACTION_PRESETS[state.factions[faction]].raceId;
+  const nextGold: Record<PlayableFactionId, number> = {
+    ...state.gold,
+    [faction]: state.gold[faction] + option.goldEarned,
+  };
+  if (option.targetCastleOwner && option.partnerGoldEarned > 0) {
+    nextGold[option.targetCastleOwner] =
+      nextGold[option.targetCastleOwner] + option.partnerGoldEarned;
+  }
+
+  let nextRacialHatred = state.racialHatred;
+  let nextFriendliness: number | undefined;
+  if (option.targetRace && option.friendlinessGain > 0) {
+    const adjusted = adjustRacialFriendliness(
+      state.racialHatred,
+      actorRace,
+      option.targetRace,
+      option.friendlinessGain,
+      true,
+    );
+    nextRacialHatred = adjusted.map;
+    nextFriendliness = adjusted.nextValue;
+  }
+
+  const updatedBase: GameUnit = {
+    ...unit,
+    caravanOrigin: option.targetCastleCoord,
+    caravanTradesCompleted: (unit.caravanTradesCompleted ?? 0) + 1,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const xpRes = applyXpAndLevelUp(updatedBase, 6);
+  const nextUnits = state.units.map((u) => (u.id === unit.id ? xpRes.unit : u));
+
+  const newLogs: string[] = [];
+  if (xpRes.leveledUp) {
+    newLogs.push(`★ ${xpRes.unit.name} 透過商隊跑商升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}）！`);
+  }
+  const diplomacyNote =
+    option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
+      ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方主城分紅 +${option.partnerGoldEarned}G`
+      : '（己方主城間商路往返）';
+  newLogs.push(
+    `🐪 ${unit.name} 完成主城貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G${diplomacyNote}！`,
+  );
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      gold: nextGold,
+      ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+      log: appendLog(state.log, ...newLogs),
+    },
+    traded: true,
+    goldEarned: option.goldEarned,
+    partnerGoldEarned: option.partnerGoldEarned,
+    friendlinessGain: option.friendlinessGain,
+    nextFriendliness,
+  };
+}
+
+/**
+ * 友好度小於 0（非 -100 世仇）時，派科多獸商隊至對方主城旁支付金幣進行外交協調：
+ * 協調成立後，發起方擊殺對方的世仇種族單位即可獲得 +20 友好度（直至轉為 >= 0 開放貿易）。
+ */
+export function mediateWithCastle(
+  state: GameState,
+  unitId: string,
+  targetCastleCoord: OffsetCoord,
+): CaravanMediationResult {
+  if (state.winner !== null) {
+    return { state, mediated: false, costPaid: 0, partnerGoldEarned: 0, pact: null, error: '對戰已結束' };
+  }
+  const unit = state.units.find((u) => u.id === unitId);
+  if (
+    !unit ||
+    !unit.isCaravan ||
+    unit.faction !== state.activeFaction ||
+    unit.hasAttacked
+  ) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '須由尚未行動的己方科多獸商隊執行外交協調',
+    };
+  }
+
+  const targetAnchorKey = hexKey(getCastleClusterAnchor(state.map, targetCastleCoord));
+  const option = getCaravanTradeOptions(state, unit).find(
+    (opt) =>
+      hexEquals(opt.targetCastleCoord, targetCastleCoord) ||
+      hexKey(getCastleClusterAnchor(state.map, opt.targetCastleCoord)) === targetAnchorKey,
+  );
+  if (!option || !option.targetCastleOwner || !option.targetRace) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '商隊須位於目標勢力主城旁（距離 1 格內）方可協調',
+    };
+  }
+  if (option.blockedByFeud) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '雙方為 -100 不可調和世仇，無法進行外交協調！',
+    };
+  }
+  if (!option.blockedByHostility) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '雙方友好度已 >= 0，無須協調，可直接進行主城貿易！',
+    };
+  }
+  if (option.hasActiveMediationPact) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '已與該勢力簽訂外交協調契約，請擊殺對方的世仇單位來提升友好度！',
+    };
+  }
+  if (option.mediationFeudRaces.length === 0) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: '目標勢力目前無可指定的世仇宿敵種族',
+    };
+  }
+
+  const faction = state.activeFaction;
+  const currentGold = state.gold[faction];
+  if (currentGold < CARAVAN_MEDIATION_COST) {
+    return {
+      state,
+      mediated: false,
+      costPaid: 0,
+      partnerGoldEarned: 0,
+      pact: null,
+      error: `金幣不足（外交協調需要 ${CARAVAN_MEDIATION_COST}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  const actorRace = FACTION_PRESETS[state.factions[faction]].raceId;
+  const pact: MediationPact = {
+    id: `pact-${faction}-${option.targetCastleOwner}-t${state.turn}`,
+    initiatorFaction: faction,
+    targetFaction: option.targetCastleOwner,
+    initiatorRace: actorRace,
+    targetRace: option.targetRace,
+    feudRaces: option.mediationFeudRaces,
+    startedTurn: state.turn,
+    killsCompleted: 0,
+  };
+
+  const nextGold: Record<PlayableFactionId, number> = {
+    ...state.gold,
+    [faction]: currentGold - CARAVAN_MEDIATION_COST,
+    [option.targetCastleOwner]:
+      state.gold[option.targetCastleOwner] + CARAVAN_MEDIATION_PARTNER_GOLD,
+  };
+
+  const nextUnits = state.units.map((u) =>
+    u.id === unit.id
+      ? {
+          ...u,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        }
+      : u,
+  );
+
+  const feudNames = pact.feudRaces.map((r) => RACES[r].name).join('／');
+  const nextPacts = [...(state.mediationPacts ?? []), pact];
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      gold: nextGold,
+      mediationPacts: nextPacts,
+      log: appendLog(
+        state.log,
+        `🕊️ ${unit.name} 花費 ${CARAVAN_MEDIATION_COST}G（對方獲得 +${CARAVAN_MEDIATION_PARTNER_GOLD}G 誠意金）與 ${getSideLabel(state, option.targetCastleOwner)} 達成外交協調！擊殺對方的世仇單位（${feudNames}）每次將提升雙方友好度 +${MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN}！`,
+      ),
+    },
+    mediated: true,
+    costPaid: CARAVAN_MEDIATION_COST,
+    partnerGoldEarned: CARAVAN_MEDIATION_PARTNER_GOLD,
+    pact,
+  };
+}
+
+/**
+ * 查詢中立種族（友好度 >= 0）目前有存活單位相鄰（距離 <= 1）之「地精（聯盟・諾姆瑞根地精 `gnome`）城堡」列表，
+ * 可委託招募科多獸商隊（18G，地精城堡擁有者獲得 +8G 分潤）。
+ * 註：部落種族與聯盟地精預設敵對（靠近會遭攻擊），不可於地精城堡招募，須改至地精傭兵營地僱傭。
+ */
+export function getAccessibleGoblinCaravanCastles(
+  state: GameState,
+  faction: PlayableFactionId = state.activeFaction,
+): readonly HordeGoblinCaravanCastleOption[] {
+  if (state.winner !== null) return [];
+  const factionPreset = FACTION_PRESETS[state.factions[faction]];
+  if (!factionPreset || factionPreset.camp !== 'neutral') {
+    return [];
+  }
+
+  const neutralUnits = state.units.filter((u) => u.faction === faction && u.hp > 0);
+  if (neutralUnits.length === 0) return [];
+
+  const occupied = new Set(state.units.map((u) => hexKey(u.position)));
+  const seenAnchors = new Set<string>();
+  const results: HordeGoblinCaravanCastleOption[] = [];
+
+  for (const [key, owner] of Object.entries(state.castleOwners)) {
+    if (owner === faction) continue;
+    const ownerRace = FACTION_PRESETS[state.factions[owner]]?.raceId;
+    if (ownerRace !== 'gnome') continue;
+
+    // 友好度小於 0 時地精將視其為敵對並發動攻擊，拒絕委託招募
+    const rel = getRacialFriendliness(
+      factionPreset.raceId,
+      ownerRace,
+      state.racialHatred,
+    );
+    if (rel < 0) continue;
+
+    const [colStr, rowStr] = key.split(',');
+    const coord: OffsetCoord = { col: Number(colStr), row: Number(rowStr) };
+    if (getTerrainAt(state.map, coord)?.id !== 'castle') continue;
+
+    const hasAdjacentUnit = neutralUnits.some((u) => hexDistance(u.position, coord) <= 1);
+    if (!hasAdjacentUnit) continue;
+
+    const anchor = getCastleClusterAnchor(state.map, coord);
+    const anchorKey = hexKey(anchor);
+    if (seenAnchors.has(anchorKey)) continue;
+    seenAnchors.add(anchorKey);
+
+    // 收集此地精城堡周圍（優先城堡鄰近可通行空地）的部署空位
+    const cluster = getOwnedCastleCluster(state, coord, owner);
+    const spawnSet = new Set<string>();
+    const spawnHexes: OffsetCoord[] = [];
+    for (const cHex of cluster) {
+      for (const nb of getNeighbors(cHex, state.map)) {
+        const nk = hexKey(nb);
+        if (spawnSet.has(nk) || occupied.has(nk)) continue;
+        const tid = getTerrainAt(state.map, nb)?.id;
+        if (
+          tid &&
+          tid !== 'castle' &&
+          tid !== 'lair' &&
+          tid !== 'river' &&
+          tid !== 'mountain'
+        ) {
+          spawnSet.add(nk);
+          spawnHexes.push(nb);
+        }
+      }
+    }
+
+    results.push({
+      castleCoord: coord,
+      goblinOwner: owner,
+      cost: HORDE_GOBLIN_CASTLE_CARAVAN_COST,
+      goblinCommission: GOBLIN_CASTLE_CARAVAN_COMMISSION,
+      spawnHexes,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * 中立種族（友好度 >= 0）派遣單位移動至地精（聯盟・諾姆瑞根地精 `gnome`）城堡旁，
+ * 花費 18G 招募科多獸商隊（免維持費），地精城堡擁有者直接獲得 +8G 金幣分潤，並提升雙方友好度 +5。
+ * 部落種族不可至聯盟地精城堡招募（靠近會遭攻擊），須改至地精傭兵營地僱傭。
+ */
+export function recruitCaravanAtGoblinCastle(
+  state: GameState,
+  castleCoord: OffsetCoord,
+  preferredSpawn?: OffsetCoord,
+): HordeGoblinCaravanRecruitResult {
+  if (state.winner !== null) {
+    return {
+      state,
+      recruitedUnit: null,
+      costPaid: 0,
+      goblinCommission: 0,
+      goblinOwner: null,
+      error: '對戰已結束',
+    };
+  }
+  const faction = state.activeFaction;
+  const factionPreset = FACTION_PRESETS[state.factions[faction]];
+  if (!factionPreset || factionPreset.camp !== 'neutral') {
+    return {
+      state,
+      recruitedUnit: null,
+      costPaid: 0,
+      goblinCommission: 0,
+      goblinOwner: null,
+      error: '僅中立種族可派遣單位前往地精（gnome）城堡委託招募商隊（部落靠近會遭攻擊，請至地精傭兵營地僱傭）',
+    };
+  }
+
+  const targetAnchorKey = hexKey(getCastleClusterAnchor(state.map, castleCoord));
+  const option = getAccessibleGoblinCaravanCastles(state, faction).find(
+    (opt) =>
+      hexEquals(opt.castleCoord, castleCoord) ||
+      hexKey(getCastleClusterAnchor(state.map, opt.castleCoord)) === targetAnchorKey,
+  );
+  if (!option) {
+    return {
+      state,
+      recruitedUnit: null,
+      costPaid: 0,
+      goblinCommission: 0,
+      goblinOwner: null,
+      error: '需有己方單位移動至地精城堡旁（距離 1 格內，且非 -100 世仇）方可招募商隊',
+    };
+  }
+
+  const currentGold = state.gold[faction];
+  if (currentGold < option.cost) {
+    return {
+      state,
+      recruitedUnit: null,
+      costPaid: 0,
+      goblinCommission: 0,
+      goblinOwner: option.goblinOwner,
+      error: `金幣不足（委託地精城堡招募商隊需 ${option.cost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  if (option.spawnHexes.length === 0) {
+    return {
+      state,
+      recruitedUnit: null,
+      costPaid: 0,
+      goblinCommission: 0,
+      goblinOwner: option.goblinOwner,
+      error: '地精城堡周圍已無空位可部署科多獸商隊',
+    };
+  }
+
+  const chosenSpawn =
+    preferredSpawn && option.spawnHexes.some((c) => hexEquals(c, preferredSpawn))
+      ? preferredSpawn
+      : option.spawnHexes[0];
+
+  const caravanUnit: GameUnit = {
+    ...createGameUnit(
+      `${faction === 'player' ? 'p' : faction === 'enemy' ? 'e' : faction}-caravan-${state.nextUnitSeq}`,
+      'kodo-caravan',
+      faction,
+      chosenSpawn,
+      {
+        race: factionPreset.raceId,
+        alignment: factionPreset.alignment,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      },
+    ),
+    caravanOrigin: option.castleCoord,
+  };
+
+  const nextGold: Record<PlayableFactionId, number> = {
+    ...state.gold,
+    [faction]: currentGold - option.cost,
+    [option.goblinOwner]: state.gold[option.goblinOwner] + option.goblinCommission,
+  };
+
+  const adjusted = adjustRacialFriendliness(
+    state.racialHatred,
+    factionPreset.raceId,
+    'gnome',
+    HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN,
+    true,
+  );
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, caravanUnit],
+    gold: nextGold,
+    racialHatred: adjusted.map,
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `🐪 ${getSideLabel(state, faction)} 派員至地精城堡 (${option.castleCoord.col},${option.castleCoord.row}) 花費 ${option.cost}G 招募「科多獸商隊」（${getSideLabel(state, option.goblinOwner)}獲得 +${option.goblinCommission}G 商會分潤，雙方友好度 +${HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN}）！`,
+    ),
+  });
+
+  return {
+    state: nextState,
+    recruitedUnit: caravanUnit,
+    costPaid: option.cost,
+    goblinCommission: option.goblinCommission,
+    goblinOwner: option.goblinOwner,
   };
 }
 
@@ -2324,12 +3221,18 @@ export function moveUnit(
   const isTown = terrain?.id === 'town';
   const isVillage = terrain?.id === 'village';
   const isCastle = terrain?.id === 'castle';
+  const isMercCamp = terrain?.id === 'merc-camp';
   const capturedVillage =
     (isVillage || isTown) && state.villageOwners[destKey] !== unit.faction;
   const capturedCastle =
     isCastle && state.castleOwners[destKey] !== unit.faction;
+  const capturedMercCamp =
+    isMercCamp && state.mercCampOwners?.[destKey] !== unit.faction;
+  const wasUnownedMercCamp =
+    isMercCamp && state.mercCampOwners?.[destKey] === undefined;
 
-  const nextMovesLeft = capturedVillage ? 0 : dest.remainingMoves;
+  const nextMovesLeft =
+    capturedVillage || capturedMercCamp ? 0 : dest.remainingMoves;
 
   const nextUnits = state.units.map((u) =>
     u.id === unit.id
@@ -2350,8 +3253,21 @@ export function moveUnit(
     ? { ...state.castleOwners, [destKey]: unit.faction }
     : { ...state.castleOwners };
 
+  const nextMercCampOwners = capturedMercCamp
+    ? { ...(state.mercCampOwners ?? {}), [destKey]: unit.faction }
+    : state.mercCampOwners;
+
+  let nextMercHatred = state.mercHatred;
+  if (capturedMercCamp && wasUnownedMercCamp) {
+    nextMercHatred = addMercHatred(
+      state.mercHatred,
+      unit.faction,
+      MERC_HATRED_PER_CAMP_CAPTURE,
+    );
+  }
+
   const nextBuildingHp =
-    (capturedVillage || capturedCastle) && terrain && state.buildingHp
+    (capturedVillage || capturedCastle || capturedMercCamp) && terrain && state.buildingHp
       ? { ...state.buildingHp, [destKey]: getBuildingMaxHp(terrain.id) }
       : state.buildingHp;
 
@@ -2366,6 +3282,13 @@ export function moveUnit(
     newEntries.push(
       `🏰 ${unit.name} 佔領了城堡 (${target.col},${target.row})！`,
     );
+  } else if (capturedMercCamp) {
+    const hatredNote = wasUnownedMercCamp
+      ? `（🔥 傭兵集團仇恨值 +${MERC_HATRED_PER_CAMP_CAPTURE}，目前 ${nextMercHatred?.[unit.faction] ?? 0}/${MAX_MERC_HATRED}）`
+      : '';
+    newEntries.push(
+      `⛺ ${unit.name} 佔領了傭兵營地 (${target.col},${target.row})！往後於此僱傭享 75 折優惠${hatredNote}！`,
+    );
   } else if (dest.stoppedByZoc) {
     newEntries.push(
       `${unit.name} 移至 (${target.col},${target.row})，進入敵方控制區（ZoC）強制停止。`,
@@ -2378,11 +3301,14 @@ export function moveUnit(
       units: nextUnits,
       villageOwners: nextVillageOwners,
       castleOwners: nextCastleOwners,
+      ...(nextMercCampOwners ? { mercCampOwners: nextMercCampOwners } : {}),
+      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
       log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
     }),
     moved: true,
     capturedVillage,
+    capturedMercCamp,
     stoppedByZoc: dest.stoppedByZoc,
   };
 }
@@ -2458,6 +3384,16 @@ export function attackUnit(
   );
   const attackerShrineBonus = getShrineBonus(state.map, attacker.position);
   const defenderShrineBonus = getShrineBonus(state.map, defender.position);
+  const attackerMercHatredBonus = getMercenaryUnitCombatHatredBonus(
+    state,
+    attacker,
+    defender,
+  );
+  const defenderMercHatredBonus = getMercenaryUnitCombatHatredBonus(
+    state,
+    defender,
+    attacker,
+  );
 
   const rng = injectedRng ?? createSeededRng(state.rngSeed);
   const resolution = resolveCombat(
@@ -2476,6 +3412,8 @@ export function attackUnit(
       defenderSwarmBonus,
       attackerShrineBonus,
       defenderShrineBonus,
+      attackerMercHatredBonus,
+      defenderMercHatredBonus,
     },
     rng,
   );
@@ -2652,6 +3590,124 @@ export function attackUnit(
     finalUnits = afterSplash;
   }
 
+  // 攻擊或擊殺傭兵集團成員時提升傭兵集團仇恨值
+  let mercHatredDelta = 0;
+  if (defender.isMercenary) {
+    mercHatredDelta +=
+      MERC_HATRED_PER_UNIT_ATTACK +
+      (resolution.defenderKilled ? MERC_HATRED_PER_UNIT_KILL : 0);
+  }
+  for (const hit of splashHits) {
+    const victim = state.units.find((u) => u.id === hit.unitId);
+    if (victim?.isMercenary) {
+      mercHatredDelta +=
+        MERC_HATRED_PER_SPLASH_HIT + (hit.killed ? MERC_HATRED_PER_SPLASH_HIT : 0);
+    }
+  }
+  let nextMercHatred = state.mercHatred;
+  if (mercHatredDelta > 0) {
+    nextMercHatred = addMercHatred(state.mercHatred, attacker.faction, mercHatredDelta);
+    const updatedHatred = nextMercHatred?.[attacker.faction] ?? 0;
+    newLogs.push(
+      `🔥 攻擊傭兵集團成員使傭兵集團對${getSideLabel(state, attacker.faction)}仇恨值 +${mercHatredDelta}（目前 ${updatedHatred}/${MAX_MERC_HATRED}・${getMercHatredStatusLabel(updatedHatred)}）！`,
+    );
+  }
+
+  // 攻擊他國勢力單位會降低雙方種族友好度（-5 攻擊、擊殺額外 -5；-100 不可調和世仇不再變動）
+  let nextRacialHatred = state.racialHatred;
+  if (
+    defender.faction !== 'creep' &&
+    attacker.faction !== defender.faction
+  ) {
+    const atkFactionRace = FACTION_PRESETS[state.factions[attacker.faction]].raceId;
+    const defFactionRace = FACTION_PRESETS[state.factions[defender.faction]].raceId;
+    if (atkFactionRace !== defFactionRace) {
+      const drop =
+        COMBAT_ATTACK_FRIENDLINESS_DROP +
+        (resolution.defenderKilled ? COMBAT_KILL_FRIENDLINESS_DROP : 0);
+      const adjusted = adjustRacialFriendliness(
+        state.racialHatred,
+        atkFactionRace,
+        defFactionRace,
+        drop,
+        true,
+      );
+      nextRacialHatred = adjusted.map;
+    }
+  }
+
+  // 外交協調契約結算：若攻擊方擊殺了「協調對象的世仇種族單位」，提升雙方友好度 +20（達 >= 0 即完成協調並開放主城貿易！）
+  let nextMediationPacts = state.mediationPacts;
+  if (state.mediationPacts && state.mediationPacts.length > 0) {
+    const killedVictims: GameUnit[] = [];
+    if (resolution.defenderKilled) {
+      killedVictims.push(defender);
+    }
+    for (const hit of splashHits) {
+      if (hit.killed) {
+        const victim = state.units.find((u) => u.id === hit.unitId);
+        if (victim) killedVictims.push(victim);
+      }
+    }
+
+    if (killedVictims.length > 0) {
+      const updatedPacts: MediationPact[] = [];
+      let pactsChanged = false;
+
+      for (const pact of state.mediationPacts) {
+        if (pact.initiatorFaction !== attacker.faction) {
+          updatedPacts.push(pact);
+          continue;
+        }
+        let matchingKills = 0;
+        for (const victim of killedVictims) {
+          const victimFactionRace =
+            victim.faction !== 'creep'
+              ? FACTION_PRESETS[state.factions[victim.faction]]?.raceId
+              : undefined;
+          if (
+            pact.feudRaces.includes(victim.race) ||
+            (victimFactionRace !== undefined && pact.feudRaces.includes(victimFactionRace))
+          ) {
+            matchingKills++;
+          }
+        }
+        if (matchingKills === 0) {
+          updatedPacts.push(pact);
+          continue;
+        }
+
+        pactsChanged = true;
+        const totalGain = matchingKills * MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN;
+        const adjusted = adjustRacialFriendliness(
+          nextRacialHatred,
+          pact.initiatorRace,
+          pact.targetRace,
+          totalGain,
+          true,
+        );
+        nextRacialHatred = adjusted.map;
+        const nextVal = adjusted.nextValue;
+        const nextKills = pact.killsCompleted + matchingKills;
+        if (nextVal >= 0) {
+          newLogs.push(
+            `🤝 外交協調達成！擊殺 ${getSideLabel(state, pact.targetFaction)} 的世仇單位使雙方友好度 +${totalGain}（達 ${nextVal > 0 ? `+${nextVal}` : nextVal}），正式解除敵對並開放主城貿易！`,
+          );
+          // 達成 >= 0 後自動結案移除該契約
+        } else {
+          newLogs.push(
+            `🕊️ 外交協調生效！擊殺 ${getSideLabel(state, pact.targetFaction)} 的世仇單位使雙方友好度 +${totalGain}（目前 ${nextVal}，達 0 即可開放主城貿易）！`,
+          );
+          updatedPacts.push({ ...pact, killsCompleted: nextKills });
+        }
+      }
+
+      if (pactsChanged) {
+        nextMediationPacts = updatedPacts;
+      }
+    }
+  }
+
   const winner = checkWinner(finalUnits);
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
@@ -2667,6 +3723,9 @@ export function attackUnit(
         newlyFallen.length > 0
           ? [...newlyFallen, ...state.fallenUnits]
           : state.fallenUnits,
+      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+      ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+      ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
       pendingAdvancement,
       winner,
       rngSeed: (state.rngSeed + 1) >>> 0,
@@ -3045,7 +4104,7 @@ export function runCreepPhase(state: GameState): GameState {
           pool.push(CREEP_HERO_TEMPLATE_ID);
         }
         if (radius >= 4 || state.turn >= 8) {
-          pool.push(CREEP_ELITE_TEMPLATE_ID);
+          pool.push(CREEP_ELITE_TEMPLATE_ID, CREEP_OGRE_ELITE_TEMPLATE_ID);
         }
         tplId = pool[Math.floor(rng.next() * pool.length)];
       }

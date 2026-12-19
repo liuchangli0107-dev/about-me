@@ -389,6 +389,15 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     gold: normalizedGold,
     villageOwners: normalizeRecord<PlayableFactionId>(state.villageOwners),
     castleOwners: normalizeRecord<PlayableFactionId>(state.castleOwners),
+    ...(state.mercCampOwners !== undefined
+      ? { mercCampOwners: normalizeRecord<PlayableFactionId>(state.mercCampOwners) }
+      : {}),
+    ...(state.mercHatred !== undefined
+      ? { mercHatred: normalizeRecord<number>(state.mercHatred) as Readonly<Partial<Record<PlayableFactionId, number>>> }
+      : {}),
+    ...(Array.isArray(state.mediationPacts)
+      ? { mediationPacts: state.mediationPacts }
+      : {}),
     ...(state.lairTerritories !== undefined
       ? { lairTerritories: normalizeRecord<number>(state.lairTerritories) }
       : {}),

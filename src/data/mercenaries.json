@@ -4,7 +4,7 @@
       "id": "goblin",
       "name": "熱砂地精商會",
       "icon": "💣",
-      "summary": "熱砂港／藏寶海灣中立分支：炸彈兵狂暴爆破、工程師緩速支援與飛行飛艇火力壓制。"
+      "summary": "熱砂港／藏寶海灣中立分支：炸彈兵狂暴爆破、工程師緩速支援、飛行飛艇火力壓制與可於主城貿易賺金增友的科多獸商隊。"
     },
     "ethereal": {
       "id": "ethereal",
@@ -114,6 +114,27 @@
         { "id": "aerial-bombard", "name": "高空轟炸彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
       ],
       "resistances": { "blade": 15, "pierce": 5, "impact": 15, "fire": 15 }
+    },
+    "merc-kodo-caravan": {
+      "typeId": "merc-kodo-caravan",
+      "name": "熱砂科多獸商隊",
+      "race": "goblin",
+      "isMercenary": true,
+      "isCaravan": true,
+      "mercBranch": "goblin",
+      "upkeepPerTurn": 1,
+      "specialSummary": "熱砂地精商會貿易商隊（維持 1G/回合）：供非地精種族僱傭！穿梭於主城之間進行貿易賺取金幣並提升雙方種族友好度 +15（-100 不可調和世仇除外）",
+      "abilities": ["skirmisher"],
+      "level": 1,
+      "cost": 20,
+      "alignment": "neutral",
+      "maxHp": 40,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "merc-kodo-trample", "name": "科多衝撞", "damage": 5, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "merc-caravan-blunderbuss", "name": "護衛火槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
+      ],
+      "resistances": { "blade": 10, "pierce": 10, "impact": 15 }
     },
     "merc-ethereal-arcanist": {
       "typeId": "merc-ethereal-arcanist",

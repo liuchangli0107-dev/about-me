@@ -4,11 +4,12 @@ import {
   CAMP_IDS,
   FACTION_PRESETS,
   FACTION_PRESET_IDS,
+  IRRECONCILABLE_FEUD,
   RACES,
-  areSameCampAllies,
+  friendlinessKey,
   getFactionsByCamp,
-  getRacialHatred,
-  hatredKey,
+  getFriendlinessStatusLabel,
+  getRacialFriendliness,
   type CampId,
   type FactionPresetId,
   type RaceId,
@@ -123,37 +124,50 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
     });
   };
 
-  const setCampPairHatred = (campA: CampId, campB: CampId, value: number, symmetric = true) => {
+  const setCampPairFriendliness = (
+    campA: CampId,
+    campB: CampId,
+    value: number,
+    symmetric = true,
+  ) => {
     const next: Record<string, number> = { ...racialHatred };
     const racesA = FACTION_PRESET_IDS.filter((r) => RACES[r].camp === campA);
     const racesB = FACTION_PRESET_IDS.filter((r) => RACES[r].camp === campB);
     for (const a of racesA) {
       for (const b of racesB) {
-        if (a === b || areSameCampAllies(a, b)) continue;
-        next[hatredKey(a, b)] = value;
-        if (symmetric && !areSameCampAllies(b, a)) {
-          next[hatredKey(b, a)] = value;
+        if (a === b) continue;
+        next[friendlinessKey(a, b)] = value;
+        if (symmetric) {
+          next[friendlinessKey(b, a)] = value;
         }
       }
     }
     onChangeRacialHatred(next);
   };
 
-  const handleSetRacePairHatred = (value: number) => {
-    if (areSameCampAllies(hatredSource, hatredTarget)) return;
+  const handleSetRacePairFriendliness = (value: number) => {
+    if (hatredSource === hatredTarget) return;
     onChangeRacialHatred({
       ...racialHatred,
-      [hatredKey(hatredSource, hatredTarget)]: value,
+      [friendlinessKey(hatredSource, hatredTarget)]: value,
+      [friendlinessKey(hatredTarget, hatredSource)]: value,
     });
   };
 
-  const currentPairLocked = areSameCampAllies(hatredSource, hatredTarget);
-  const currentPairHatred = getRacialHatred(hatredSource, hatredTarget, racialHatred);
+  const formatRel = (v: number): string => (v > 0 ? `+${v}` : `${v}`);
+  const currentPairSameRace = hatredSource === hatredTarget;
+  const currentPairFriendliness = getRacialFriendliness(
+    hatredSource,
+    hatredTarget,
+    racialHatred,
+  );
 
-  const allianceVsHordeSample = getRacialHatred('human', 'orc', racialHatred);
-  const neutralVsAllianceSample = getRacialHatred('pandaren', 'human', racialHatred);
-  const neutralVsHordeSample = getRacialHatred('pandaren', 'orc', racialHatred);
-  const neutralVsNeutralSample = getRacialHatred('pandaren', 'goblin', racialHatred);
+  const allianceInternalSample = getRacialFriendliness('human', 'night-elf', racialHatred);
+  const hordeInternalSample = getRacialFriendliness('orc', 'blood-elf', racialHatred);
+  const allianceVsHordeSample = getRacialFriendliness('human', 'orc', racialHatred);
+  const neutralVsAllianceSample = getRacialFriendliness('pandaren', 'human', racialHatred);
+  const neutralVsHordeSample = getRacialFriendliness('pandaren', 'orc', racialHatred);
+  const neutralVsNeutralSample = getRacialFriendliness('pandaren', 'goblin', racialHatred);
 
   const renderDetailedFactionColumn = (side: PlayableFactionId) => {
     const style = SIDE_COLORS[side];
@@ -355,15 +369,15 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
           </div>
         </div>
 
-        {/* Racial Hatred & Diplomacy Settings */}
+        {/* Racial Friendliness & Diplomacy Settings (+100 .. -100) */}
         <div className="px-6 py-3.5 border-b border-slate-800 bg-slate-900/70">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-xs font-bold text-rose-300">
-                🔥 種族仇恨值與陣營外交設定
+              <div className="text-xs font-bold text-amber-300">
+                🤝 種族友好度與陣營外交設定（+100 至 -100 · -100 為不可調和世仇）
               </div>
               <p className="text-[11px] text-slate-400">
-                🛡️ 聯盟內種族、🪓 部落內種族為同陣營同盟，AI 嚴格不互相攻擊（仇恨鎖定 0）；仇恨越高，AI 越優先集火目標種族。
+                預設：聯盟內／部落內友好度 <strong className="text-emerald-300">+50～0</strong>、中立與其他種族為 <strong className="text-sky-300">0</strong>、聯盟↔部落為 <strong className="text-rose-300">-50 以下</strong>（含狼人↔不死族、德萊尼↔獸人 <strong className="text-rose-400">-100 世仇</strong>）。友好度 ≥ 0 時 AI 休戰且可商隊貿易；&lt; 0 不可貿易須由商隊付費協調。
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -373,15 +387,15 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                   onClick={() => onChangeRacialHatred({})}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600"
                 >
-                  重設預設仇恨
+                  重設預設外交
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setShowHatredSection((v) => !v)}
-                className="px-3 py-1 rounded-lg text-xs font-bold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 transition-colors"
+                className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition-colors"
               >
-                {showHatredSection ? '▲ 收合仇恨設定' : '▼ 展開調整仇恨值'}
+                {showHatredSection ? '▲ 收合外交設定' : '▼ 展開調整友好度'}
               </button>
             </div>
           </div>
@@ -389,46 +403,24 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
           {showHatredSection && (
             <div className="mt-4 space-y-4">
               {/* Camp-level quick sliders */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
                   <div className="flex items-center justify-between text-xs mb-1.5">
                     <span className="font-bold text-slate-200">
-                      🛡️ 聯盟 ↔ 🪓 部落 陣營仇恨
-                    </span>
-                    <span className="font-mono font-bold text-rose-300">
-                      {allianceVsHordeSample}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={allianceVsHordeSample}
-                    onChange={(e) =>
-                      setCampPairHatred('alliance', 'horde', Number(e.target.value))
-                    }
-                    className="w-full accent-rose-500"
-                  />
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="font-bold text-slate-200">
-                      ⚖️ 中立 ↔ 🛡️ 聯盟 仇恨
+                      🛡️ 聯盟 ↔ 🛡️ 聯盟（預設 50～0）
                     </span>
                     <span className="font-mono font-bold text-sky-300">
-                      {neutralVsAllianceSample}
+                      {formatRel(allianceInternalSample)}
                     </span>
                   </div>
                   <input
                     type="range"
                     min={0}
-                    max={100}
+                    max={50}
                     step={5}
-                    value={neutralVsAllianceSample}
+                    value={Math.max(0, Math.min(50, allianceInternalSample))}
                     onChange={(e) =>
-                      setCampPairHatred('neutral', 'alliance', Number(e.target.value))
+                      setCampPairFriendliness('alliance', 'alliance', Number(e.target.value))
                     }
                     className="w-full accent-sky-500"
                   />
@@ -437,20 +429,86 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                 <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
                   <div className="flex items-center justify-between text-xs mb-1.5">
                     <span className="font-bold text-slate-200">
-                      ⚖️ 中立 ↔ 🪓 部落 仇恨
+                      🪓 部落 ↔ 🪓 部落（預設 50～0）
                     </span>
-                    <span className="font-mono font-bold text-amber-300">
-                      {neutralVsHordeSample}
+                    <span className="font-mono font-bold text-emerald-300">
+                      {formatRel(hordeInternalSample)}
                     </span>
                   </div>
                   <input
                     type="range"
                     min={0}
+                    max={50}
+                    step={5}
+                    value={Math.max(0, Math.min(50, hordeInternalSample))}
+                    onChange={(e) =>
+                      setCampPairFriendliness('horde', 'horde', Number(e.target.value))
+                    }
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <span className="font-bold text-slate-200">
+                      🛡️ 聯盟 ↔ 🪓 部落（預設 ≤ -50）
+                    </span>
+                    <span className="font-mono font-bold text-rose-300">
+                      {formatRel(allianceVsHordeSample)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={allianceVsHordeSample}
+                    onChange={(e) =>
+                      setCampPairFriendliness('alliance', 'horde', Number(e.target.value))
+                    }
+                    className="w-full accent-rose-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <span className="font-bold text-slate-200">
+                      ⚖️ 中立 ↔ 🛡️ 聯盟 友好度
+                    </span>
+                    <span className="font-mono font-bold text-sky-300">
+                      {formatRel(neutralVsAllianceSample)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={neutralVsAllianceSample}
+                    onChange={(e) =>
+                      setCampPairFriendliness('neutral', 'alliance', Number(e.target.value))
+                    }
+                    className="w-full accent-sky-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <span className="font-bold text-slate-200">
+                      ⚖️ 中立 ↔ 🪓 部落 友好度
+                    </span>
+                    <span className="font-mono font-bold text-amber-300">
+                      {formatRel(neutralVsHordeSample)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-100}
                     max={100}
                     step={5}
                     value={neutralVsHordeSample}
                     onChange={(e) =>
-                      setCampPairHatred('neutral', 'horde', Number(e.target.value))
+                      setCampPairFriendliness('neutral', 'horde', Number(e.target.value))
                     }
                     className="w-full accent-amber-500"
                   />
@@ -459,30 +517,30 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                 <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
                   <div className="flex items-center justify-between text-xs mb-1.5">
                     <span className="font-bold text-slate-200">
-                      ⚖️ 中立 ↔ ⚖️ 中立 內戰仇恨
+                      ⚖️ 中立 ↔ ⚖️ 中立 友好度
                     </span>
                     <span className="font-mono font-bold text-emerald-300">
-                      {neutralVsNeutralSample}
+                      {formatRel(neutralVsNeutralSample)}
                     </span>
                   </div>
                   <input
                     type="range"
-                    min={0}
+                    min={-100}
                     max={100}
                     step={5}
                     value={neutralVsNeutralSample}
                     onChange={(e) =>
-                      setCampPairHatred('neutral', 'neutral', Number(e.target.value))
+                      setCampPairFriendliness('neutral', 'neutral', Number(e.target.value))
                     }
                     className="w-full accent-emerald-500"
                   />
                 </div>
               </div>
 
-              {/* Fine-grained race-to-race hatred editor */}
+              {/* Fine-grained race-to-race friendliness editor */}
               <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-700 space-y-2.5">
                 <div className="text-xs font-bold text-slate-200">
-                  🎯 細部單一種族仇恨微調（0 = AI 不攻擊，100 = 最高優先集火）
+                  🎯 細部單一種族友好度微調（+100 至交，0 休戰，-100 不可調和世仇）
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <select
@@ -497,7 +555,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       </option>
                     ))}
                   </select>
-                  <span className="text-slate-400">對</span>
+                  <span className="text-slate-400">↔</span>
                   <select
                     aria-label="目標種族"
                     value={hatredTarget}
@@ -510,27 +568,44 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       </option>
                     ))}
                   </select>
-                  <span className="text-slate-400">仇恨值：</span>
-                  {currentPairLocked ? (
+                  <span className="text-slate-400">友好度：</span>
+                  {currentPairSameRace ? (
                     <span className="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
-                      0（同陣營同盟，AI 鎖定不互攻）
+                      +50（同種族同胞）
                     </span>
                   ) : (
-                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
                       <input
                         type="range"
-                        min={0}
+                        min={-100}
                         max={100}
                         step={5}
-                        value={currentPairHatred}
+                        value={currentPairFriendliness}
                         onChange={(e) =>
-                          handleSetRacePairHatred(Number(e.target.value))
+                          handleSetRacePairFriendliness(Number(e.target.value))
                         }
-                        className="flex-1 accent-rose-500"
+                        className="flex-1 accent-amber-500"
                       />
-                      <span className="w-10 text-right font-mono font-bold text-rose-300">
-                        {currentPairHatred}
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] border ${
+                          currentPairFriendliness <= IRRECONCILABLE_FEUD
+                            ? 'bg-rose-950 text-rose-200 border-rose-500/70'
+                            : currentPairFriendliness < 0
+                              ? 'bg-orange-950/70 text-orange-200 border-orange-500/50'
+                              : currentPairFriendliness === 0
+                                ? 'bg-slate-800 text-slate-200 border-slate-600'
+                                : 'bg-emerald-950/70 text-emerald-200 border-emerald-500/50'
+                        }`}
+                      >
+                        {formatRel(currentPairFriendliness)} · {getFriendlinessStatusLabel(currentPairFriendliness)}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSetRacePairFriendliness(IRRECONCILABLE_FEUD)}
+                        className="px-2 py-0.5 rounded text-[11px] font-bold bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-500/50"
+                      >
+                        設為 -100 世仇
+                      </button>
                     </div>
                   )}
                 </div>

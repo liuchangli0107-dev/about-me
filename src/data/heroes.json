@@ -364,7 +364,7 @@
     "isHybridHero": true,
     "affinityRaces": ["orc", "ogre"],
     "unique": true,
-    "specialSummary": "獨立混血英雄・莫克納薩爾獸王（獸人×食人魔｜上限 Lv99・不可轉職）：游擊無視 ZoC、吸血雙戰斧與米莎戰熊緩速突擊；與獸人／食人魔具血脈親和，且可招降野怪「森林巨魔狂戰士」",
+    "specialSummary": "獨立混血英雄・莫克納薩爾獸王（獸人×食人魔｜上限 Lv99・不可轉職）：游擊無視 ZoC、吸血雙戰斧與米莎戰熊緩速突擊；與獸人／食人魔具血脈親和，且可招降野怪「荒野食人魔」",
     "abilities": ["skirmisher"],
     "level": 1,
     "cost": 36,

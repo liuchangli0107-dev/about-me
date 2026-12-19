@@ -27,6 +27,8 @@ interface CombatModalProps {
   readonly defenderSwarmBonus?: number;
   readonly attackerShrineBonus?: number;
   readonly defenderShrineBonus?: number;
+  readonly attackerMercHatredBonus?: number;
+  readonly defenderMercHatredBonus?: number;
   readonly timeOfDay: TimeOfDay;
   readonly selectedWeaponId: string;
   readonly onSelectWeapon: (weaponId: string) => void;
@@ -55,6 +57,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
   defenderSwarmBonus = 0,
   attackerShrineBonus = 0,
   defenderShrineBonus = 0,
+  attackerMercHatredBonus = 0,
+  defenderMercHatredBonus = 0,
   timeOfDay,
   selectedWeaponId,
   onSelectWeapon,
@@ -93,6 +97,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
     defenderSwarmBonus,
     attackerShrineBonus,
     defenderShrineBonus,
+    attackerMercHatredBonus,
+    defenderMercHatredBonus,
   });
 
   useEffect(() => {
@@ -216,6 +222,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                       (神殿 +{prediction.attacker.shrineBonus}%)
                     </span>
                   )}
+                  {prediction.attacker.mercHatredBonus > 0 && (
+                    <span className="ml-1 text-orange-300 font-bold">
+                      (傭兵仇恨 +{prediction.attacker.mercHatredBonus}%)
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -287,6 +298,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                     {prediction.defender.shrineBonus > 0 && (
                       <span className="ml-1 text-fuchsia-300 font-bold">
                         (神殿 +{prediction.defender.shrineBonus}%)
+                      </span>
+                    )}
+                    {prediction.defender.mercHatredBonus > 0 && (
+                      <span className="ml-1 text-orange-300 font-bold">
+                        (傭兵仇恨 +{prediction.defender.mercHatredBonus}%)
                       </span>
                     )}
                   </span>

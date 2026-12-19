@@ -12,7 +12,7 @@ import {
 import {
   FACTION_PRESETS,
   canAiAttackTarget,
-  getEffectiveUnitHatred,
+  getEffectiveUnitFriendliness,
   getUnitTerrainDefense,
 } from './factions';
 import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
@@ -28,11 +28,17 @@ import {
   canSubjugateCreep,
   computeReachableForUnit,
   endTurn,
+  getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getBuildingHp,
+  getCaravanTradeOptions,
+  getEffectiveMercenaryCost,
   getEffectiveRecruitCost,
   getFactionIncome,
+  getMercCampOwner,
   getMercCampSpawnHexes,
+  getMercHatred,
+  getMercenaryUnitCombatHatredBonus,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
   getShrineBonus,
@@ -40,9 +46,12 @@ import {
   hasParentRaceAffinity,
   hireMercenary,
   isSiegeableBuilding,
+  mediateWithCastle,
   moveUnit,
+  recruitCaravanAtGoblinCastle,
   recruitUnit,
   subjugateCreep,
+  tradeWithCastle,
   type GameState,
   type GameUnit,
 } from './state';
@@ -157,6 +166,16 @@ function scoreAttackCandidate(
   );
   const attackerShrineBonus = getShrineBonus(state.map, dest);
   const defenderShrineBonus = getShrineBonus(state.map, defender.position);
+  const attackerMercHatredBonus = getMercenaryUnitCombatHatredBonus(
+    state,
+    attacker,
+    defender,
+  );
+  const defenderMercHatredBonus = getMercenaryUnitCombatHatredBonus(
+    state,
+    defender,
+    attacker,
+  );
 
   const pred = predictCombat({
     attacker,
@@ -173,6 +192,8 @@ function scoreAttackCandidate(
     defenderSwarmBonus,
     attackerShrineBonus,
     defenderShrineBonus,
+    attackerMercHatredBonus,
+    defenderMercHatredBonus,
   });
 
   const expectedDamageScore = pred.attacker.expectedEffectiveDamage * 3.0;
@@ -213,9 +234,9 @@ function scoreAttackCandidate(
       : 35
     : 0;
 
-  // 種族仇恨值加成（含混血英雄對原混血種族仇恨減半親和）：0..100 -> -22.5 .. +22.5
-  const hatred = getEffectiveUnitHatred(attacker, defender, state.racialHatred);
-  const hatredBonus = (hatred - 50) * 0.45;
+  // 種族友好度加成（-100 不可調和世仇最優先集火 -> +45 分；0 休戰 -> 0 分）
+  const friendliness = getEffectiveUnitFriendliness(attacker, defender, state.racialHatred);
+  const hostilityBonus = (-friendliness - 25) * 0.45;
 
   return (
     20 +
@@ -229,7 +250,7 @@ function scoreAttackCandidate(
     lowHpTargetBonus +
     terrainBonus +
     villageBonus +
-    hatredBonus
+    hostilityBonus
   );
 }
 
@@ -246,7 +267,7 @@ function scoreMoveCandidate(
 
   let score = 0;
 
-  // 1. Strongly value capturing unowned / hostile enemy villages and towns (never steal from same-camp allies)
+  // 1. Strongly value capturing unowned / hostile enemy villages, towns, and mercenary camps (never steal from same-camp allies)
   const existingOwner = state.villageOwners[destKey];
   const isAlliedOwner =
     existingOwner !== undefined &&
@@ -260,6 +281,19 @@ function scoreMoveCandidate(
     score += terrain.id === 'town' ? 72 : 58;
   } else if (isAlliedOwner) {
     score -= 40;
+  }
+
+  if (terrain.id === 'merc-camp') {
+    const campOwner = state.mercCampOwners?.[destKey];
+    const isAlliedCamp =
+      campOwner !== undefined &&
+      campOwner !== unit.faction &&
+      !canAiAttackTarget(unit.race, state.factions[campOwner], state.racialHatred);
+    if (campOwner !== unit.faction && !isAlliedCamp) {
+      score += 66;
+    } else if (isAlliedCamp) {
+      score -= 40;
+    }
   }
 
   // 2. Low-HP units prioritize retreating onto healing terrain (village / castle)
@@ -358,7 +392,13 @@ export function chooseBestUnitAction(
       const nbTerrain = getTerrainAt(state.map, nb);
       const hpLeft = getBuildingHp(state, nb);
       const baseSiegeScore =
-        nbTerrain?.id === 'castle' ? 58 : nbTerrain?.id === 'town' ? 54 : 48;
+        nbTerrain?.id === 'castle'
+          ? 58
+          : nbTerrain?.id === 'town'
+            ? 54
+            : nbTerrain?.id === 'merc-camp'
+              ? 52
+              : 48;
       const finishBonus = hpLeft <= 20 ? 14 : 0;
       const siegeScore = baseSiegeScore + finishBonus;
       if (siegeScore > bestAction.score) {
@@ -478,6 +518,38 @@ export function stepAiUnit(
 ): AiStepResult {
   const actingUnit = state.units.find((u) => u.id === unitId);
   if (actingUnit && actingUnit.faction === state.activeFaction && !actingUnit.hasAttacked) {
+    // AI 科多獸商隊若已在可貿易主城旁，直接完成貿易；若對象友好度 < 0 且金幣充裕則先付費進行外交協調！
+    if (actingUnit.isCaravan) {
+      const allOpts = getCaravanTradeOptions(state, actingUnit);
+      const tradeOpts = allOpts.filter((o) => o.canTrade);
+      if (tradeOpts.length > 0) {
+        const bestOpt = [...tradeOpts].sort((a, b) => b.goldEarned - a.goldEarned)[0];
+        const tradeRes = tradeWithCastle(state, actingUnit.id, bestOpt.targetCastleCoord);
+        if (tradeRes.traded) {
+          return {
+            state: tradeRes.state,
+            action: { kind: 'wait', unitId: actingUnit.id, score: 130 },
+          };
+        }
+      }
+      const mediateOpts = allOpts.filter((o) => o.canMediate);
+      if (
+        mediateOpts.length > 0 &&
+        state.gold[state.activeFaction] >= mediateOpts[0].mediationCost + 10
+      ) {
+        const medRes = mediateWithCastle(
+          state,
+          actingUnit.id,
+          mediateOpts[0].targetCastleCoord,
+        );
+        if (medRes.mediated) {
+          return {
+            state: medRes.state,
+            action: { kind: 'wait', unitId: actingUnit.id, score: 115 },
+          };
+        }
+      }
+    }
     // AI 食人魔或雷克薩若緊鄰可招降的「森林巨魔狂戰士」，優先直接招降入隊！
     const subjugatable = state.units.find((u) =>
       canSubjugateCreep(state, actingUnit, u),
@@ -683,14 +755,16 @@ export function stepAiHireMercenary(state: GameState): AiStepResult {
     return { state, action: null };
   }
 
+  const hatred = getMercHatred(state, faction);
   for (const camp of camps) {
     const spawns = getMercCampSpawnHexes(state, camp);
     if (spawns.length === 0) continue;
+    const isOwned = getMercCampOwner(state, camp) === faction;
 
     const candidates = MERCENARY_TEMPLATE_IDS.map((id) => UNIT_TEMPLATES[id]).filter(
       (tpl) =>
         Boolean(tpl) &&
-        tpl.cost <= gold &&
+        getEffectiveMercenaryCost(tpl.typeId, isOwned, hatred) <= gold &&
         income.netIncome - (tpl.upkeepPerTurn ?? 0) >= 2,
     );
     if (candidates.length === 0) continue;
@@ -751,6 +825,31 @@ export function runAiTurn(
     if (mercStep.action) {
       current = mercStep.state;
       actions.push(mercStep.action);
+    }
+  }
+
+  // Neutral AI adjacent to a peaceful Gnome castle may commission a Kodo Caravan (paying Gnome a commission)
+  if (
+    current.winner === null &&
+    !current.units.some((u) => u.faction === aiFaction && u.isCaravan && u.hp > 0)
+  ) {
+    const goblinCastles = getAccessibleGoblinCaravanCastles(current, aiFaction);
+    if (
+      goblinCastles.length > 0 &&
+      goblinCastles[0].spawnHexes.length > 0 &&
+      current.gold[aiFaction] >= goblinCastles[0].cost + 12
+    ) {
+      const comm = recruitCaravanAtGoblinCastle(current, goblinCastles[0].castleCoord);
+      if (comm.recruitedUnit) {
+        current = comm.state;
+        actions.push({
+          kind: 'recruit',
+          unitId: comm.recruitedUnit.id,
+          templateId: 'kodo-caravan',
+          castleCoord: comm.recruitedUnit.position,
+          score: 52,
+        });
+      }
     }
   }
 

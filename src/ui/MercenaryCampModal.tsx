@@ -9,10 +9,13 @@ import type { OffsetCoord } from '../core/hex';
 import type { PlayableFactionId } from '../core/pathfinding';
 import {
   FACTION_LABELS,
+  MAX_MERC_HATRED,
   MERCENARY_BRANCHES,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
   UNIT_TEMPLATES,
+  getEffectiveMercenaryCost,
+  getMercHatredStatusLabel,
   type FactionIncomeInfo,
   type MercenaryBranchId,
 } from '../core/state';
@@ -20,6 +23,8 @@ import {
 interface MercenaryCampModalProps {
   readonly faction: PlayableFactionId;
   readonly campCoord: OffsetCoord;
+  readonly campOwner?: PlayableFactionId;
+  readonly mercHatred: number;
   readonly gold: number;
   readonly income: FactionIncomeInfo;
   readonly spawnHexes: readonly OffsetCoord[];
@@ -32,12 +37,17 @@ type BranchFilter = 'all' | MercenaryBranchId;
 const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
   faction,
   campCoord,
+  campOwner,
+  mercHatred,
   gold,
   income,
   spawnHexes,
   onHire,
   onCancel,
 }) => {
+  const isCampOwned = campOwner === faction;
+  const hatredStatus = getMercHatredStatusLabel(mercHatred);
+  const hatredSurchargePct = Math.round(mercHatred * 0.5);
   const [branchFilter, setBranchFilter] = useState<BranchFilter>('all');
   const [selectedSpawn, setSelectedSpawn] = useState<OffsetCoord>(
     () => spawnHexes[0] ?? campCoord,
@@ -97,6 +107,32 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
           >
             ✕
           </button>
+        </div>
+
+        {/* Camp Ownership & Mercenary Guild Hatred Banner */}
+        <div className="px-6 py-2 bg-slate-950/85 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          {isCampOwned ? (
+            <span className="font-bold text-emerald-300">
+              🏴 已佔領此傭兵營地 · 全兵種享 75 折招募優惠（-25%，免中立仇恨溢價）
+            </span>
+          ) : (
+            <span className="text-amber-200">
+              ⛺ 中立未佔領營地（{hatredSurchargePct > 0 ? `原價 +${hatredSurchargePct}% 仇恨溢價` : '原價招募'}）· 攻破營地（45 HP）並進駐佔領後可享 <strong className="text-emerald-300">75 折優惠</strong>
+            </span>
+          )}
+          <span
+            className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
+              mercHatred >= 80
+                ? 'bg-rose-500/20 text-rose-200 border-rose-400/50'
+                : mercHatred >= 50
+                  ? 'bg-orange-500/20 text-orange-200 border-orange-400/50'
+                  : mercHatred >= 20
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/45'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+            }`}
+          >
+            🔥 傭兵集團仇恨：{mercHatred}/{MAX_MERC_HATRED}（{hatredStatus}）
+          </span>
         </div>
 
         {/* Spawn Hex Selector */}
@@ -182,7 +218,14 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
             if (!tpl) return null;
             const branch = tpl.mercBranch ? MERCENARY_BRANCHES[tpl.mercBranch] : null;
             const upkeep = tpl.upkeepPerTurn ?? 0;
-            const canHire = gold >= tpl.cost && spawnHexes.length > 0;
+            const effectiveCost = getEffectiveMercenaryCost(
+              typeId,
+              isCampOwned,
+              mercHatred,
+            );
+            const hasDiscount = effectiveCost < tpl.cost;
+            const hasSurcharge = effectiveCost > tpl.cost;
+            const canHire = gold >= effectiveCost && spawnHexes.length > 0;
             const isDragon = tpl.mercBranch === 'dragonflight';
 
             return (
@@ -210,6 +253,11 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
                     {tpl.flying && (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/45">
                         ✈️ 飛行無視地形
+                      </span>
+                    )}
+                    {tpl.isCaravan && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                        🐪 主城貿易賺金＋友好
                       </span>
                     )}
                     {tpl.abilities?.map((ab) => (
@@ -251,11 +299,19 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
                       : 'bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950'
                   }`}
                 >
-                  {spawnHexes.length === 0
-                    ? '無空位'
-                    : canHire
-                      ? `僱傭 (${tpl.cost}G)`
-                      : `需 ${tpl.cost}G`}
+                  {spawnHexes.length === 0 ? (
+                    '無空位'
+                  ) : (
+                    <span>
+                      {canHire ? '僱傭 ' : '需 '}
+                      {(hasDiscount || hasSurcharge) && (
+                        <span className="line-through opacity-60 mr-1 font-mono">
+                          {tpl.cost}G
+                        </span>
+                      )}
+                      <span className="font-mono">{effectiveCost}G</span>
+                    </span>
+                  )}
                 </button>
               </div>
             );
