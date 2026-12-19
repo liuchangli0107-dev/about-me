@@ -14,16 +14,61 @@ import {
 } from './hex';
 import type { GameMap } from './map';
 
-export type FactionId = 'player' | 'enemy' | 'side3' | 'side4';
+export type FactionId =
+  | 'player'
+  | 'enemy'
+  | 'side3'
+  | 'side4'
+  | 'side5'
+  | 'side6'
+  | 'side7'
+  | 'side8'
+  | 'side9'
+  | 'side10'
+  | 'side11'
+  | 'side12'
+  | 'side13'
+  | 'side14'
+  | 'side15'
+  | 'side16';
 
 export const ALL_FACTION_IDS: readonly FactionId[] = [
   'player',
   'enemy',
   'side3',
   'side4',
+  'side5',
+  'side6',
+  'side7',
+  'side8',
+  'side9',
+  'side10',
+  'side11',
+  'side12',
+  'side13',
+  'side14',
+  'side15',
+  'side16',
 ] as const;
 
-export type PlayerCount = 2 | 3 | 4;
+export const MAX_PLAYER_COUNT = 16;
+
+export type PlayerCount =
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13
+  | 14
+  | 15
+  | 16;
 
 export interface PathUnit {
   readonly id: string;
@@ -99,6 +144,7 @@ export function computeReachableHexes(
   map: GameMap,
   unit: PathUnit,
   allUnits: readonly PathUnit[],
+  blockedHexKeys?: ReadonlySet<string>,
 ): ReachableResult {
   const isSkirmisher = Boolean(unit.abilities?.includes('skirmisher'));
   const enemyZocHexes = isSkirmisher
@@ -180,8 +226,8 @@ export function computeReachableHexes(
     for (const next of getNeighbors(current.coord, map)) {
       const nextKey = hexKey(next);
 
-      // Enemy units completely block entry
-      if (enemyOccupied.has(nextKey)) {
+      // Enemy units and fortified unowned buildings block entry
+      if (enemyOccupied.has(nextKey) || blockedHexKeys?.has(nextKey)) {
         continue;
       }
 

@@ -30,25 +30,44 @@ export const DEFAULT_SIDE_CONTROL: SideControlMap = {
   enemy: 'ai',
   side3: 'ai',
   side4: 'ai',
+  side5: 'ai',
+  side6: 'ai',
+  side7: 'ai',
+  side8: 'ai',
+  side9: 'ai',
+  side10: 'ai',
+  side11: 'ai',
+  side12: 'ai',
+  side13: 'ai',
+  side14: 'ai',
+  side15: 'ai',
+  side16: 'ai',
 };
 
 export function normalizeSideControl(
   input: Partial<Record<FactionId, SideControlMode>> | boolean,
 ): SideControlMap {
+  const result = {} as Record<FactionId, SideControlMode>;
   if (typeof input === 'boolean') {
-    return {
-      player: 'manual',
-      enemy: input ? 'ai' : 'manual',
-      side3: 'ai',
-      side4: 'ai',
-    };
+    for (const side of ALL_FACTION_IDS) {
+      if (side === 'player') {
+        result[side] = 'manual';
+      } else if (side === 'enemy') {
+        result[side] = input ? 'ai' : 'manual';
+      } else {
+        result[side] = 'ai';
+      }
+    }
+    return result;
   }
-  return {
-    player: input.player === 'ai' ? 'ai' : 'manual',
-    enemy: input.enemy === 'ai' ? 'ai' : 'manual',
-    side3: input.side3 === 'manual' ? 'manual' : 'ai',
-    side4: input.side4 === 'manual' ? 'manual' : 'ai',
-  };
+  for (const side of ALL_FACTION_IDS) {
+    if (side === 'player' || side === 'enemy') {
+      result[side] = input[side] === 'ai' ? 'ai' : 'manual';
+    } else {
+      result[side] = input[side] === 'manual' ? 'manual' : 'ai';
+    }
+  }
+  return result;
 }
 
 export function formatSideControlLabel(
@@ -109,6 +128,15 @@ const VALID_SIDE_IDS = new Set<string>(ALL_FACTION_IDS);
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+/** 允許空陣列（相容部分後端 JSON 編碼將空物件轉成 [] 的情況） */
+function isRecordOrEmptyArray(val: unknown): boolean {
+  return isRecord(val) || (Array.isArray(val) && val.length === 0);
+}
+
+function normalizeRecord<T>(val: unknown): Readonly<Record<string, T>> {
+  return isRecord(val) ? (val as Readonly<Record<string, T>>) : {};
 }
 
 export function buildSaveSummary(
@@ -215,7 +243,9 @@ function validateGameState(raw: unknown): raw is GameState {
   ) {
     return false;
   }
-  if (!isRecord(raw.villageOwners) || !isRecord(raw.castleOwners)) return false;
+  if (!isRecordOrEmptyArray(raw.villageOwners) || !isRecordOrEmptyArray(raw.castleOwners)) {
+    return false;
+  }
   if (typeof raw.rngSeed !== 'number' || typeof raw.nextUnitSeq !== 'number') {
     return false;
   }
@@ -332,6 +362,14 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       ? parsed.savedAt
       : new Date().toISOString();
 
+  const normalizedFactions = {} as Record<FactionId, FactionPresetId>;
+  const normalizedGold = {} as Record<FactionId, number>;
+  for (const side of ALL_FACTION_IDS) {
+    normalizedFactions[side] = state.factions[side] ?? DEFAULT_FACTION_MATCHUP[side];
+    normalizedGold[side] =
+      typeof state.gold[side] === 'number' ? state.gold[side] : INITIAL_GOLD;
+  }
+
   // Ensure unit & fallenUnits array typing is strictly preserved (default [] for legacy saves)
   const validatedState: GameState = {
     ...state,
@@ -339,18 +377,16 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       Array.isArray(state.activeSides) && state.activeSides.length >= 2
         ? (state.activeSides as readonly FactionId[])
         : ['player', 'enemy'],
-    factions: {
-      player: state.factions.player,
-      enemy: state.factions.enemy,
-      side3: state.factions.side3 ?? DEFAULT_FACTION_MATCHUP.side3,
-      side4: state.factions.side4 ?? DEFAULT_FACTION_MATCHUP.side4,
-    },
-    gold: {
-      player: state.gold.player,
-      enemy: state.gold.enemy,
-      side3: typeof state.gold.side3 === 'number' ? state.gold.side3 : INITIAL_GOLD,
-      side4: typeof state.gold.side4 === 'number' ? state.gold.side4 : INITIAL_GOLD,
-    },
+    factions: normalizedFactions,
+    gold: normalizedGold,
+    villageOwners: normalizeRecord<FactionId>(state.villageOwners),
+    castleOwners: normalizeRecord<FactionId>(state.castleOwners),
+    ...(state.castleLevels !== undefined
+      ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
+      : {}),
+    ...(state.buildingHp !== undefined
+      ? { buildingHp: normalizeRecord<number>(state.buildingHp) }
+      : {}),
     units: state.units as readonly GameUnit[],
     fallenUnits: Array.isArray(state.fallenUnits)
       ? (state.fallenUnits as readonly FallenUnitRecord[])

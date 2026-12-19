@@ -1,8 +1,13 @@
 import React from 'react';
 import { RACES } from '../core/factions';
+import { hexKey, type OffsetCoord } from '../core/hex';
+import { getTerrainAt } from '../core/map';
 import type { FactionId } from '../core/pathfinding';
 import {
+  GOLD_PER_TOWN,
+  GOLD_PER_VILLAGE,
   getActiveSides,
+  getCastleKeepAndLevel,
   getFactionIncome,
   getSideLabel,
   type FallenUnitRecord,
@@ -15,6 +20,7 @@ interface BattleStatsPanelProps {
   readonly selectedUnitId: string | null;
   readonly isAiTurn: boolean;
   readonly onSelectUnit: (unitId: string) => void;
+  readonly onSelectBuilding?: (coord: OffsetCoord) => void;
 }
 
 function hasSupportAbility(unit: GameUnit): boolean {
@@ -35,6 +41,7 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   selectedUnitId,
   isAiTurn,
   onSelectUnit,
+  onSelectBuilding,
 }) => {
   const SIDE_THEMES: Readonly<
     Record<
@@ -42,26 +49,22 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
       { readonly border: string; readonly headerBg: string; readonly title: string }
     >
   > = {
-    player: {
-      border: 'border-sky-500/35',
-      headerBg: 'bg-sky-950/35',
-      title: 'text-sky-300',
-    },
-    enemy: {
-      border: 'border-rose-500/35',
-      headerBg: 'bg-rose-950/35',
-      title: 'text-rose-300',
-    },
-    side3: {
-      border: 'border-emerald-500/35',
-      headerBg: 'bg-emerald-950/35',
-      title: 'text-emerald-300',
-    },
-    side4: {
-      border: 'border-amber-500/35',
-      headerBg: 'bg-amber-950/35',
-      title: 'text-amber-300',
-    },
+    player: { border: 'border-sky-500/35', headerBg: 'bg-sky-950/35', title: 'text-sky-300' },
+    enemy: { border: 'border-rose-500/35', headerBg: 'bg-rose-950/35', title: 'text-rose-300' },
+    side3: { border: 'border-emerald-500/35', headerBg: 'bg-emerald-950/35', title: 'text-emerald-300' },
+    side4: { border: 'border-amber-500/35', headerBg: 'bg-amber-950/35', title: 'text-amber-300' },
+    side5: { border: 'border-purple-500/35', headerBg: 'bg-purple-950/35', title: 'text-purple-300' },
+    side6: { border: 'border-cyan-500/35', headerBg: 'bg-cyan-950/35', title: 'text-cyan-300' },
+    side7: { border: 'border-orange-500/35', headerBg: 'bg-orange-950/35', title: 'text-orange-300' },
+    side8: { border: 'border-pink-500/35', headerBg: 'bg-pink-950/35', title: 'text-pink-300' },
+    side9: { border: 'border-indigo-500/35', headerBg: 'bg-indigo-950/35', title: 'text-indigo-300' },
+    side10: { border: 'border-lime-500/35', headerBg: 'bg-lime-950/35', title: 'text-lime-300' },
+    side11: { border: 'border-blue-500/35', headerBg: 'bg-blue-950/35', title: 'text-blue-300' },
+    side12: { border: 'border-red-500/35', headerBg: 'bg-red-950/35', title: 'text-red-300' },
+    side13: { border: 'border-teal-500/35', headerBg: 'bg-teal-950/35', title: 'text-teal-300' },
+    side14: { border: 'border-fuchsia-500/35', headerBg: 'bg-fuchsia-950/35', title: 'text-fuchsia-300' },
+    side15: { border: 'border-slate-400/35', headerBg: 'bg-slate-800/60', title: 'text-slate-200' },
+    side16: { border: 'border-yellow-600/40', headerBg: 'bg-yellow-950/40', title: 'text-yellow-300' },
   };
 
   const renderSideTable = (side: FactionId) => {
@@ -74,6 +77,51 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
     const gold = state.gold[side];
     const canPickUnit =
       !isAiTurn && state.winner === null && state.activeFaction === side;
+
+    // Collect owned castle clusters (with keep + level), town hexes, and village hexes
+    const castleHexes: OffsetCoord[] = [];
+    for (const [key, owner] of Object.entries(state.castleOwners)) {
+      if (owner !== side) continue;
+      const [colStr, rowStr] = key.split(',');
+      const coord = { col: Number(colStr), row: Number(rowStr) };
+      if (getTerrainAt(state.map, coord)?.id === 'castle') {
+        castleHexes.push(coord);
+      }
+    }
+    const visitedCastleKeys = new Set<string>();
+    const castleSummaries: Array<{
+      readonly keepCoord: OffsetCoord;
+      readonly level: number;
+      readonly hexCount: number;
+    }> = [];
+    for (const c of castleHexes) {
+      const k = hexKey(c);
+      if (visitedCastleKeys.has(k)) continue;
+      const info = getCastleKeepAndLevel(state, c, side);
+      if (!info) continue;
+      for (const member of info.cluster) {
+        visitedCastleKeys.add(hexKey(member));
+      }
+      castleSummaries.push({
+        keepCoord: info.keepCoord,
+        level: info.level,
+        hexCount: info.cluster.length,
+      });
+    }
+
+    const townHexes: OffsetCoord[] = [];
+    const villageHexes: OffsetCoord[] = [];
+    for (const [key, owner] of Object.entries(state.villageOwners)) {
+      if (owner !== side) continue;
+      const [colStr, rowStr] = key.split(',');
+      const coord = { col: Number(colStr), row: Number(rowStr) };
+      const tId = getTerrainAt(state.map, coord)?.id;
+      if (tId === 'town') townHexes.push(coord);
+      else if (tId === 'village') villageHexes.push(coord);
+    }
+
+    const totalOwnedBuildingHexes =
+      castleHexes.length + townHexes.length + villageHexes.length;
 
     const accentBorder = theme.border;
     const accentHeaderBg = theme.headerBg;
@@ -102,9 +150,78 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
               🪙 {gold}G (+{income.totalIncome})
             </span>
             <span className="text-slate-400">
-              {income.villageCount}村{income.townCount > 0 ? `·${income.townCount}鎮` : ''}
+              {castleSummaries.length}堡({castleHexes.length}格) · {income.townCount}鎮 · {income.villageCount}村
             </span>
           </div>
+        </div>
+
+        {/* Owned Buildings Summary */}
+        <div className="p-3 border-b border-slate-800/80">
+          <div className="text-[11px] font-semibold text-amber-300/90 mb-2 flex items-center justify-between">
+            <span>🏗️ 已佔領建築（{totalOwnedBuildingHexes} 格）</span>
+            {canPickUnit && onSelectBuilding && totalOwnedBuildingHexes > 0 && (
+              <span className="text-[10px] text-slate-400 font-normal">
+                點擊建築可快速升級
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2 mb-2 text-[11px] font-mono">
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+              <div className="text-[10px] text-slate-400 font-sans">🏰 城堡 (每級+2G)</div>
+              <div className="text-slate-100 font-bold">
+                {castleSummaries.length} 座 / {castleHexes.length} 格 (+{income.castleIncome}G)
+              </div>
+            </div>
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+              <div className="text-[10px] text-slate-400 font-sans">🏘️ 城鎮 (+{GOLD_PER_TOWN}G)</div>
+              <div className="text-amber-200 font-bold">
+                {townHexes.length} 格 (+{income.townIncome}G)
+              </div>
+            </div>
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+              <div className="text-[10px] text-slate-400 font-sans">🏡 村落 (+{GOLD_PER_VILLAGE}G)</div>
+              <div className="text-emerald-200 font-bold">
+                {villageHexes.length} 格 (+{income.villageIncome}G)
+              </div>
+            </div>
+          </div>
+          {totalOwnedBuildingHexes > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              {castleSummaries.map((c) => (
+                <button
+                  key={`c-${hexKey(c.keepCoord)}`}
+                  type="button"
+                  disabled={!canPickUnit || !onSelectBuilding}
+                  onClick={() => onSelectBuilding?.(c.keepCoord)}
+                  className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 hover:bg-amber-500/25 disabled:cursor-default disabled:hover:bg-amber-500/15"
+                >
+                  🏰 Lv{c.level}·{c.hexCount}格 ({c.keepCoord.col},{c.keepCoord.row})
+                </button>
+              ))}
+              {townHexes.map((t) => (
+                <button
+                  key={`t-${hexKey(t)}`}
+                  type="button"
+                  disabled={!canPickUnit || !onSelectBuilding}
+                  onClick={() => onSelectBuilding?.(t)}
+                  className="px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-200 border border-yellow-500/30 hover:bg-yellow-500/20 disabled:cursor-default disabled:hover:bg-yellow-500/10"
+                >
+                  🏘️ ({t.col},{t.row})
+                </button>
+              ))}
+              {villageHexes.map((v) => (
+                <button
+                  key={`v-${hexKey(v)}`}
+                  type="button"
+                  disabled={!canPickUnit || !onSelectBuilding}
+                  onClick={() => onSelectBuilding?.(v)}
+                  className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-500/20 disabled:cursor-default disabled:hover:bg-emerald-500/10"
+                >
+                  🏡 ({v.col},{v.row})
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Alive Units Table */}
@@ -301,15 +418,32 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   };
 
   const activeSides = getActiveSides(state);
+  let totalMapBuildings = 0;
+  let totalOwnedBuildings = 0;
+  for (let col = 0; col < state.map.cols; col++) {
+    for (let row = 0; row < state.map.rows; row++) {
+      const coord = { col, row };
+      const t = getTerrainAt(state.map, coord);
+      if (!t) continue;
+      if (t.id === 'castle') {
+        totalMapBuildings++;
+        if (state.castleOwners[hexKey(coord)]) totalOwnedBuildings++;
+      } else if (t.id === 'town' || t.id === 'village') {
+        totalMapBuildings++;
+        if (state.villageOwners[hexKey(coord)]) totalOwnedBuildings++;
+      }
+    }
+  }
+  const unownedBuildings = totalMapBuildings - totalOwnedBuildings;
 
   return (
     <div className="mt-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <h3 className="text-xs font-bold text-slate-300">
-          📊 各方兵力統計（{activeSides.length}人 · 存活單位 / 陣亡單位）
+          📊 各方戰況統計（{activeSides.length}人 · 建築 / 存活單位 / 陣亡單位）
         </h3>
         <span className="text-[11px] font-mono text-slate-400">
-          總存活 {state.units.length} · 總陣亡 {state.fallenUnits.length}
+          總存活 {state.units.length} · 總陣亡 {state.fallenUnits.length} · 已佔建築 {totalOwnedBuildings}/{totalMapBuildings} 格（無主 {unownedBuildings}）
         </span>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

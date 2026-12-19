@@ -5,7 +5,13 @@ import {
   hexToPixel,
   type OffsetCoord,
 } from '../core/hex';
-import { getTerrainAt, type GameMap, type TerrainId } from '../core/map';
+import {
+  getBuildingMaxHp,
+  getTerrainAt,
+  isBuildingTerrain,
+  type GameMap,
+  type TerrainId,
+} from '../core/map';
 import type { FactionId, ReachableNode } from '../core/pathfinding';
 import type { GameUnit } from '../core/state';
 import type { CameraState } from './camera';
@@ -17,6 +23,9 @@ export interface HexRenderOptions {
   readonly activeFaction: FactionId;
   readonly villageOwners: Readonly<Record<string, FactionId>>;
   readonly castleOwners?: Readonly<Record<string, FactionId>>;
+  readonly castleLevels?: Readonly<Record<string, number>>;
+  readonly buildingHp?: Readonly<Record<string, number>>;
+  readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
   readonly hoveredHex: OffsetCoord | null;
   readonly selectedUnitId: string | null;
@@ -33,6 +42,18 @@ const FACTION_COLORS: Readonly<
   enemy: { flag: '#fb7185', fill: '#dc2626', stroke: '#fecaca' },
   side3: { flag: '#34d399', fill: '#059669', stroke: '#a7f3d0' },
   side4: { flag: '#fbbf24', fill: '#d97706', stroke: '#fde68a' },
+  side5: { flag: '#c084fc', fill: '#9333ea', stroke: '#e9d5ff' },
+  side6: { flag: '#22d3ee', fill: '#0891b2', stroke: '#a5f3fc' },
+  side7: { flag: '#fb923c', fill: '#ea580c', stroke: '#fed7aa' },
+  side8: { flag: '#f472b6', fill: '#db2777', stroke: '#fbcfe8' },
+  side9: { flag: '#818cf8', fill: '#4f46e5', stroke: '#c7d2fe' },
+  side10: { flag: '#a3e635', fill: '#65a30d', stroke: '#d9f99d' },
+  side11: { flag: '#60a5fa', fill: '#2563eb', stroke: '#bfdbfe' },
+  side12: { flag: '#f87171', fill: '#b91c1c', stroke: '#fca5a5' },
+  side13: { flag: '#2dd4bf', fill: '#0d9488', stroke: '#99f6e4' },
+  side14: { flag: '#e879f9', fill: '#c026d3', stroke: '#f5d0fe' },
+  side15: { flag: '#cbd5e1', fill: '#64748b', stroke: '#f1f5f9' },
+  side16: { flag: '#d97706', fill: '#92400e', stroke: '#fcd34d' },
 };
 
 function traceHexPath(
@@ -494,6 +515,9 @@ export function renderHexGrid(
     activeFaction,
     villageOwners,
     castleOwners,
+    castleLevels,
+    buildingHp,
+    siegeableBuildingKeys,
     recruitableCastleKeys,
     hoveredHex,
     selectedUnitId,
@@ -566,6 +590,16 @@ export function renderHexGrid(
       );
 
       const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
+      const isSiegeable = Boolean(siegeableBuildingKeys?.has(key));
+      const isBuilding = isBuildingTerrain(terrain.id);
+      const isOwnedBuilding =
+        terrain.id === 'castle'
+          ? Boolean(castleOwners?.[key])
+          : terrain.id === 'village' || terrain.id === 'town'
+            ? Boolean(villageOwners[key])
+            : false;
+      const bHp = buildingHp?.[key];
+      const bMaxHp = getBuildingMaxHp(terrain.id);
 
       if (reachNode) {
         traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
@@ -584,6 +618,13 @@ export function renderHexGrid(
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = 'rgba(251, 113, 133, 0.95)';
+        ctx.stroke();
+      } else if (isSiegeable) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.28)';
+        ctx.fill();
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.95)';
         ctx.stroke();
       } else if (isRecruitableCastle) {
         traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
@@ -609,7 +650,33 @@ export function renderHexGrid(
         ctx.fillText(`${col},${row}`, center.x, center.y - hexSize * 0.56);
       }
 
-      if (reachNode?.stoppedByZoc) {
+      // Draw mini Building HP bar on unowned fortified buildings (hp > 0)
+      if (isBuilding && !isOwnedBuilding && typeof bHp === 'number' && bHp > 0 && bMaxHp > 0 && !unitHere) {
+        const ratio = Math.max(0, Math.min(1, bHp / bMaxHp));
+        const bw = hexSize * 0.82;
+        const bh = 3.8;
+        const bx = center.x - bw / 2;
+        const by = center.y + hexSize * 0.46;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+        ctx.fillStyle = ratio > 0.5 ? '#f59e0b' : '#f97316';
+        ctx.fillRect(bx, by, bw * ratio, bh);
+      }
+
+      const castleLv = castleLevels?.[key];
+      if (terrain.id === 'castle' && typeof castleLv === 'number' && castleLv > 1 && !unitHere) {
+        ctx.fillStyle = '#fef08a';
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`Lv${castleLv}`, center.x, center.y + hexSize * 0.56);
+      } else if (isSiegeable && !unitHere) {
+        ctx.fillStyle = '#fed7aa';
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('攻城', center.x, center.y - hexSize * 0.52);
+      } else if (reachNode?.stoppedByZoc) {
         ctx.fillStyle = '#fde68a';
         ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
         ctx.fillText('ZoC', center.x, center.y + hexSize * 0.56);

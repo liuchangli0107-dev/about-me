@@ -14,24 +14,28 @@ import {
   getUnitMoveCost,
   getUnitTerrainDefense,
   type FactionPresetId,
+  type RacialHatredMap,
 } from '../core/factions';
-import { hexDistance, hexEquals, hexKey, type OffsetCoord } from '../core/hex';
+import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '../core/hex';
 import {
   DEFAULT_MAP_PRESET_ID,
   MAP_PRESETS,
   MAP_PRESET_IDS,
   TERRAINS,
+  getBuildingMaxHp,
   getHitChanceFromDefense,
+  getMapMaxPlayers,
   getTerrainAt,
+  isBuildingTerrain,
   type MapPresetId,
 } from '../core/map';
 import {
-  computeReachableHexes,
   type FactionId,
   type PlayerCount,
 } from '../core/pathfinding';
 import {
   DEFAULT_SIDE_CONTROL,
+  createSavePayload,
   parseGameSave,
   type SideControlMap,
   type SideControlMode,
@@ -41,20 +45,27 @@ import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
   advanceUnit,
+  attackBuilding,
   attackUnit,
   canUndo,
   commitState,
+  computeReachableForUnit,
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
   getActiveSides,
+  getBuildingHp,
+  getBuildingUpgradeInfo,
   getFactionIncome,
   getMinRecruitCost,
   getRecruitableCastleHexes,
   getSideLabel,
+  isSiegeableBuilding,
+  isUnownedBuilding,
   moveUnit,
   recruitUnit,
   undoLastAction,
+  upgradeBuilding,
   type HistoryState,
 } from '../core/state';
 import {
@@ -66,6 +77,11 @@ import {
 import { renderHexGrid } from '../renderer/hexRenderer';
 import LoginCard from '../components/LoginCard';
 import { useAuth } from '../context/AuthContext';
+import {
+  deleteCloudSlot,
+  fetchCloudSaves,
+  saveCloudSlot,
+} from '../utils/auth';
 import {
   deleteSlot,
   downloadSaveFile,
@@ -91,7 +107,7 @@ interface PendingCombat {
 }
 
 const WesnothView: React.FC = () => {
-  const { user, isBootstrapping, logout } = useAuth();
+  const { user, token, isBootstrapping, logout } = useAuth();
   const isUnlocked = Boolean(
     user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),
   );
@@ -105,12 +121,24 @@ const WesnothView: React.FC = () => {
   >({ ...DEFAULT_FACTION_MATCHUP });
   const [mapDraft, setMapDraft] = useState<MapPresetId>(DEFAULT_MAP_PRESET_ID);
   const [playerCountDraft, setPlayerCountDraft] = useState<PlayerCount>(2);
+  const [racialHatredDraft, setRacialHatredDraft] = useState<RacialHatredMap>({});
   const [showFactionModal, setShowFactionModal] = useState<boolean>(false);
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
   const [saveSlots, setSaveSlots] = useState<
     Record<SaveSlotId, WesnothSavePayload | null>
   >(() => listAllSaves());
+  const [cloudSaves, setCloudSaves] = useState<
+    Record<SaveSlotId, WesnothSavePayload | null>
+  >({
+    autosave: null,
+    'slot-1': null,
+    'slot-2': null,
+    'slot-3': null,
+  });
+  const [cloudLoading, setCloudLoading] = useState<boolean>(false);
+  const [cloudBusySlot, setCloudBusySlot] = useState<SaveSlotId | null>(null);
+  const [cloudError, setCloudError] = useState<string>('');
   const [saveNotice, setSaveNotice] = useState<string>('');
   const [history, setHistory] = useState<HistoryState>(() =>
     createHistoryState(createInitialSkirmishState()),
@@ -135,6 +163,8 @@ const WesnothView: React.FC = () => {
   const [hoveredHex, setHoveredHex] = useState<OffsetCoord | null>(null);
   const [pendingCombat, setPendingCombat] = useState<PendingCombat | null>(null);
   const [recruitCastle, setRecruitCastle] = useState<OffsetCoord | null>(null);
+  const [selectedBuildingCoord, setSelectedBuildingCoord] =
+    useState<OffsetCoord | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 1120,
     height: 700,
@@ -161,8 +191,27 @@ const WesnothView: React.FC = () => {
     ) {
       return null;
     }
-    return computeReachableHexes(gameState.map, selectedUnit, gameState.units);
-  }, [isAiTurn, gameState.map, gameState.units, gameState.activeFaction, gameState.winner, selectedUnit]);
+    return computeReachableForUnit(gameState, selectedUnit);
+  }, [isAiTurn, gameState, selectedUnit]);
+
+  const siegeableBuildingKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (
+      isAiTurn ||
+      gameState.winner !== null ||
+      !selectedUnit ||
+      selectedUnit.faction !== gameState.activeFaction ||
+      selectedUnit.hasAttacked
+    ) {
+      return keys;
+    }
+    for (const nb of getNeighbors(selectedUnit.position, gameState.map)) {
+      if (isSiegeableBuilding(gameState, nb)) {
+        keys.add(hexKey(nb));
+      }
+    }
+    return keys;
+  }, [isAiTurn, gameState, selectedUnit]);
 
   const attackableUnitIds = useMemo(() => {
     const ids = new Set<string>();
@@ -257,6 +306,7 @@ const WesnothView: React.FC = () => {
       activeMapId,
       gameState.factions,
       activeCount,
+      gameState.racialHatred,
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -269,12 +319,18 @@ const WesnothView: React.FC = () => {
   const handleQuickSwitchMap = (nextMapId: MapPresetId) => {
     aiProcessedRef.current.clear();
     setMapDraft(nextMapId);
-    const activeCount = getActiveSides(gameState).length as PlayerCount;
+    const maxForNextMap = getMapMaxPlayers(nextMapId) as PlayerCount;
+    const activeCount = Math.min(
+      getActiveSides(gameState).length,
+      maxForNextMap,
+    ) as PlayerCount;
+    setPlayerCountDraft(activeCount);
     const fresh = createInitialSkirmishState(
       undefined,
       nextMapId,
       gameState.factions,
       activeCount,
+      gameState.racialHatred,
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -286,13 +342,16 @@ const WesnothView: React.FC = () => {
 
   const handleQuickSwitchPlayerCount = (nextCount: PlayerCount) => {
     aiProcessedRef.current.clear();
-    setPlayerCountDraft(nextCount);
-    const activeMapId = gameState.mapId ?? DEFAULT_MAP_PRESET_ID;
+    const currentMapId = gameState.mapId ?? DEFAULT_MAP_PRESET_ID;
+    const maxForCurrentMap = getMapMaxPlayers(currentMapId) as PlayerCount;
+    const clampedCount = Math.min(nextCount, maxForCurrentMap) as PlayerCount;
+    setPlayerCountDraft(clampedCount);
     const fresh = createInitialSkirmishState(
       undefined,
-      activeMapId,
+      currentMapId,
       gameState.factions,
-      nextCount,
+      clampedCount,
+      gameState.racialHatred,
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -309,6 +368,7 @@ const WesnothView: React.FC = () => {
       mapDraft,
       factionDraft,
       playerCountDraft,
+      racialHatredDraft,
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -319,9 +379,70 @@ const WesnothView: React.FC = () => {
     setShowFactionModal(false);
   };
 
+  const refreshCloudSaves = useCallback(async () => {
+    if (!token || !isUnlocked) {
+      return;
+    }
+    setCloudLoading(true);
+    setCloudError('');
+    try {
+      const saves = await fetchCloudSaves(token);
+      setCloudSaves(saves);
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : '無法連線至會員雲端存檔伺服器',
+      );
+    } finally {
+      setCloudLoading(false);
+    }
+  }, [token, isUnlocked]);
+
   const handleOpenSaveModal = () => {
     setSaveSlots(listAllSaves());
     setShowSaveModal(true);
+    void refreshCloudSaves();
+  };
+
+  const handleSaveCloudSlot = async (
+    slotId: Exclude<SaveSlotId, 'autosave'>,
+    customLabel?: string,
+  ) => {
+    if (!token) {
+      return;
+    }
+    setCloudBusySlot(slotId);
+    setCloudError('');
+    try {
+      const payload = createSavePayload(gameState, sideControl, customLabel);
+      const saved = await saveCloudSlot(token, slotId, payload);
+      setCloudSaves((prev) => ({ ...prev, [slotId]: saved }));
+      setSaveNotice(`已同步儲存至會員雲端：${saved.label}`);
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : '上傳會員雲端存檔失敗',
+      );
+    } finally {
+      setCloudBusySlot(null);
+    }
+  };
+
+  const handleDeleteCloudSlot = async (slotId: SaveSlotId) => {
+    if (!token) {
+      return;
+    }
+    setCloudBusySlot(slotId);
+    setCloudError('');
+    try {
+      await deleteCloudSlot(token, slotId);
+      setCloudSaves((prev) => ({ ...prev, [slotId]: null }));
+      setSaveNotice('已刪除會員雲端存檔');
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : '刪除會員雲端存檔失敗',
+      );
+    } finally {
+      setCloudBusySlot(null);
+    }
   };
 
   const handleSaveSlot = (
@@ -347,6 +468,7 @@ const WesnothView: React.FC = () => {
     setFactionDraft({ ...payload.state.factions });
     setMapDraft(payload.state.mapId ?? DEFAULT_MAP_PRESET_ID);
     setPlayerCountDraft(getActiveSides(payload.state).length as PlayerCount);
+    setRacialHatredDraft({ ...(payload.state.racialHatred ?? {}) });
     setPendingCombat(null);
     setRecruitCastle(null);
     setShowSaveModal(false);
@@ -537,13 +659,27 @@ const WesnothView: React.FC = () => {
     aiStepTick,
   ]);
 
-  // Auto-save progress to localStorage after player actions (never clobber fresh untouched turn 1)
+  // Auto-save progress to localStorage & member cloud after player actions (never clobber fresh untouched turn 1)
   useEffect(() => {
     if (!isUnlocked || isAiTurn || history.past.length === 0) {
       return;
     }
-    saveToSlot('autosave', gameState, sideControl);
-  }, [isUnlocked, isAiTurn, history.past.length, gameState, sideControl]);
+    const localPayload = saveToSlot('autosave', gameState, sideControl);
+    if (!token) {
+      return;
+    }
+    const payload = localPayload ?? createSavePayload(gameState, sideControl);
+    const timer = window.setTimeout(() => {
+      void saveCloudSlot(token, 'autosave', payload)
+        .then((saved) => {
+          setCloudSaves((prev) => ({ ...prev, autosave: saved }));
+        })
+        .catch(() => {
+          // Silent fallback: localStorage autosave is already persisted
+        });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [isUnlocked, isAiTurn, history.past.length, gameState, sideControl, token]);
 
   // Auto-dismiss save/load status notice
   useEffect(() => {
@@ -680,6 +816,9 @@ const WesnothView: React.FC = () => {
       activeFaction: gameState.activeFaction,
       villageOwners: gameState.villageOwners,
       castleOwners: gameState.castleOwners,
+      castleLevels: gameState.castleLevels,
+      buildingHp: gameState.buildingHp,
+      siegeableBuildingKeys,
       recruitableCastleKeys,
       hoveredHex,
       selectedUnitId,
@@ -693,6 +832,9 @@ const WesnothView: React.FC = () => {
     viewport,
     gameState,
     recruitableCastleKeys,
+    gameState.castleLevels,
+    gameState.buildingHp,
+    siegeableBuildingKeys,
     hoveredHex,
     selectedUnitId,
     reachableResult,
@@ -769,6 +911,20 @@ const WesnothView: React.FC = () => {
       return;
     }
 
+    // 2.5 Clicking an adjacent unowned fortified building executes siege attack
+    if (
+      selectedUnit &&
+      selectedUnit.faction === gameState.activeFaction &&
+      !selectedUnit.hasAttacked &&
+      siegeableBuildingKeys.has(hexKey(picked))
+    ) {
+      const siegeRes = attackBuilding(gameState, selectedUnit.id, picked);
+      if (siegeRes.attacked) {
+        setHistory((prev) => commitState(prev, siegeRes.state));
+        return;
+      }
+    }
+
     // 3. Clicking a reachable hex executes moveUnit via state machine
     if (selectedUnit && reachableResult) {
       const result = moveUnit(gameState, selectedUnit.id, picked);
@@ -780,11 +936,35 @@ const WesnothView: React.FC = () => {
 
     // 4. Clicking an empty friendly castle hex opens RecruitModal
     if (recruitableCastleKeys.has(hexKey(picked))) {
+      setSelectedBuildingCoord(null);
       setRecruitCastle(picked);
       return;
     }
 
+    // 5. Clicking an owned village/town/castle selects it for gold upgrade
+    const upgradeInfo = getBuildingUpgradeInfo(
+      gameState,
+      picked,
+      gameState.activeFaction,
+    );
+    if (upgradeInfo) {
+      setSelectedUnitId(null);
+      setSelectedBuildingCoord(picked);
+      return;
+    }
+
+    setSelectedBuildingCoord(null);
     setSelectedUnitId(null);
+  };
+
+  const handleUpgradeBuilding = (coord: OffsetCoord) => {
+    const res = upgradeBuilding(gameState, coord);
+    if (res.upgraded) {
+      setHistory((prev) => commitState(prev, res.state));
+      if (res.expandedCoord === undefined && recruitCastle === null) {
+        setSelectedBuildingCoord(null);
+      }
+    }
   };
 
   const handleRecruitConfirm = (
@@ -876,30 +1056,29 @@ const WesnothView: React.FC = () => {
 
   const activeSides = getActiveSides(gameState);
   const currentPlayerCount = activeSides.length as PlayerCount;
+  const maxPlayersForCurrentMap = getMapMaxPlayers(
+    gameState.mapId ?? gameState.map,
+  ) as PlayerCount;
 
   const SIDE_PILL_STYLES: Readonly<
     Record<FactionId, { readonly badge: string; readonly label: string; readonly activeBtn: string }>
   > = {
-    player: {
-      badge: 'bg-sky-500/20 text-sky-300 border-sky-400/40',
-      label: 'text-sky-300',
-      activeBtn: 'bg-sky-600 text-white',
-    },
-    enemy: {
-      badge: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
-      label: 'text-rose-300',
-      activeBtn: 'bg-rose-600 text-white',
-    },
-    side3: {
-      badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
-      label: 'text-emerald-300',
-      activeBtn: 'bg-emerald-600 text-white',
-    },
-    side4: {
-      badge: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
-      label: 'text-amber-300',
-      activeBtn: 'bg-amber-600 text-white',
-    },
+    player: { badge: 'bg-sky-500/20 text-sky-300 border-sky-400/40', label: 'text-sky-300', activeBtn: 'bg-sky-600 text-white' },
+    enemy: { badge: 'bg-rose-500/20 text-rose-300 border-rose-400/40', label: 'text-rose-300', activeBtn: 'bg-rose-600 text-white' },
+    side3: { badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40', label: 'text-emerald-300', activeBtn: 'bg-emerald-600 text-white' },
+    side4: { badge: 'bg-amber-500/20 text-amber-300 border-amber-400/40', label: 'text-amber-300', activeBtn: 'bg-amber-600 text-white' },
+    side5: { badge: 'bg-purple-500/20 text-purple-300 border-purple-400/40', label: 'text-purple-300', activeBtn: 'bg-purple-600 text-white' },
+    side6: { badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40', label: 'text-cyan-300', activeBtn: 'bg-cyan-600 text-white' },
+    side7: { badge: 'bg-orange-500/20 text-orange-300 border-orange-400/40', label: 'text-orange-300', activeBtn: 'bg-orange-600 text-white' },
+    side8: { badge: 'bg-pink-500/20 text-pink-300 border-pink-400/40', label: 'text-pink-300', activeBtn: 'bg-pink-600 text-white' },
+    side9: { badge: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40', label: 'text-indigo-300', activeBtn: 'bg-indigo-600 text-white' },
+    side10: { badge: 'bg-lime-500/20 text-lime-300 border-lime-400/40', label: 'text-lime-300', activeBtn: 'bg-lime-600 text-white' },
+    side11: { badge: 'bg-blue-500/20 text-blue-300 border-blue-400/40', label: 'text-blue-300', activeBtn: 'bg-blue-600 text-white' },
+    side12: { badge: 'bg-red-500/20 text-red-300 border-red-400/40', label: 'text-red-300', activeBtn: 'bg-red-600 text-white' },
+    side13: { badge: 'bg-teal-500/20 text-teal-300 border-teal-400/40', label: 'text-teal-300', activeBtn: 'bg-teal-600 text-white' },
+    side14: { badge: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-400/40', label: 'text-fuchsia-300', activeBtn: 'bg-fuchsia-600 text-white' },
+    side15: { badge: 'bg-slate-400/20 text-slate-200 border-slate-400/40', label: 'text-slate-200', activeBtn: 'bg-slate-600 text-white' },
+    side16: { badge: 'bg-yellow-600/20 text-yellow-300 border-yellow-500/40', label: 'text-yellow-300', activeBtn: 'bg-yellow-700 text-white' },
   };
 
   const modalAttacker = pendingCombat
@@ -1003,15 +1182,13 @@ const WesnothView: React.FC = () => {
                 }
                 className="bg-transparent text-xs font-semibold text-sky-200 focus:outline-none cursor-pointer"
               >
-                <option value={2} className="bg-slate-900 text-slate-100">
-                  2 人對戰
-                </option>
-                <option value={3} className="bg-slate-900 text-slate-100">
-                  3 人混戰
-                </option>
-                <option value={4} className="bg-slate-900 text-slate-100">
-                  4 人混戰
-                </option>
+                {([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const)
+                  .filter((n) => n <= maxPlayersForCurrentMap)
+                  .map((n) => (
+                    <option key={n} value={n} className="bg-slate-900 text-slate-100">
+                      {n === 2 ? '2 人對戰' : n === 16 ? '16 人史詩爭霸' : `${n} 人混戰`}
+                    </option>
+                  ))}
               </select>
             </label>
             <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2.5 py-1 border border-slate-700 text-xs text-slate-200">
@@ -1054,6 +1231,7 @@ const WesnothView: React.FC = () => {
                 setFactionDraft({ ...gameState.factions });
                 setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
                 setPlayerCountDraft(currentPlayerCount);
+                setRacialHatredDraft({ ...(gameState.racialHatred ?? {}) });
                 setShowFactionModal(true);
               }}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 transition-colors"
@@ -1159,13 +1337,63 @@ const WesnothView: React.FC = () => {
           </div>
         )}
 
+        {/* Selected Owned Building Upgrade Bar (Village -> Town -> Castle -> Lv7) */}
+        {selectedBuildingCoord &&
+          !isAiTurn &&
+          gameState.winner === null &&
+          (() => {
+            const upg = getBuildingUpgradeInfo(
+              gameState,
+              selectedBuildingCoord,
+              gameState.activeFaction,
+            );
+            if (!upg) return null;
+            const canAfford = activeGold >= upg.cost && (upg.kind !== 'castle-expand' || Boolean(upg.expandCoord));
+            return (
+              <div className="mb-4 px-4 py-3 rounded-xl bg-amber-950/35 border border-amber-400/45 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <span className="font-bold text-amber-200">
+                    🏗️ 建築升級 ({selectedBuildingCoord.col},{selectedBuildingCoord.row})：
+                  </span>
+                  <span className="text-slate-200 ml-1">{upg.label}</span>
+                  <span className="text-slate-400 font-mono ml-2">
+                    （現有金幣 {activeGold}G）
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!canAfford}
+                    onClick={() => handleUpgradeBuilding(selectedBuildingCoord)}
+                    className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors"
+                  >
+                    ⬆️ 確認升級（{upg.cost}G）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBuildingCoord(null)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
         {/* HUD Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 text-xs font-mono">
           <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
             <span className="text-slate-400 block mb-0.5">懸停地形 / 座標</span>
             <span className="text-sky-300 text-sm font-semibold">
               {hoveredHex && hoveredTerrain
-                ? `${hoveredTerrain.name} (${hoveredHex.col},${hoveredHex.row})`
+                ? `${hoveredTerrain.name} (${hoveredHex.col},${hoveredHex.row})${
+                    isBuildingTerrain(hoveredTerrain.id)
+                      ? isUnownedBuilding(gameState, hoveredHex)
+                        ? ` · 無主 ${getBuildingHp(gameState, hoveredHex)}/${getBuildingMaxHp(hoveredTerrain.id)}HP`
+                        : ' · 已佔領'
+                      : ''
+                  }`
                 : '—'}
             </span>
           </div>
@@ -1234,7 +1462,7 @@ const WesnothView: React.FC = () => {
           />
         </div>
 
-        {/* Alive & Fallen Unit Statistics Panel */}
+        {/* Buildings, Alive & Fallen Unit Statistics Panel */}
         <BattleStatsPanel
           state={gameState}
           selectedUnitId={selectedUnitId}
@@ -1242,6 +1470,10 @@ const WesnothView: React.FC = () => {
           onSelectUnit={(unitId) =>
             setSelectedUnitId((prev) => (prev === unitId ? null : unitId))
           }
+          onSelectBuilding={(coord) => {
+            setSelectedUnitId(null);
+            setSelectedBuildingCoord(coord);
+          }}
         />
 
         {/* Compact Battle Log */}
@@ -1312,8 +1544,14 @@ const WesnothView: React.FC = () => {
           gold={activeGold}
           availableCastles={availableCastles}
           selectedCastle={recruitCastle}
+          castleUpgradeInfo={getBuildingUpgradeInfo(
+            gameState,
+            recruitCastle,
+            gameState.activeFaction,
+          )}
           onSelectCastle={setRecruitCastle}
           onRecruit={handleRecruitConfirm}
+          onUpgradeCastle={(castleCoord) => handleUpgradeBuilding(castleCoord)}
           onCancel={() => setRecruitCastle(null)}
         />
       )}
@@ -1323,11 +1561,13 @@ const WesnothView: React.FC = () => {
           playerCount={playerCountDraft}
           selectedMapId={mapDraft}
           factions={factionDraft}
+          racialHatred={racialHatredDraft}
           onSelectPlayerCount={setPlayerCountDraft}
           onSelectMapId={setMapDraft}
           onSelectFaction={(side, id) =>
             setFactionDraft((prev) => ({ ...prev, [side]: id }))
           }
+          onChangeRacialHatred={setRacialHatredDraft}
           onApply={handleApplyFactions}
           onCancel={() => setShowFactionModal(false)}
         />
@@ -1342,6 +1582,14 @@ const WesnothView: React.FC = () => {
           onExportFile={handleExportSaveFile}
           onImportJson={handleImportJson}
           onCancel={() => setShowSaveModal(false)}
+          memberLabel={user ? `${user.name} (@${user.username})` : undefined}
+          cloudSaves={token ? cloudSaves : undefined}
+          cloudLoading={cloudLoading}
+          cloudBusySlot={cloudBusySlot}
+          cloudError={cloudError}
+          onRefreshCloudSaves={token ? () => void refreshCloudSaves() : undefined}
+          onSaveCloudSlot={token ? handleSaveCloudSlot : undefined}
+          onDeleteCloudSlot={token ? handleDeleteCloudSlot : undefined}
         />
       )}
       {/* Lv2 Branching Advancement Modal */}

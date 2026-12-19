@@ -4,18 +4,25 @@
  */
 
 import { getLeadershipBonus, predictCombat } from './combat';
-import { getUnitTerrainDefense } from './factions';
-import { hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
+import {
+  canAiAttackTarget,
+  getRacialHatred,
+  getUnitTerrainDefense,
+} from './factions';
+import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import { TERRAINS, getTerrainAt } from './map';
-import { computeReachableHexes } from './pathfinding';
 import type { Rng } from './rng';
 import {
   UNIT_TEMPLATES,
   advanceUnit,
+  attackBuilding,
   attackUnit,
+  computeReachableForUnit,
   endTurn,
+  getBuildingHp,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
+  isSiegeableBuilding,
   moveUnit,
   recruitUnit,
   type GameState,
@@ -29,6 +36,13 @@ export type AiAction =
       readonly moveTo: OffsetCoord;
       readonly targetId: string;
       readonly weaponId: string;
+      readonly score: number;
+    }
+  | {
+      readonly kind: 'move_and_siege';
+      readonly unitId: string;
+      readonly moveTo: OffsetCoord;
+      readonly targetCoord: OffsetCoord;
       readonly score: number;
     }
   | {
@@ -134,14 +148,26 @@ function scoreAttackCandidate(
   const terrainBonus = atkDefense * 0.25;
 
   const destKey = hexKey(dest);
+  const existingVillageOwner = state.villageOwners[destKey];
+  const canTakeVillage =
+    !existingVillageOwner ||
+    (existingVillageOwner !== attacker.faction &&
+      canAiAttackTarget(
+        attacker.race,
+        state.factions[existingVillageOwner],
+        state.racialHatred,
+      ));
   const capturesVillage =
-    (atkTerrain.id === 'village' || atkTerrain.id === 'town') &&
-    state.villageOwners[destKey] !== attacker.faction;
+    (atkTerrain.id === 'village' || atkTerrain.id === 'town') && canTakeVillage;
   const villageBonus = capturesVillage
     ? atkTerrain.id === 'town'
       ? 45
       : 35
     : 0;
+
+  // 種族仇恨值加成：仇恨越高越優先集火（0..100 -> -22.5 .. +22.5）
+  const hatred = getRacialHatred(attacker.race, defender.race, state.racialHatred);
+  const hatredBonus = (hatred - 50) * 0.45;
 
   return (
     20 +
@@ -154,7 +180,8 @@ function scoreAttackCandidate(
     drainBonus +
     lowHpTargetBonus +
     terrainBonus +
-    villageBonus
+    villageBonus +
+    hatredBonus
   );
 }
 
@@ -171,12 +198,20 @@ function scoreMoveCandidate(
 
   let score = 0;
 
-  // 1. Strongly value capturing unowned / enemy villages and towns
+  // 1. Strongly value capturing unowned / hostile enemy villages and towns (never steal from same-camp allies)
+  const existingOwner = state.villageOwners[destKey];
+  const isAlliedOwner =
+    existingOwner !== undefined &&
+    existingOwner !== unit.faction &&
+    !canAiAttackTarget(unit.race, state.factions[existingOwner], state.racialHatred);
   const capturesSettlement =
     (terrain.id === 'village' || terrain.id === 'town') &&
-    state.villageOwners[destKey] !== unit.faction;
+    existingOwner !== unit.faction &&
+    !isAlliedOwner;
   if (capturesSettlement) {
     score += terrain.id === 'town' ? 72 : 58;
+  } else if (isAlliedOwner) {
+    score -= 40;
   }
 
   // 2. Low-HP units prioritize retreating onto healing terrain (village / castle)
@@ -226,12 +261,17 @@ export function chooseBestUnitAction(
     return null;
   }
 
-  const enemies = state.units.filter((u) => u.faction !== unit.faction && u.hp > 0);
+  const enemies = state.units.filter(
+    (u) =>
+      u.faction !== unit.faction &&
+      u.hp > 0 &&
+      canAiAttackTarget(unit.race, u.race, state.racialHatred),
+  );
   if (enemies.length === 0) {
     return { kind: 'wait', unitId: unit.id, score: 0 };
   }
 
-  const reachResult = computeReachableHexes(state.map, unit, state.units);
+  const reachResult = computeReachableForUnit(state, unit);
   const candidatePositions: OffsetCoord[] = [
     unit.position,
     ...Array.from(reachResult.reachable.values()).map((n) => n.coord),
@@ -253,6 +293,28 @@ export function chooseBestUnitAction(
           unitId: unit.id,
           moveTo: dest,
           score: moveScore,
+        };
+      }
+    }
+
+    // Evaluate sieging any adjacent unowned fortified building
+    for (const nb of getNeighbors(dest, state.map)) {
+      if (!isSiegeableBuilding(state, nb)) {
+        continue;
+      }
+      const nbTerrain = getTerrainAt(state.map, nb);
+      const hpLeft = getBuildingHp(state, nb);
+      const baseSiegeScore =
+        nbTerrain?.id === 'castle' ? 58 : nbTerrain?.id === 'town' ? 54 : 48;
+      const finishBonus = hpLeft <= 20 ? 14 : 0;
+      const siegeScore = baseSiegeScore + finishBonus;
+      if (siegeScore > bestAction.score) {
+        bestAction = {
+          kind: 'move_and_siege',
+          unitId: unit.id,
+          moveTo: dest,
+          targetCoord: nb,
+          score: siegeScore,
         };
       }
     }
@@ -379,7 +441,16 @@ export function stepAiUnit(
     }
   }
 
-  if (action.kind === 'move_and_attack' && nextState.winner === null) {
+  if (action.kind === 'move_and_siege' && nextState.winner === null) {
+    const sieged = attackBuilding(
+      nextState,
+      unitId,
+      action.targetCoord,
+      undefined,
+      injectedRng,
+    );
+    nextState = sieged.state;
+  } else if (action.kind === 'move_and_attack' && nextState.winner === null) {
     const attacked = attackUnit(
       nextState,
       unitId,
@@ -388,7 +459,12 @@ export function stepAiUnit(
       injectedRng,
     );
     nextState = attacked.state;
+  }
 
+  if (
+    (action.kind === 'move_and_attack' || action.kind === 'move_and_siege') &&
+    nextState.winner === null
+  ) {
     // Auto-resolve advancement if the acting AI side unit leveled up
     while (
       nextState.pendingAdvancement &&

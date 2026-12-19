@@ -113,6 +113,114 @@ export function getFactionsByCamp(camp: CampId): readonly FactionPresetDef[] {
   );
 }
 
+export type HomelandTerrainId = 'grassland' | 'forest' | 'hills';
+
+/**
+ * 依種族地形天賦回傳最有利於該種族的城堡周邊地貌（內環主地形與外環副地形）。
+ * 僅使用可通行自然地形（草地／森林／丘陵），不覆蓋建築與河流要衝。
+ */
+export function getRaceFavoredTerrains(raceId: RaceId): {
+  readonly primary: HomelandTerrainId;
+  readonly secondary: HomelandTerrainId;
+} {
+  switch (raceId) {
+    case 'night-elf':
+    case 'troll':
+      return { primary: 'forest', secondary: 'forest' };
+    case 'worgen':
+    case 'blood-elf':
+    case 'nightborne':
+    case 'pandaren':
+      return { primary: 'forest', secondary: 'grassland' };
+    case 'undead':
+      return { primary: 'forest', secondary: 'hills' };
+    case 'dwarf':
+    case 'earthen':
+    case 'orc':
+      return { primary: 'hills', secondary: 'hills' };
+    case 'gnome':
+    case 'goblin':
+    case 'ogre':
+      return { primary: 'hills', secondary: 'grassland' };
+    case 'tauren':
+      return { primary: 'grassland', secondary: 'hills' };
+    case 'human':
+    case 'draenei':
+    default:
+      return { primary: 'grassland', secondary: 'grassland' };
+  }
+}
+
+/**
+ * 種族仇恨值映射表：key 格式為 `${attackerRace}->${targetRace}`，數值範圍 0..100。
+ * - 0：停戰／不主動攻擊
+ * - 1..100：數值越高，AI 越優先鎖定並攻擊該種族
+ */
+export type RacialHatredMap = Readonly<Record<string, number>>;
+
+export function hatredKey(attackerRace: RaceId, targetRace: RaceId): string {
+  return `${attackerRace}->${targetRace}`;
+}
+
+/**
+ * 判斷兩個種族是否同屬聯盟或同屬部落（同陣營同盟，AI 嚴格不互相攻擊）。
+ * 中立種族彼此獨立，不自動結盟（可透過種族仇恨值設為 0 達成休戰）。
+ */
+export function areSameCampAllies(raceA: RaceId, raceB: RaceId): boolean {
+  const campA = RACES[raceA]?.camp;
+  const campB = RACES[raceB]?.camp;
+  if (!campA || !campB) return false;
+  return campA === campB && (campA === 'alliance' || campA === 'horde');
+}
+
+export function getDefaultRacialHatred(
+  attackerRace: RaceId,
+  targetRace: RaceId,
+): number {
+  if (areSameCampAllies(attackerRace, targetRace)) {
+    return 0;
+  }
+  const campA = RACES[attackerRace]?.camp;
+  const campB = RACES[targetRace]?.camp;
+  if (
+    (campA === 'alliance' && campB === 'horde') ||
+    (campA === 'horde' && campB === 'alliance')
+  ) {
+    return 100;
+  }
+  return 50;
+}
+
+export function getRacialHatred(
+  attackerRace: RaceId,
+  targetRace: RaceId,
+  customHatred?: RacialHatredMap,
+): number {
+  // 規則保障：聯盟內種族、部落內種族 AI 永遠不互相攻擊（仇恨值鎖定為 0）
+  if (areSameCampAllies(attackerRace, targetRace)) {
+    return 0;
+  }
+  const raw = customHatred?.[hatredKey(attackerRace, targetRace)];
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.min(100, Math.round(raw)));
+  }
+  return getDefaultRacialHatred(attackerRace, targetRace);
+}
+
+/**
+ * 判斷 AI 單位是否允許對目標種族發動攻擊（或奪取其建築）。
+ */
+export function canAiAttackTarget(
+  attackerRace: RaceId,
+  targetRace: RaceId,
+  customHatred?: RacialHatredMap,
+): boolean {
+  if (areSameCampAllies(attackerRace, targetRace)) {
+    return false;
+  }
+  return getRacialHatred(attackerRace, targetRace, customHatred) > 0;
+}
+
 /**
  * Compute effective movement cost for entering `coord` considering racial terrain affinity.
  */

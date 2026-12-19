@@ -1,5 +1,10 @@
+import { parseGameSave, type WesnothSavePayload } from '../core/save';
+import type { SaveSlotId } from './wesnothSaveStorage';
+
 const CLOUD_RUN_API_BASE = 'https://api-backend-j2llegs4ka-de.a.run.app';
-const AUTH_TOKEN_KEY = 'portal_auth_token';
+export const AUTH_TOKEN_KEY = 'portal_auth_token';
+export const AUTH_LAST_ACTIVITY_KEY = 'portal_auth_last_activity';
+export const AUTH_IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 小時未操作自動登出
 
 export type UserRole = 'admin' | 'member';
 
@@ -70,9 +75,37 @@ export function readAuthToken(): string | null {
   }
 }
 
+export function touchAuthActivity(timestamp: number = Date.now()): void {
+  try {
+    localStorage.setItem(AUTH_LAST_ACTIVITY_KEY, String(timestamp));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readLastAuthActivity(): number | null {
+  try {
+    const raw = localStorage.getItem(AUTH_LAST_ACTIVITY_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAuthSessionIdle(now: number = Date.now()): boolean {
+  const last = readLastAuthActivity();
+  if (last === null) {
+    return false;
+  }
+  return now - last >= AUTH_IDLE_TIMEOUT_MS;
+}
+
 export function saveAuthToken(token: string): void {
   try {
     localStorage.setItem(AUTH_TOKEN_KEY, token);
+    touchAuthActivity();
   } catch {
     // Ignore storage quota errors
   }
@@ -81,6 +114,7 @@ export function saveAuthToken(token: string): void {
 export function clearAuthToken(): void {
   try {
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_LAST_ACTIVITY_KEY);
   } catch {
     // Ignore
   }
@@ -261,5 +295,67 @@ export async function deleteAdminUser(token: string, userId: number): Promise<vo
   });
   if (!response.ok) {
     throw new Error(await parseErrorMessage(response, '刪除會員失敗'));
+  }
+}
+
+export async function fetchCloudSaves(
+  token: string,
+): Promise<Record<SaveSlotId, WesnothSavePayload | null>> {
+  const response = await authFetch('/api/wesnoth/saves', token);
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, '讀取會員雲端存檔失敗'));
+  }
+  const data = (await response.json()) as {
+    saves?: Partial<Record<SaveSlotId, unknown>>;
+  };
+  const slots: readonly SaveSlotId[] = ['autosave', 'slot-1', 'slot-2', 'slot-3'];
+  const result: Record<SaveSlotId, WesnothSavePayload | null> = {
+    autosave: null,
+    'slot-1': null,
+    'slot-2': null,
+    'slot-3': null,
+  };
+  for (const slotId of slots) {
+    const raw = data.saves?.[slotId];
+    if (!raw) {
+      continue;
+    }
+    const parsed = parseGameSave(JSON.stringify(raw));
+    result[slotId] = parsed.ok ? parsed.payload : null;
+  }
+  return result;
+}
+
+export async function saveCloudSlot(
+  token: string,
+  slotId: SaveSlotId,
+  payload: WesnothSavePayload,
+): Promise<WesnothSavePayload> {
+  const response = await authFetch(`/api/wesnoth/saves/${slotId}`, token, {
+    method: 'PUT',
+    body: JSON.stringify({ payload }),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, '上傳會員雲端存檔失敗'));
+  }
+  const data = (await response.json()) as { payload?: unknown };
+  if (data.payload) {
+    const parsed = parseGameSave(JSON.stringify(data.payload));
+    if (parsed.ok) {
+      return parsed.payload;
+    }
+  }
+  return payload;
+}
+
+export async function deleteCloudSlot(
+  token: string,
+  slotId: SaveSlotId,
+): Promise<void> {
+  const response = await authFetch(`/api/wesnoth/saves/${slotId}`, token, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, '刪除會員雲端存檔失敗'));
   }
 }

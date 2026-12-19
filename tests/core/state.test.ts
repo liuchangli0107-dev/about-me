@@ -9,6 +9,7 @@ import {
 } from '../../src/core/factions';
 import { getNeighbors, hexDistance, hexKey, isInBounds } from '../../src/core/hex';
 import {
+  MAP_PRESETS,
   MAP_PRESET_IDS,
   createMapFromAscii,
   getTerrainAt,
@@ -19,32 +20,45 @@ import {
   BASE_TURN_INCOME,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
+  GOLD_PER_CASTLE_LEVEL,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
-  INITIAL_GOLD,
   LEVEL_UP_DAMAGE_BONUS,
   LEVEL_UP_HP_BONUS,
+  MAX_CASTLE_LEVEL,
   POISON_TICK_DAMAGE,
   SINGLE_HEAL_PERCENT,
   SINGLE_HEAL_PLUS_PERCENT,
+  TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_HEAL_AMOUNT,
+  VILLAGE_TO_TOWN_COST,
   advanceUnit,
+  attackBuilding,
   attackUnit,
   buildDefaultCastleOwners,
+  buildInitialBuildingHp,
   canUndo,
   commitState,
   createGameUnit,
+  createGoldMap,
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
   getAdvancementOptions,
+  getBuildingHp,
+  getBuildingUpgradeInfo,
+  getCastleKeepAndLevel,
+  getCastleUpgradeCost,
   getFactionIncome,
+  getOwnedCastleCluster,
   getRecruitableCastleHexes,
+  isSiegeableBuilding,
   moveUnit,
   recruitUnit,
   undoLastAction,
+  upgradeBuilding,
   type GameState,
 } from '../../src/core/state';
 
@@ -57,7 +71,7 @@ function makeTestState(overrides: Partial<GameState> & Pick<GameState, 'map' | '
     timeOfDay: 'day',
     villageOwners: {},
     castleOwners: buildDefaultCastleOwners(overrides.map),
-    gold: { player: INITIAL_GOLD, enemy: INITIAL_GOLD, side3: INITIAL_GOLD, side4: INITIAL_GOLD },
+    gold: createGoldMap(),
     nextUnitSeq: 1,
     winner: null,
     rngSeed: 100,
@@ -75,12 +89,7 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
     expect(state.activeFaction).toBe('player');
     expect(state.timeOfDay).toBe('dawn');
     expect(state.winner).toBeNull();
-    expect(state.gold).toEqual({
-      player: INITIAL_GOLD,
-      enemy: INITIAL_GOLD,
-      side3: INITIAL_GOLD,
-      side4: INITIAL_GOLD,
-    });
+    expect(state.gold).toEqual(createGoldMap());
     expect(getRecruitableCastleHexes(state, 'player').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state, 'enemy').length).toBeGreaterThan(0);
 
@@ -238,7 +247,7 @@ describe('Turn switching, time-of-day cycling, village income, and healing', () 
     let state = makeTestState({
       map,
       units: [injured, enemy],
-      gold: { player: 10, enemy: 10, side3: 10, side4: 10 },
+      gold: createGoldMap({ player: 10, enemy: 10 }, 10),
     });
 
     const moveRes = moveUnit(state, 'p1', { col: 1, row: 0 });
@@ -305,7 +314,7 @@ describe('Castle recruiting and gold deduction', () => {
     const initial = makeTestState({
       map,
       units: [p1, e1],
-      gold: { player: 20, enemy: 20, side3: 20, side4: 20 },
+      gold: createGoldMap(),
     });
 
     // Cannot recruit on enemy castle (3,1)
@@ -691,15 +700,16 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(res.state.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
   });
 
-  it('supports all 4 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
+  it('supports all 5 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
     const expectedDims: Record<string, [number, number]> = {
       'classic-river': [26, 16],
       'bridge-crossing': [32, 20],
       'forest-ambush': [24, 16],
       'twin-castles': [34, 22],
+      'sixteen-castles': [48, 32],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(4);
+    expect(MAP_PRESET_IDS).toHaveLength(5);
     for (const mapId of MAP_PRESET_IDS) {
       const state = createInitialSkirmishState(77, mapId);
       const [cols, rows] = expectedDims[mapId];
@@ -744,7 +754,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
   it('supports 3-player and 4-player free-for-all setup, turn rotation, and eliminated-side skipping', () => {
     const state4 = createInitialSkirmishState(
       2026,
-      'classic-river',
+      'twin-castles',
       { player: 'human', enemy: 'orc', side3: 'night-elf', side4: 'ogre' },
       4,
     );
@@ -772,7 +782,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     // 3-player match with side3 eliminated skips directly from enemy -> player (Turn 2)
     const state3 = createInitialSkirmishState(
       2027,
-      'forest-ambush',
+      'twin-castles',
       { player: 'human', enemy: 'orc', side3: 'pandaren' },
       3,
     );
@@ -789,13 +799,13 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(skipped.turn).toBe(2);
   });
 
-  it('enforces exact building cluster sizes on all 4 maps: village=1 hex, town=2 hexes, castle=3 hexes', () => {
-    const getClusterSizes = (
+  it('enforces exact building clusters on all 4 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
+    const getClusters = (
       map: GameState['map'],
       targetId: 'village' | 'town' | 'castle',
-    ): number[] => {
+    ): Array<Array<{ col: number; row: number }>> => {
       const visited = new Set<string>();
-      const sizes: number[] = [];
+      const clusters: Array<Array<{ col: number; row: number }>> = [];
       for (let col = 0; col < map.cols; col++) {
         for (let row = 0; row < map.rows; row++) {
           const start = { col, row };
@@ -803,12 +813,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           if (visited.has(startKey) || getTerrainAt(map, start)?.id !== targetId) {
             continue;
           }
-          let size = 0;
+          const members: Array<{ col: number; row: number }> = [];
           const queue = [start];
           visited.add(startKey);
           while (queue.length > 0) {
             const cur = queue.shift()!;
-            size++;
+            members.push(cur);
             for (const nb of getNeighbors(cur, map)) {
               const nbKey = hexKey(nb);
               if (!visited.has(nbKey) && getTerrainAt(map, nb)?.id === targetId) {
@@ -817,24 +827,333 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
               }
             }
           }
-          sizes.push(size);
+          clusters.push(members);
         }
       }
-      return sizes;
+      return clusters;
     };
 
     for (const mapId of MAP_PRESET_IDS) {
       const state = createInitialSkirmishState(88, mapId);
-      const villageSizes = getClusterSizes(state.map, 'village');
-      const townSizes = getClusterSizes(state.map, 'town');
-      const castleSizes = getClusterSizes(state.map, 'castle');
+      const villageClusters = getClusters(state.map, 'village');
+      const townClusters = getClusters(state.map, 'town');
+      const castleClusters = getClusters(state.map, 'castle');
 
-      expect(villageSizes.length).toBeGreaterThan(0);
-      expect(townSizes.length).toBeGreaterThan(0);
-      expect(castleSizes.length).toBe(4);
-      expect(villageSizes.every((s) => s === 1)).toBe(true);
-      expect(townSizes.every((s) => s === 2)).toBe(true);
-      expect(castleSizes.every((s) => s === 3)).toBe(true);
+      expect(villageClusters.length).toBeGreaterThan(0);
+      expect(townClusters.length).toBeGreaterThan(0);
+      expect(castleClusters.length).toBe(MAP_PRESETS[mapId].castleCount);
+      expect(villageClusters.every((c) => c.length === 1)).toBe(true);
+      expect(townClusters.every((c) => c.length === 2)).toBe(true);
+      for (const castle of castleClusters) {
+        expect(castle).toHaveLength(3);
+        // Every pair inside a 3-hex equilateral triangle must have hexDistance === 1
+        expect(hexDistance(castle[0], castle[1])).toBe(1);
+        expect(hexDistance(castle[1], castle[2])).toBe(1);
+        expect(hexDistance(castle[0], castle[2])).toBe(1);
+      }
+    }
+  });
+
+  it('blocks capturing unowned buildings until their building HP is depleted to 0 via attackBuilding', () => {
+    const map = createMapFromAscii([
+      'GVGG',
+      'GGGG',
+    ]);
+    const warrior = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 }, {
+      alignment: 'neutral',
+    });
+    const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 1 });
+    const villageCoord = { col: 1, row: 0 };
+
+    let state = makeTestState({
+      map,
+      units: [warrior, enemy],
+      buildingHp: buildInitialBuildingHp(map),
+      timeOfDay: 'dawn',
+    });
+
+    // Unowned village starts at 30 HP and blocks entry
+    expect(getBuildingHp(state, villageCoord)).toBe(30);
+    expect(isSiegeableBuilding(state, villageCoord)).toBe(true);
+    expect(moveUnit(state, 'p1', villageCoord).moved).toBe(false);
+
+    // Siege attack 1: warrior (7x3 = 21 dmg with guaranteed hits) lowers village HP from 30 -> 9
+    const siege1 = attackBuilding(state, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
+    expect(siege1.attacked).toBe(true);
+    expect(siege1.damageDealt).toBe(21);
+    expect(siege1.remainingHp).toBe(9);
+    expect(siege1.breached).toBe(false);
+    state = endTurn(endTurn(siege1.state));
+
+    // Still 9 HP -> still cannot enter
+    expect(moveUnit(state, 'p1', villageCoord).moved).toBe(false);
+
+    // Siege attack 2: breaches remaining 9 HP -> 0 HP!
+    const siege2 = attackBuilding(state, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
+    expect(siege2.attacked).toBe(true);
+    expect(siege2.remainingHp).toBe(0);
+    expect(siege2.breached).toBe(true);
+    expect(isSiegeableBuilding(siege2.state, villageCoord)).toBe(false);
+    state = endTurn(endTurn(siege2.state));
+
+    // Now warrior can march onto the breached village, capture it, and restore HP to 30!
+    const capture = moveUnit(state, 'p1', villageCoord);
+    expect(capture.moved).toBe(true);
+    expect(capture.capturedVillage).toBe(true);
+    expect(capture.state.villageOwners[hexKey(villageCoord)]).toBe('player');
+    expect(getBuildingHp(capture.state, villageCoord)).toBe(30);
+  });
+
+  it('upgrades Village -> Town -> Castle with gold, and expands Castle up to Lv7 (+1 hex per level around keep)', () => {
+    // 1. Village -> Town (12G) -> Castle (20G)
+    const map = createMapFromAscii([
+      'GGGGGGG',
+      'GCVGGGG',
+      'GCCGGGG',
+      'GGGGGGG',
+      'GGGGGGG',
+    ]);
+    const p1 = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 });
+    const e1 = createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 4 });
+    const villageCoord = { col: 2, row: 1 };
+    const keepStart = { col: 1, row: 2 };
+
+    let state = makeTestState({
+      map,
+      units: [p1, e1],
+      villageOwners: { [hexKey(villageCoord)]: 'player' },
+      castleOwners: {
+        [hexKey({ col: 1, row: 1 })]: 'player',
+        [hexKey({ col: 1, row: 2 })]: 'player',
+        [hexKey({ col: 2, row: 2 })]: 'player',
+      },
+      buildingHp: buildInitialBuildingHp(map),
+      gold: createGoldMap({ player: 500 }),
+    });
+
+    // Upgrade village -> town
+    const upg1 = upgradeBuilding(state, villageCoord);
+    expect(upg1.upgraded).toBe(true);
+    expect(getTerrainAt(upg1.state.map, villageCoord)?.id).toBe('town');
+    expect(getBuildingHp(upg1.state, villageCoord)).toBe(50);
+    expect(upg1.state.gold.player).toBe(500 - VILLAGE_TO_TOWN_COST);
+    expect(getFactionIncome(upg1.state, 'player').townCount).toBe(1);
+    state = upg1.state;
+
+    // Upgrade town -> castle
+    const upg2 = upgradeBuilding(state, villageCoord);
+    expect(upg2.upgraded).toBe(true);
+    expect(getTerrainAt(upg2.state.map, villageCoord)?.id).toBe('castle');
+    expect(upg2.state.castleOwners[hexKey(villageCoord)]).toBe('player');
+    expect(upg2.state.villageOwners[hexKey(villageCoord)]).toBeUndefined();
+    expect(upg2.state.gold.player).toBe(500 - VILLAGE_TO_TOWN_COST - TOWN_TO_CASTLE_COST);
+
+    // 2. Castle Lv1 (3 hexes) -> Lv7 (9 hexes), +1 hex per level around keep!
+    let castleState = createInitialSkirmishState(303, 'classic-river');
+    castleState = {
+      ...castleState,
+      gold: createGoldMap({ player: 500 }),
+    };
+
+    const initialCluster = getOwnedCastleCluster(castleState, keepStart, 'player');
+    expect(initialCluster).toHaveLength(3);
+
+    for (let lv = 1; lv < MAX_CASTLE_LEVEL; lv++) {
+      const goldBefore = castleState.gold.player;
+      const expectedCost = getCastleUpgradeCost(lv);
+      const res = upgradeBuilding(castleState, keepStart);
+      expect(res.upgraded).toBe(true);
+      expect(res.nextLevel).toBe(lv + 1);
+      expect(res.expandedCoord).toBeDefined();
+      expect(res.state.gold.player).toBe(goldBefore - expectedCost);
+      castleState = res.state;
+      expect(getOwnedCastleCluster(castleState, keepStart, 'player')).toHaveLength(3 + lv);
+    }
+
+    // Reached Lv7 (9 hexes total): cannot upgrade further!
+    const keepInfo = getCastleKeepAndLevel(castleState, keepStart, 'player');
+    expect(keepInfo?.level).toBe(7);
+    expect(getBuildingUpgradeInfo(castleState, keepStart, 'player')).toBeNull();
+    expect(upgradeBuilding(castleState, keepStart).upgraded).toBe(false);
+  });
+
+  it('scales castle turn income by castle level (+2G per level) and awards it on endTurn', () => {
+    let state = createInitialSkirmishState(404, 'classic-river');
+    state = {
+      ...state,
+      gold: createGoldMap({ player: 200 }),
+    };
+    const keepCoord = { col: 1, row: 2 };
+
+    // Initial Lv1 castle -> +2G/turn
+    const lv1Income = getFactionIncome(state, 'player');
+    expect(lv1Income.castleCount).toBe(1);
+    expect(lv1Income.castleIncome).toBe(1 * GOLD_PER_CASTLE_LEVEL);
+    expect(lv1Income.totalIncome).toBe(
+      lv1Income.baseIncome +
+        lv1Income.villageIncome +
+        lv1Income.townIncome +
+        lv1Income.castleIncome,
+    );
+
+    // Upgrade castle Lv1 -> Lv2 -> Lv3 (+6G/turn)
+    const upg2 = upgradeBuilding(state, keepCoord);
+    expect(upg2.upgraded).toBe(true);
+    expect(getFactionIncome(upg2.state, 'player').castleIncome).toBe(
+      2 * GOLD_PER_CASTLE_LEVEL,
+    );
+
+    const upg3 = upgradeBuilding(upg2.state, keepCoord);
+    expect(upg3.upgraded).toBe(true);
+    const lv3Income = getFactionIncome(upg3.state, 'player');
+    expect(lv3Income.castleCount).toBe(1);
+    expect(lv3Income.castleIncome).toBe(3 * GOLD_PER_CASTLE_LEVEL);
+
+    // Cycle turns back to player and confirm gold increases by full lv3 totalIncome
+    const goldBeforeTurn = upg3.state.gold.player;
+    const enemyTurn = endTurn(upg3.state);
+    const backToPlayer = endTurn(enemyTurn);
+    expect(backToPlayer.activeFaction).toBe('player');
+    expect(backToPlayer.gold.player).toBe(goldBeforeTurn + lv3Income.totalIncome);
+  });
+
+  it('provides the 48x32 sixteen-castles grand map with 16 equilateral 3-hex castles and 1 starter castle per player', () => {
+    const state2p = createInitialSkirmishState(505, 'sixteen-castles', undefined, 2);
+    expect(state2p.map.cols).toBe(48);
+    expect(state2p.map.rows).toBe(32);
+
+    // Count all connected castle clusters and verify each is an equilateral 3-hex triangle
+    const visited = new Set<string>();
+    const clusters: { col: number; row: number }[][] = [];
+    for (let col = 0; col < state2p.map.cols; col++) {
+      for (let row = 0; row < state2p.map.rows; row++) {
+        const key = hexKey({ col, row });
+        if (visited.has(key) || getTerrainAt(state2p.map, { col, row })?.id !== 'castle') {
+          continue;
+        }
+        const queue = [{ col, row }];
+        visited.add(key);
+        const cluster: { col: number; row: number }[] = [];
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          cluster.push(curr);
+          for (const n of getNeighbors(curr, state2p.map)) {
+            const nk = hexKey(n);
+            if (!visited.has(nk) && getTerrainAt(state2p.map, n)?.id === 'castle') {
+              visited.add(nk);
+              queue.push(n);
+            }
+          }
+        }
+        clusters.push(cluster);
+      }
+    }
+
+    expect(clusters).toHaveLength(16);
+    for (const cluster of clusters) {
+      expect(cluster).toHaveLength(3);
+      expect(hexDistance(cluster[0], cluster[1])).toBe(1);
+      expect(hexDistance(cluster[1], cluster[2])).toBe(1);
+      expect(hexDistance(cluster[0], cluster[2])).toBe(1);
+    }
+
+    // 2P: each player starts with 1 castle (3 hexes), remaining 14 castles (42 hexes) are neutral
+    expect(getFactionIncome(state2p, 'player').castleCount).toBe(1);
+    expect(getFactionIncome(state2p, 'enemy').castleCount).toBe(1);
+    expect(Object.keys(state2p.castleOwners)).toHaveLength(6);
+
+    // 4P: each of the 4 players starts with 1 corner castle (12 owned hexes), 12 castles neutral
+    const state4p = createInitialSkirmishState(506, 'sixteen-castles', undefined, 4);
+    expect(getFactionIncome(state4p, 'player').castleCount).toBe(1);
+    expect(getFactionIncome(state4p, 'enemy').castleCount).toBe(1);
+    expect(getFactionIncome(state4p, 'side3').castleCount).toBe(1);
+    expect(getFactionIncome(state4p, 'side4').castleCount).toBe(1);
+    expect(Object.keys(state4p.castleOwners)).toHaveLength(12);
+
+    // 16P: all 16 players start with 1 distinct castle (48 owned hexes), 48 non-overlapping units, and full 16-player turn cycle
+    const state16p = createInitialSkirmishState(507, 'sixteen-castles', undefined, 16);
+    expect(state16p.activeSides).toHaveLength(16);
+    expect(state16p.units).toHaveLength(48);
+    expect(Object.keys(state16p.castleOwners)).toHaveLength(48);
+
+    const occupied16 = new Set<string>();
+    for (const u of state16p.units) {
+      const k = hexKey(u.position);
+      expect(occupied16.has(k)).toBe(false);
+      occupied16.add(k);
+    }
+    for (const side of state16p.activeSides!) {
+      expect(getFactionIncome(state16p, side).castleCount).toBe(1);
+      expect(getRecruitableCastleHexes(state16p, side).length).toBeGreaterThan(0);
+    }
+
+    let cur = state16p;
+    for (let i = 0; i < 16; i++) {
+      cur = endTurn(cur);
+    }
+    expect(cur.activeFaction).toBe('player');
+    expect(cur.turn).toBe(2);
+
+    // Clamping rule: requesting 16 players on a 2-castle map clamps strictly to 2, and on a 4-castle map clamps to 4
+    const clamped2 = createInitialSkirmishState(508, 'classic-river', undefined, 16);
+    expect(clamped2.activeSides).toHaveLength(2);
+    expect(clamped2.units).toHaveLength(6);
+
+    const clamped4 = createInitialSkirmishState(509, 'twin-castles', undefined, 16);
+    expect(clamped4.activeSides).toHaveLength(4);
+    expect(clamped4.units).toHaveLength(12);
+  });
+
+  it('adapts natural terrain around each player initial castle to favor their chosen race without overwriting buildings', () => {
+    const state = createInitialSkirmishState(
+      601,
+      'classic-river',
+      { player: 'night-elf', enemy: 'dwarf' },
+      2,
+    );
+
+    const getCastleNeighbors = (side: 'player' | 'enemy') => {
+      const castleCoords = Object.entries(state.castleOwners)
+        .filter(([, owner]) => owner === side)
+        .map(([k]) => {
+          const [c, r] = k.split(',');
+          return { col: Number(c), row: Number(r) };
+        });
+      const seen = new Set<string>(castleCoords.map(hexKey));
+      const ring1: { col: number; row: number }[] = [];
+      for (const c of castleCoords) {
+        for (const nb of getNeighbors(c, state.map)) {
+          const k = hexKey(nb);
+          if (!seen.has(k)) {
+            seen.add(k);
+            ring1.push(nb);
+          }
+        }
+      }
+      return ring1;
+    };
+
+    const nightElfRing = getCastleNeighbors('player');
+    const dwarfRing = getCastleNeighbors('enemy');
+    expect(nightElfRing.length).toBeGreaterThan(0);
+    expect(dwarfRing.length).toBeGreaterThan(0);
+
+    // Night Elf castle perimeter -> forest (preserving nearby village at (2,1))
+    expect(getTerrainAt(state.map, { col: 2, row: 1 })?.id).toBe('village');
+    for (const coord of nightElfRing) {
+      const id = getTerrainAt(state.map, coord)?.id;
+      if (id !== 'village' && id !== 'town' && id !== 'castle' && id !== 'river') {
+        expect(id).toBe('forest');
+      }
+    }
+
+    // Dwarf castle perimeter -> hills (preserving nearby village at (22,14))
+    expect(getTerrainAt(state.map, { col: 22, row: 14 })?.id).toBe('village');
+    for (const coord of dwarfRing) {
+      const id = getTerrainAt(state.map, coord)?.id;
+      if (id !== 'village' && id !== 'town' && id !== 'castle' && id !== 'river') {
+        expect(id).toBe('hills');
+      }
     }
   });
 });

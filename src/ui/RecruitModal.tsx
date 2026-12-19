@@ -11,7 +11,12 @@ import {
 } from '../core/factions';
 import type { OffsetCoord } from '../core/hex';
 import type { FactionId } from '../core/pathfinding';
-import { FACTION_LABELS, UNIT_TEMPLATES } from '../core/state';
+import {
+  FACTION_LABELS,
+  MAX_CASTLE_LEVEL,
+  UNIT_TEMPLATES,
+  type UpgradeBuildingInfo,
+} from '../core/state';
 
 interface RecruitModalProps {
   readonly faction: FactionId;
@@ -19,8 +24,10 @@ interface RecruitModalProps {
   readonly gold: number;
   readonly availableCastles: readonly OffsetCoord[];
   readonly selectedCastle: OffsetCoord;
+  readonly castleUpgradeInfo?: UpgradeBuildingInfo | null;
   readonly onSelectCastle: (coord: OffsetCoord) => void;
   readonly onRecruit: (templateId: string, castle: OffsetCoord) => void;
+  readonly onUpgradeCastle?: (castle: OffsetCoord) => void;
   readonly onCancel: () => void;
 }
 
@@ -30,8 +37,10 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   gold,
   availableCastles,
   selectedCastle,
+  castleUpgradeInfo,
   onSelectCastle,
   onRecruit,
+  onUpgradeCastle,
   onCancel,
 }) => {
   const preset = FACTION_PRESETS[factionPresetId];
@@ -75,6 +84,36 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             ✕
           </button>
         </div>
+
+        {/* Castle Upgrade (Lv1..Lv7, +1 hex around keep per level) */}
+        {onUpgradeCastle && (
+          <div className="px-6 pt-4">
+            <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs">
+                <div className="font-bold text-amber-200">
+                  🏗️ 城堡擴建（最高 Lv{MAX_CASTLE_LEVEL}，以主堡為中心每升一級 +1 格）
+                </div>
+                <div className="text-[11px] text-slate-300 mt-0.5">
+                  {castleUpgradeInfo
+                    ? castleUpgradeInfo.expandCoord
+                      ? `${castleUpgradeInfo.label} · 擴建格 (${castleUpgradeInfo.expandCoord.col},${castleUpgradeInfo.expandCoord.row})`
+                      : '主堡周圍已無可擴建空地'
+                    : `此城堡已達最高等級 Lv${MAX_CASTLE_LEVEL}`}
+                </div>
+              </div>
+              {castleUpgradeInfo && castleUpgradeInfo.expandCoord && (
+                <button
+                  type="button"
+                  disabled={gold < castleUpgradeInfo.cost}
+                  onClick={() => onUpgradeCastle(selectedCastle)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shrink-0"
+                >
+                  ⬆️ 升級 Lv{castleUpgradeInfo.nextLevel}（{castleUpgradeInfo.cost}G）
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Castle coordinate selector */}
         {availableCastles.length > 1 && (

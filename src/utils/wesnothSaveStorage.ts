@@ -1,4 +1,5 @@
 import {
+  createSavePayload,
   parseGameSave,
   serializeGameSave,
   type SideControlMap,
@@ -33,7 +34,8 @@ export function saveToSlot(
     return null;
   }
   try {
-    const json = serializeGameSave(state, sideControl, customLabel);
+    const payload = createSavePayload(state, sideControl, customLabel);
+    const json = JSON.stringify(payload);
     window.localStorage.setItem(storageKey(slotId), json);
     const parsed = parseGameSave(json);
     return parsed.ok ? parsed.payload : null;

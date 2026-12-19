@@ -7,6 +7,7 @@ import {
   DEFAULT_FACTION_MATCHUP,
   buildDefaultCastleOwners,
   createGameUnit,
+  createGoldMap,
   type GameState,
 } from '../../src/core/state';
 import { parseWmlUnits } from '../../src/core/wml';
@@ -20,7 +21,7 @@ function makeAiState(overrides: Partial<GameState> & Pick<GameState, 'map' | 'un
     timeOfDay: 'night',
     villageOwners: {},
     castleOwners: buildDefaultCastleOwners(overrides.map),
-    gold: { player: 20, enemy: 0, side3: 20, side4: 20 },
+    gold: createGoldMap({ player: 20, enemy: 0 }),
     nextUnitSeq: 1,
     winner: null,
     rngSeed: 10,
@@ -37,6 +38,7 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
     ]);
     const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 0, row: 1 }, {
+      race: 'orc',
       alignment: 'chaotic',
     });
     const farPlayer = createGameUnit('p1', 'warrior', 'player', { col: 5, row: 1 });
@@ -57,6 +59,7 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
     ]);
     const aiArcher = createGameUnit('e-bow', 'hunter', 'enemy', { col: 2, row: 0 }, {
+      race: 'orc',
       alignment: 'chaotic',
     });
     const lowHpCavalry = createGameUnit('p-low', 'warrior', 'player', { col: 3, row: 0 }, {
@@ -86,6 +89,7 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
     ]);
     const woundedAi = createGameUnit('e1', 'warrior', 'enemy', { col: 2, row: 0 }, {
+      race: 'orc',
       hp: 8,
       alignment: 'chaotic',
     });
@@ -113,6 +117,7 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
     ]);
     const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 4, row: 0 }, {
+      race: 'orc',
       alignment: 'chaotic',
     });
     const playerUnit = createGameUnit('p1', 'warrior', 'player', { col: 1, row: 1 });
@@ -120,7 +125,7 @@ describe('Scoring AI decision making', () => {
     const state = makeAiState({
       map,
       units: [aiUnit, playerUnit],
-      gold: { player: 20, enemy: 18, side3: 20, side4: 20 },
+      gold: createGoldMap({ player: 20, enemy: 18 }),
     });
 
     const step = stepAiRecruit(state);
@@ -135,6 +140,7 @@ describe('Scoring AI decision making', () => {
       'GGGGGG',
     ]);
     const aiUnit = createGameUnit('e1', 'warrior', 'enemy', { col: 0, row: 0 }, {
+      race: 'orc',
       alignment: 'chaotic',
     });
     const playerUnit = createGameUnit('p1', 'warrior', 'player', { col: 5, row: 1 });
@@ -169,7 +175,7 @@ describe('Scoring AI decision making', () => {
       map,
       units: [blueUnit, redUnit],
       activeFaction: 'player',
-      gold: { player: 20, enemy: 20, side3: 20, side4: 20 },
+      gold: createGoldMap({ player: 20, enemy: 20 }),
     });
 
     // Blue AI takes turn -> moves/captures, recruits at blue castle (0,0), hands turn to enemy
@@ -184,6 +190,89 @@ describe('Scoring AI decision making', () => {
     expect(afterRedAi.state.activeFaction).toBe('player');
     expect(afterRedAi.state.turn).toBe(2);
     expect(afterRedAi.state.units.filter((u) => u.faction === 'enemy').length).toBe(2);
+  });
+
+  it('prevents same-camp Alliance and Horde AI races from attacking each other', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const humanAi = createGameUnit('p1', 'warrior', 'player', { col: 1, row: 0 }, {
+      race: 'human',
+    });
+    const nightElf = createGameUnit('s3', 'warrior', 'side3', { col: 2, row: 0 }, {
+      race: 'night-elf',
+      hp: 1,
+    });
+    const allianceState = makeAiState({
+      map,
+      units: [humanAi, nightElf],
+      activeFaction: 'player',
+    });
+    expect(chooseBestUnitAction(allianceState, 'p1')?.kind).not.toBe('move_and_attack');
+
+    const orcAi = createGameUnit('e1', 'warrior', 'enemy', { col: 1, row: 0 }, {
+      race: 'orc',
+      alignment: 'chaotic',
+    });
+    const tauren = createGameUnit('s6', 'warrior', 'side6', { col: 2, row: 0 }, {
+      race: 'tauren',
+      hp: 1,
+    });
+    const hordeState = makeAiState({
+      map,
+      units: [orcAi, tauren],
+      activeFaction: 'enemy',
+    });
+    expect(chooseBestUnitAction(hordeState, 'e1')?.kind).not.toBe('move_and_attack');
+  });
+
+  it('respects custom racialHatred priority and 0-hatred ceasefire for AI targeting', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const pandaren = createGameUnit('s4', 'warrior', 'side4', { col: 2, row: 0 }, {
+      race: 'pandaren',
+      alignment: 'neutral',
+    });
+    const human = createGameUnit('p1', 'warrior', 'player', { col: 1, row: 0 }, {
+      race: 'human',
+      alignment: 'neutral',
+      hp: 25,
+    });
+    const orc = createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 0 }, {
+      race: 'orc',
+      alignment: 'neutral',
+      hp: 25,
+    });
+
+    const preferOrc = makeAiState({
+      map,
+      units: [pandaren, human, orc],
+      activeFaction: 'side4',
+      timeOfDay: 'day',
+      racialHatred: {
+        'pandaren->orc': 100,
+        'pandaren->human': 10,
+      },
+    });
+    const atkOrc = chooseBestUnitAction(preferOrc, 's4');
+    expect(atkOrc?.kind).toBe('move_and_attack');
+    if (atkOrc?.kind === 'move_and_attack') {
+      expect(atkOrc.targetId).toBe('e1');
+    }
+
+    const ceasefire = makeAiState({
+      map,
+      units: [pandaren, human, orc],
+      activeFaction: 'side4',
+      racialHatred: {
+        'pandaren->orc': 0,
+        'pandaren->human': 0,
+      },
+    });
+    expect(chooseBestUnitAction(ceasefire, 's4')?.kind).not.toBe('move_and_attack');
   });
 });
 

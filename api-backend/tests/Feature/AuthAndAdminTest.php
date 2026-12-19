@@ -121,4 +121,40 @@ class AuthAndAdminTest extends TestCase
             'password' => 'pass1234',
         ])->assertStatus(403);
     }
+
+    public function test_sanctum_token_expires_after_one_hour_of_inactivity(): void
+    {
+        $member = User::create([
+            'username' => 'idle_member',
+            'name' => 'Idle Member',
+            'email' => 'idle@test.local',
+            'password' => 'pass1234',
+            'role' => 'member',
+            'is_active' => true,
+            'can_access_dns' => false,
+            'can_access_wesnoth' => true,
+        ]);
+
+        $loginRes = $this->postJson('/api/auth/login', [
+            'login' => 'idle_member',
+            'password' => 'pass1234',
+        ])->assertOk();
+        $token = $loginRes->json('token');
+
+        // 50 分鐘內仍有操作：維持有效並更新 last_used_at
+        $this->travel(50)->minutes();
+        auth()->forgetGuards();
+        $this->withToken($token)->getJson('/api/auth/me')->assertOk();
+
+        // 再次經過 50 分鐘（距上次操作 50 分鐘 < 60 分鐘）：仍有效
+        $this->travel(50)->minutes();
+        auth()->forgetGuards();
+        $this->withToken($token)->getJson('/api/auth/me')->assertOk();
+
+        // 超過 61 分鐘無操作：自動失效回傳 401 且撤銷資料庫 Token
+        $this->travel(61)->minutes();
+        auth()->forgetGuards();
+        $this->withToken($token)->getJson('/api/auth/me')->assertUnauthorized();
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
 }

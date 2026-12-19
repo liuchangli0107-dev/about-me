@@ -44,7 +44,7 @@ describe('Save/Load serialization and validation', () => {
     if (parsed.ok) {
       expect(parsed.payload.version).toBe(SAVE_SCHEMA_VERSION);
       expect(parsed.payload.label).toBe('森林精靈大戰矮人');
-      expect(parsed.payload.sideControl).toEqual({
+      expect(parsed.payload.sideControl).toMatchObject({
         player: 'ai',
         enemy: 'manual',
         side3: 'ai',
@@ -68,7 +68,7 @@ describe('Save/Load serialization and validation', () => {
     const parsed = parseGameSave(JSON.stringify(legacy));
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.payload.sideControl).toEqual({
+      expect(parsed.payload.sideControl).toMatchObject({
         player: 'manual',
         enemy: 'manual',
         side3: 'ai',

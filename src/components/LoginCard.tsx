@@ -10,7 +10,7 @@ const LoginCard: React.FC<LoginCardProps> = ({
   title = '會員帳密登入',
   subtitle = '請輸入管理員核發的帳號（或 Email）與密碼以存取受保護功能',
 }) => {
-  const { login } = useAuth();
+  const { login, sessionNotice } = useAuth();
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -54,6 +54,12 @@ const LoginCard: React.FC<LoginCardProps> = ({
         <h2 className="text-xl font-bold text-slate-100 mb-1.5">{title}</h2>
         <p className="text-xs text-slate-400 leading-relaxed">{subtitle}</p>
       </div>
+
+      {sessionNotice && (
+        <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs text-amber-200 leading-relaxed">
+          ⏱ {sessionNotice}
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>

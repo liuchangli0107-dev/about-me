@@ -10,6 +10,7 @@ import rawUnits from '../data/units.json';
 import {
   TIME_OF_DAY_LABELS,
   TIME_OF_DAY_ORDER,
+  calculateModifiedDamage,
   getLeadershipBonus,
   resolveCombat,
   type Alignment,
@@ -25,18 +26,24 @@ import {
   CAMPS,
   FACTION_PRESETS,
   getFactionPreset,
+  getRaceFavoredTerrains,
   getUnitTerrainDefense,
   type FactionPresetId,
   type RaceId,
+  type RacialHatredMap,
 } from './factions';
-import { hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
+import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import {
   DEFAULT_MAP_PRESET_ID,
   createMapFromPreset,
+  getBuildingMaxHp,
+  getMapMaxPlayers,
   getMapPreset,
   getTerrainAt,
+  isBuildingTerrain,
   type GameMap,
   type MapPresetId,
+  type TerrainId,
 } from './map';
 import {
   ALL_FACTION_IDS,
@@ -151,9 +158,11 @@ export interface PendingAdvancement {
 export interface FactionIncomeInfo {
   readonly villageCount: number;
   readonly townCount: number;
+  readonly castleCount: number;
   readonly baseIncome: number;
   readonly villageIncome: number;
   readonly townIncome: number;
+  readonly castleIncome: number;
   readonly totalIncome: number;
 }
 
@@ -170,6 +179,9 @@ export interface GameState {
   readonly timeOfDay: TimeOfDay;
   readonly villageOwners: Readonly<Record<string, FactionId>>;
   readonly castleOwners: Readonly<Record<string, FactionId>>;
+  readonly buildingHp?: Readonly<Record<string, number>>;
+  readonly castleLevels?: Readonly<Record<string, number>>;
+  readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<FactionId, number>>;
   readonly nextUnitSeq: number;
   readonly winner: GameWinner;
@@ -216,12 +228,43 @@ export const DEFAULT_FACTION_MATCHUP: Readonly<Record<FactionId, FactionPresetId
   enemy: 'orc',
   side3: 'night-elf',
   side4: 'pandaren',
+  side5: 'dwarf',
+  side6: 'tauren',
+  side7: 'draenei',
+  side8: 'undead',
+  side9: 'worgen',
+  side10: 'blood-elf',
+  side11: 'gnome',
+  side12: 'troll',
+  side13: 'nightborne',
+  side14: 'goblin',
+  side15: 'earthen',
+  side16: 'ogre',
 };
 
 export const INITIAL_GOLD = 20;
+
+export function createGoldMap(
+  overrides: Readonly<Partial<Record<FactionId, number>>> = {},
+  defaultGold: number = INITIAL_GOLD,
+): Readonly<Record<FactionId, number>> {
+  const result = {} as Record<FactionId, number>;
+  for (const side of ALL_FACTION_IDS) {
+    result[side] = overrides[side] ?? defaultGold;
+  }
+  return result;
+}
 export const BASE_TURN_INCOME = 2;
 export const GOLD_PER_VILLAGE = 2;
 export const GOLD_PER_TOWN = 3;
+export const GOLD_PER_CASTLE_LEVEL = 2;
+export const VILLAGE_TO_TOWN_COST = 12;
+export const TOWN_TO_CASTLE_COST = 20;
+export const MAX_CASTLE_LEVEL = 7;
+
+export function getCastleUpgradeCost(currentLevel: number): number {
+  return 15 + currentLevel * 5;
+}
 export const VILLAGE_HEAL_AMOUNT = 8;
 export const HEALER_ABILITY_AMOUNT = 6;
 export const HEALER_TIER2_ABILITY_AMOUNT = 8;
@@ -240,6 +283,18 @@ export const FACTION_LABELS: Readonly<Record<FactionId, string>> = {
   enemy: '紅方',
   side3: '綠方',
   side4: '金方',
+  side5: '紫方',
+  side6: '青方',
+  side7: '橘方',
+  side8: '粉方',
+  side9: '靛方',
+  side10: '萊姆',
+  side11: '天藍',
+  side12: '珊瑚',
+  side13: '茶方',
+  side14: '梅方',
+  side15: '銀方',
+  side16: '銅方',
 };
 
 export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
@@ -247,6 +302,18 @@ export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
   enemy: '紅',
   side3: '綠',
   side4: '金',
+  side5: '紫',
+  side6: '青',
+  side7: '橘',
+  side8: '粉',
+  side9: '靛',
+  side10: '萊',
+  side11: '天',
+  side12: '珊',
+  side13: '茶',
+  side14: '梅',
+  side15: '銀',
+  side16: '銅',
 };
 
 export function getActiveSides(state: GameState): readonly FactionId[] {
@@ -321,29 +388,67 @@ export function buildDefaultCastleOwners(
   activeSides: readonly FactionId[] = ['player', 'enemy'],
 ): Record<string, FactionId> {
   const owners: Record<string, FactionId> = {};
-  const midCol = map.cols / 2;
-  const midRow = map.rows / 2;
 
-  const nw: string[] = [];
-  const ne: string[] = [];
-  const sw: string[] = [];
-  const se: string[] = [];
+  // 先以 BFS 找出地圖上每一座獨立的連通城堡群組（確保多城堡大地圖上每名玩家開局僅擁有 1 座角落主城）
+  const visited = new Set<string>();
+  const clusters: { readonly keys: string[]; readonly avgCol: number; readonly avgRow: number }[] = [];
 
   for (let col = 0; col < map.cols; col++) {
     for (let row = 0; row < map.rows; row++) {
-      const terrain = getTerrainAt(map, { col, row });
-      if (terrain?.id !== 'castle') {
+      const startKey = hexKey({ col, row });
+      if (visited.has(startKey) || getTerrainAt(map, { col, row })?.id !== 'castle') {
         continue;
       }
-      const key = hexKey({ col, row });
-      const isWest = col < midCol;
-      const isNorth = row < midRow;
-      if (isWest && isNorth) nw.push(key);
-      else if (!isWest && isNorth) ne.push(key);
-      else if (isWest && !isNorth) sw.push(key);
-      else se.push(key);
+      const queue: OffsetCoord[] = [{ col, row }];
+      visited.add(startKey);
+      const keys: string[] = [];
+      let sumCol = 0;
+      let sumRow = 0;
+
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        keys.push(hexKey(curr));
+        sumCol += curr.col;
+        sumRow += curr.row;
+        for (const n of getNeighbors(curr, map)) {
+          const nk = hexKey(n);
+          if (!visited.has(nk) && getTerrainAt(map, n)?.id === 'castle') {
+            visited.add(nk);
+            queue.push(n);
+          }
+        }
+      }
+
+      clusters.push({
+        keys,
+        avgCol: sumCol / keys.length,
+        avgRow: sumRow / keys.length,
+      });
     }
   }
+
+  if (clusters.length === 0) {
+    return owners;
+  }
+
+  const usedClusterIdx = new Set<number>();
+  const pickNearestCluster = (targetCol: number, targetRow: number): string[] => {
+    let bestIdx = -1;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < clusters.length; i++) {
+      if (usedClusterIdx.has(i)) continue;
+      const dx = clusters[i].avgCol - targetCol;
+      const dy = clusters[i].avgRow - targetRow;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) return [];
+    usedClusterIdx.add(bestIdx);
+    return clusters[bestIdx].keys;
+  };
 
   const assign = (keys: readonly string[], side: FactionId) => {
     for (const key of keys) {
@@ -351,19 +456,38 @@ export function buildDefaultCastleOwners(
     }
   };
 
+  const maxCol = map.cols - 1;
+  const maxRow = map.rows - 1;
+
   if (activeSides.length <= 2) {
-    // 2-player: each player starts with 1 castle (NW vs SE diagonal; falls back to SW/NE on tiny test maps)
-    assign(nw.length > 0 ? nw : sw, 'player');
-    assign(se.length > 0 ? se : ne, 'enemy');
+    // 2 人對戰：各自擁有 1 座對角主城（西北 vs 東南）
+    assign(pickNearestCluster(0, 0), 'player');
+    assign(pickNearestCluster(maxCol, maxRow), 'enemy');
   } else {
-    // 3-4 player: each player starts with 1 corner castle (NW, NE, SW, SE)
-    assign(nw, 'player');
-    assign(ne, 'enemy');
+    // 3～4 人混戰：各自擁有 1 座角落主城（西北、東北、西南、東南）
+    assign(pickNearestCluster(0, 0), 'player');
+    assign(pickNearestCluster(maxCol, 0), 'enemy');
     if (activeSides.includes('side3')) {
-      assign(sw, 'side3');
+      assign(pickNearestCluster(0, maxRow), 'side3');
     }
     if (activeSides.includes('side4')) {
-      assign(se, 'side4');
+      assign(pickNearestCluster(maxCol, maxRow), 'side4');
+    }
+    // 5～16 位玩家依序分配剩餘獨立城堡群組（依行列排序確保分佈均勻）
+    const remainingIndices = clusters
+      .map((c, idx) => ({ idx, avgRow: c.avgRow, avgCol: c.avgCol }))
+      .filter((item) => !usedClusterIdx.has(item.idx))
+      .sort((a, b) => a.avgRow - b.avgRow || a.avgCol - b.avgCol);
+    let remPtr = 0;
+    for (const side of activeSides) {
+      if (side === 'player' || side === 'enemy' || side === 'side3' || side === 'side4') {
+        continue;
+      }
+      if (remPtr < remainingIndices.length) {
+        const chosen = remainingIndices[remPtr++];
+        usedClusterIdx.add(chosen.idx);
+        assign(clusters[chosen.idx].keys, side);
+      }
     }
   }
 
@@ -391,15 +515,39 @@ export function getFactionIncome(
       villageCount++;
     }
   }
+
+  // Sum castle income by each owned castle cluster's level (level * GOLD_PER_CASTLE_LEVEL)
+  const visitedCastles = new Set<string>();
+  let castleCount = 0;
+  let castleIncome = 0;
+  for (const [key, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== faction || visitedCastles.has(key)) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const coord = { col: Number(colStr), row: Number(rowStr) };
+    const info = getCastleKeepAndLevel(state, coord, faction);
+    if (!info) {
+      continue;
+    }
+    for (const member of info.cluster) {
+      visitedCastles.add(hexKey(member));
+    }
+    castleCount++;
+    castleIncome += info.level * GOLD_PER_CASTLE_LEVEL;
+  }
+
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
   const townIncome = townCount * GOLD_PER_TOWN;
   return {
     villageCount,
     townCount,
+    castleCount,
     baseIncome: BASE_TURN_INCOME,
     villageIncome,
     townIncome,
-    totalIncome: BASE_TURN_INCOME + villageIncome + townIncome,
+    castleIncome,
+    totalIncome: BASE_TURN_INCOME + villageIncome + townIncome + castleIncome,
   };
 }
 
@@ -498,32 +646,109 @@ const EAST_STARTER_POSITIONS: readonly OffsetCoord[] = [
  * Create a 2-to-4 player skirmish state using chosen WoW factions & races on a selected map preset.
  * Defaults to 2-player Human (Alliance) vs Orc (Horde) on Classic River (18x12).
  */
+/**
+ * 依各玩家所選種族，將初始城堡周邊（距離 1～2 格）之自然地形改造為有利於該種族的地貌
+ * （例如精靈／狼人／食人妖周圍轉為森林、矮人／獸人／土靈轉為丘陵、人類／牛頭人轉為開闊草地）。
+ * 嚴格保留既有建築（城堡／城鎮／村落）與河流地形不覆蓋。
+ */
+export function applyRacialCastleTerrain(
+  map: GameMap,
+  castleOwners: Readonly<Record<string, FactionId>>,
+  factions: Readonly<Record<FactionId, FactionPresetId>>,
+  activeSides: readonly FactionId[],
+): GameMap {
+  const tiles: TerrainId[][] = map.tiles.map((row) => [...row]);
+
+  for (const side of activeSides) {
+    const castleCoords: OffsetCoord[] = [];
+    for (const [key, owner] of Object.entries(castleOwners)) {
+      if (owner === side) {
+        const [cStr, rStr] = key.split(',');
+        castleCoords.push({ col: Number(cStr), row: Number(rStr) });
+      }
+    }
+    if (castleCoords.length === 0) {
+      continue;
+    }
+
+    const raceId = getFactionPreset(factions[side]).raceId;
+    const favored = getRaceFavoredTerrains(raceId);
+
+    for (let row = 0; row < map.rows; row++) {
+      for (let col = 0; col < map.cols; col++) {
+        const existing = tiles[row][col];
+        if (isBuildingTerrain(existing) || existing === 'river') {
+          continue;
+        }
+
+        let minDist = Number.POSITIVE_INFINITY;
+        for (const castleCoord of castleCoords) {
+          const d = hexDistance({ col, row }, castleCoord);
+          if (d < minDist) {
+            minDist = d;
+          }
+          if (minDist <= 1) break;
+        }
+
+        if (minDist === 1) {
+          tiles[row][col] = favored.primary;
+        } else if (minDist === 2) {
+          tiles[row][col] =
+            (col + row) % 3 === 0 ? favored.secondary : favored.primary;
+        }
+      }
+    }
+  }
+
+  return {
+    cols: map.cols,
+    rows: map.rows,
+    tiles,
+  };
+}
+
 export function createInitialSkirmishState(
   initialSeed = 20261218,
   mapOrPreset: GameMap | MapPresetId = DEFAULT_MAP_PRESET_ID,
   factionsInput: Readonly<Partial<Record<FactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
   playerCount: PlayerCount = 2,
+  racialHatred?: RacialHatredMap,
 ): GameState {
   const isPreset = typeof mapOrPreset === 'string';
   const mapId: MapPresetId | undefined = isPreset ? mapOrPreset : undefined;
   const presetDef = isPreset ? getMapPreset(mapOrPreset) : null;
   const map = isPreset ? createMapFromPreset(mapOrPreset) : mapOrPreset;
 
-  const activeSides: readonly FactionId[] = ALL_FACTION_IDS.slice(0, playerCount);
-  const fullFactions: Readonly<Record<FactionId, FactionPresetId>> = {
-    player: factionsInput.player ?? DEFAULT_FACTION_MATCHUP.player,
-    enemy: factionsInput.enemy ?? DEFAULT_FACTION_MATCHUP.enemy,
-    side3: factionsInput.side3 ?? DEFAULT_FACTION_MATCHUP.side3,
-    side4: factionsInput.side4 ?? DEFAULT_FACTION_MATCHUP.side4,
-  };
+  // 玩家人數不可大於地圖城堡數量（下限 2，上限為該地圖城堡數）
+  const maxAllowedPlayers = getMapMaxPlayers(isPreset ? mapOrPreset : map);
+  const effectivePlayerCount = Math.max(
+    2,
+    Math.min(playerCount, maxAllowedPlayers),
+  ) as PlayerCount;
 
-  const starterPositionsBySide: Readonly<Record<FactionId, readonly OffsetCoord[]>> =
-    playerCount === 2
+  const activeSides: readonly FactionId[] = ALL_FACTION_IDS.slice(
+    0,
+    effectivePlayerCount,
+  );
+  const fullFactionsMutable = {} as Record<FactionId, FactionPresetId>;
+  for (const side of ALL_FACTION_IDS) {
+    fullFactionsMutable[side] = factionsInput[side] ?? DEFAULT_FACTION_MATCHUP[side];
+  }
+  const fullFactions: Readonly<Record<FactionId, FactionPresetId>> = fullFactionsMutable;
+
+  const castleOwners = buildDefaultCastleOwners(map, activeSides);
+  const adaptedMap = applyRacialCastleTerrain(
+    map,
+    castleOwners,
+    fullFactions,
+    activeSides,
+  );
+
+  const cornerStarters: Partial<Record<FactionId, readonly OffsetCoord[]>> =
+    effectivePlayerCount === 2
       ? {
           player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
           enemy: presetDef?.southEastStarters ?? EAST_STARTER_POSITIONS,
-          side3: [],
-          side4: [],
         }
       : {
           player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
@@ -540,21 +765,88 @@ export function createInitialSkirmishState(
           ],
         };
 
-  const idPrefix: Readonly<Record<FactionId, string>> = {
-    player: 'p',
-    enemy: 'e',
-    side3: 'g',
-    side4: 'y',
+  const occupiedKeys = new Set<string>();
+  const findClusterStarters = (side: FactionId, count: number): OffsetCoord[] => {
+    const ownedCastleCoords: OffsetCoord[] = [];
+    for (const [key, owner] of Object.entries(castleOwners)) {
+      if (owner === side) {
+        const [cStr, rStr] = key.split(',');
+        ownedCastleCoords.push({ col: Number(cStr), row: Number(rStr) });
+      }
+    }
+    ownedCastleCoords.sort((a, b) => a.row - b.row || a.col - b.col);
+
+    const chosen: OffsetCoord[] = [];
+    // 優先在己方城堡上放最多 2 支單位（保留至少 1 格空城堡供首回合招募），其餘放緊鄰非河流空地
+    const maxOnCastle = Math.max(0, Math.min(count, ownedCastleCoords.length - 1));
+    for (const coord of ownedCastleCoords.slice(0, maxOnCastle)) {
+      const k = hexKey(coord);
+      if (!occupiedKeys.has(k)) {
+        chosen.push(coord);
+        occupiedKeys.add(k);
+      }
+    }
+
+    // 在城堡周圍找鄰格空地補齊其餘初始單位
+    const candidatePool: OffsetCoord[] = [];
+    for (const c of ownedCastleCoords) {
+      for (const nb of getNeighbors(c, map)) {
+        const nk = hexKey(nb);
+        const terr = getTerrainAt(map, nb)?.id;
+        if (
+          !occupiedKeys.has(nk) &&
+          terr &&
+          terr !== 'river' &&
+          terr !== 'castle' &&
+          !candidatePool.some((p) => hexEquals(p, nb))
+        ) {
+          candidatePool.push(nb);
+        }
+      }
+    }
+    for (const nb of candidatePool) {
+      if (chosen.length >= count) break;
+      chosen.push(nb);
+      occupiedKeys.add(hexKey(nb));
+    }
+
+    // 若地圖城堡數少於玩家數（例如於 4 城小地圖開 5+ 人），掃描全域非河流空地作為後備出生點
+    if (chosen.length < count) {
+      for (let row = 1; row < map.rows - 1 && chosen.length < count; row++) {
+        for (let col = 1; col < map.cols - 1 && chosen.length < count; col++) {
+          const coord = { col, row };
+          const k = hexKey(coord);
+          const terr = getTerrainAt(map, coord)?.id;
+          if (!occupiedKeys.has(k) && terr && terr !== 'river') {
+            chosen.push(coord);
+            occupiedKeys.add(k);
+          }
+        }
+      }
+    }
+
+    return chosen;
   };
 
   const units: GameUnit[] = [];
   for (const side of activeSides) {
     const preset = getFactionPreset(fullFactions[side]);
-    const positions = starterPositionsBySide[side];
+    const presetCoords = cornerStarters[side];
+    let positions: readonly OffsetCoord[];
+    if (presetCoords && presetCoords.length >= preset.starterIds.length) {
+      positions = presetCoords;
+      for (const pos of presetCoords.slice(0, preset.starterIds.length)) {
+        occupiedKeys.add(hexKey(pos));
+      }
+    } else {
+      positions = findClusterStarters(side, preset.starterIds.length);
+    }
+
+    const prefix = side === 'player' ? 'p' : side === 'enemy' ? 'e' : side;
     preset.starterIds.forEach((tplId, idx) => {
       units.push(
         createGameUnit(
-          `${idPrefix[side]}-${tplId}-${idx}`,
+          `${prefix}-${tplId}-${idx}`,
           tplId,
           side,
           positions[idx] ?? { col: 1, row: 1 },
@@ -567,20 +859,23 @@ export function createInitialSkirmishState(
     });
   }
 
-  const sideSummary = activeSides
-    .map((side) => {
-      const preset = getFactionPreset(fullFactions[side]);
-      const camp = CAMPS[preset.camp];
-      return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
-    })
-    .join(' vs ');
+  const sideSummary =
+    activeSides.length <= 4
+      ? activeSides
+          .map((side) => {
+            const preset = getFactionPreset(fullFactions[side]);
+            const camp = CAMPS[preset.camp];
+            return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
+          })
+          .join(' vs ')
+      : `${activeSides.length} 大勢力全面開戰（聯盟／部落同陣營 AI 不互攻）`;
 
   const mapTag = presetDef
-    ? `【${presetDef.name} ${map.cols}×${map.rows} · ${playerCount}人】`
-    : `【自訂戰場 ${map.cols}×${map.rows} · ${playerCount}人】`;
+    ? `【${presetDef.name} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`
+    : `【自訂戰場 ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
 
   return {
-    map,
+    map: adaptedMap,
     ...(mapId ? { mapId } : {}),
     activeSides,
     units,
@@ -591,13 +886,10 @@ export function createInitialSkirmishState(
     factions: fullFactions,
     timeOfDay: 'dawn',
     villageOwners: {},
-    castleOwners: buildDefaultCastleOwners(map, activeSides),
-    gold: {
-      player: INITIAL_GOLD,
-      enemy: INITIAL_GOLD,
-      side3: INITIAL_GOLD,
-      side4: INITIAL_GOLD,
-    },
+    castleOwners,
+    buildingHp: buildInitialBuildingHp(adaptedMap),
+    ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
+    gold: createGoldMap(),
     nextUnitSeq: 1,
     winner: null,
     rngSeed: initialSeed >>> 0,
@@ -953,6 +1245,516 @@ export function recruitUnit(
   };
 }
 
+export interface AttackBuildingResult {
+  readonly state: GameState;
+  readonly attacked: boolean;
+  readonly damageDealt: number;
+  readonly remainingHp: number;
+  readonly breached: boolean;
+}
+
+export const SIEGE_HIT_CHANCE = 80;
+
+export function buildInitialBuildingHp(map: GameMap): Record<string, number> {
+  const hpMap: Record<string, number> = {};
+  for (let col = 0; col < map.cols; col++) {
+    for (let row = 0; row < map.rows; row++) {
+      const coord = { col, row };
+      const terrain = getTerrainAt(map, coord);
+      if (terrain && isBuildingTerrain(terrain.id)) {
+        hpMap[hexKey(coord)] = getBuildingMaxHp(terrain.id);
+      }
+    }
+  }
+  return hpMap;
+}
+
+export function getBuildingHp(state: GameState, coord: OffsetCoord): number {
+  return state.buildingHp?.[hexKey(coord)] ?? 0;
+}
+
+export function isUnownedBuilding(state: GameState, coord: OffsetCoord): boolean {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isBuildingTerrain(terrain.id)) {
+    return false;
+  }
+  const key = hexKey(coord);
+  if (terrain.id === 'castle') {
+    return state.castleOwners[key] === undefined;
+  }
+  return state.villageOwners[key] === undefined;
+}
+
+export function isSiegeableBuilding(state: GameState, coord: OffsetCoord): boolean {
+  return isUnownedBuilding(state, coord) && getBuildingHp(state, coord) > 0;
+}
+
+export function getBlockedBuildingHexKeys(state: GameState): Set<string> {
+  const blocked = new Set<string>();
+  if (!state.buildingHp) {
+    return blocked;
+  }
+  for (const [key, hp] of Object.entries(state.buildingHp)) {
+    if (hp <= 0) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const coord = { col: Number(colStr), row: Number(rowStr) };
+    if (isUnownedBuilding(state, coord)) {
+      blocked.add(key);
+    }
+  }
+  return blocked;
+}
+
+export function computeReachableForUnit(state: GameState, unit: GameUnit) {
+  return computeReachableHexes(
+    state.map,
+    unit,
+    state.units,
+    getBlockedBuildingHexKeys(state),
+  );
+}
+
+export interface UpgradeBuildingInfo {
+  readonly kind: 'village-to-town' | 'town-to-castle' | 'castle-expand';
+  readonly cost: number;
+  readonly currentLevel?: number;
+  readonly nextLevel?: number;
+  readonly keepCoord?: OffsetCoord;
+  readonly expandCoord?: OffsetCoord | null;
+  readonly label: string;
+}
+
+export interface UpgradeBuildingResult {
+  readonly state: GameState;
+  readonly upgraded: boolean;
+  readonly error?: string;
+  readonly expandedCoord?: OffsetCoord;
+  readonly nextLevel?: number;
+}
+
+function cloneMapWithTile(
+  map: GameMap,
+  coord: OffsetCoord,
+  nextTerrain: 'town' | 'castle',
+): GameMap {
+  const nextTiles = map.tiles.map((row, r) =>
+    r === coord.row
+      ? row.map((tile, c) => (c === coord.col ? nextTerrain : tile))
+      : row,
+  );
+  return {
+    ...map,
+    tiles: nextTiles,
+  };
+}
+
+export function getOwnedCastleCluster(
+  state: GameState,
+  startCoord: OffsetCoord,
+  owner: FactionId,
+): OffsetCoord[] {
+  const visited = new Set<string>();
+  const cluster: OffsetCoord[] = [];
+  const startKey = hexKey(startCoord);
+  if (
+    getTerrainAt(state.map, startCoord)?.id !== 'castle' ||
+    state.castleOwners[startKey] !== owner
+  ) {
+    return cluster;
+  }
+
+  const queue: OffsetCoord[] = [startCoord];
+  visited.add(startKey);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    cluster.push(cur);
+    for (const nb of getNeighbors(cur, state.map)) {
+      const nbKey = hexKey(nb);
+      if (
+        !visited.has(nbKey) &&
+        getTerrainAt(state.map, nb)?.id === 'castle' &&
+        state.castleOwners[nbKey] === owner
+      ) {
+        visited.add(nbKey);
+        queue.push(nb);
+      }
+    }
+  }
+  return cluster;
+}
+
+export function getCastleKeepAndLevel(
+  state: GameState,
+  coord: OffsetCoord,
+  owner: FactionId,
+): { readonly keepCoord: OffsetCoord; readonly keepKey: string; readonly level: number; readonly cluster: readonly OffsetCoord[] } | null {
+  const cluster = getOwnedCastleCluster(state, coord, owner);
+  if (cluster.length === 0) {
+    return null;
+  }
+
+  // Prefer an existing keep recorded in castleLevels; otherwise pick the most central hex in the cluster
+  let keepCoord: OffsetCoord | null = null;
+  for (const c of cluster) {
+    if (state.castleLevels?.[hexKey(c)] !== undefined) {
+      keepCoord = c;
+      break;
+    }
+  }
+  if (!keepCoord) {
+    const clusterKeys = new Set(cluster.map((c) => hexKey(c)));
+    keepCoord = [...cluster].sort((a, b) => {
+      const degA = getNeighbors(a, state.map).filter((n) => clusterKeys.has(hexKey(n))).length;
+      const degB = getNeighbors(b, state.map).filter((n) => clusterKeys.has(hexKey(n))).length;
+      if (degB !== degA) return degB - degA;
+      if (a.col !== b.col) return a.col - b.col;
+      return a.row - b.row;
+    })[0];
+  }
+
+  const keepKey = hexKey(keepCoord);
+  const level = state.castleLevels?.[keepKey] ?? 1;
+  return { keepCoord, keepKey, level, cluster };
+}
+
+function findCastleExpansionHex(
+  state: GameState,
+  keepCoord: OffsetCoord,
+  cluster: readonly OffsetCoord[],
+  owner: FactionId,
+): OffsetCoord | null {
+  const clusterKeys = new Set(cluster.map((c) => hexKey(c)));
+  const enemyUnitKeys = new Set(
+    state.units.filter((u) => u.faction !== owner).map((u) => hexKey(u.position)),
+  );
+
+  const isEligible = (c: OffsetCoord, allowRiver: boolean): boolean => {
+    const key = hexKey(c);
+    if (clusterKeys.has(key) || enemyUnitKeys.has(key)) {
+      return false;
+    }
+    const terrain = getTerrainAt(state.map, c);
+    if (!terrain) return false;
+    if (terrain.id === 'castle' || terrain.id === 'town' || terrain.id === 'village') {
+      return false;
+    }
+    if (!allowRiver && terrain.id === 'river') {
+      return false;
+    }
+    return true;
+  };
+
+  // Ring 1 around keep first (all 6 neighbors of the keep)
+  const ring1 = getNeighbors(keepCoord, state.map);
+  const ring1Land = ring1.find((c) => isEligible(c, false));
+  if (ring1Land) return ring1Land;
+
+  // Ring 2 adjacent to the existing castle cluster, closest to the keep
+  const seen = new Set<string>(clusterKeys);
+  const ring2Candidates: OffsetCoord[] = [];
+  for (const hex of cluster) {
+    for (const nb of getNeighbors(hex, state.map)) {
+      const key = hexKey(nb);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (isEligible(nb, false)) {
+        ring2Candidates.push(nb);
+      }
+    }
+  }
+  if (ring2Candidates.length > 0) {
+    ring2Candidates.sort(
+      (a, b) => hexDistance(keepCoord, a) - hexDistance(keepCoord, b),
+    );
+    return ring2Candidates[0];
+  }
+
+  // Fallback: allow reclaiming river hexes around keep if land is exhausted
+  const ring1Any = ring1.find((c) => isEligible(c, true));
+  if (ring1Any) return ring1Any;
+
+  return null;
+}
+
+export function getBuildingUpgradeInfo(
+  state: GameState,
+  coord: OffsetCoord,
+  faction: FactionId = state.activeFaction,
+): UpgradeBuildingInfo | null {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain) return null;
+  const key = hexKey(coord);
+
+  if (terrain.id === 'village' && state.villageOwners[key] === faction) {
+    return {
+      kind: 'village-to-town',
+      cost: VILLAGE_TO_TOWN_COST,
+      label: `升級為城鎮（${VILLAGE_TO_TOWN_COST}G · +3G/回合 · 防禦 65%）`,
+    };
+  }
+
+  if (terrain.id === 'town' && state.villageOwners[key] === faction) {
+    return {
+      kind: 'town-to-castle',
+      cost: TOWN_TO_CASTLE_COST,
+      label: `升級為城堡（${TOWN_TO_CASTLE_COST}G · 可招募單位）`,
+    };
+  }
+
+  if (terrain.id === 'castle' && state.castleOwners[key] === faction) {
+    const info = getCastleKeepAndLevel(state, coord, faction);
+    if (!info || info.level >= MAX_CASTLE_LEVEL) {
+      return null;
+    }
+    const expandCoord = findCastleExpansionHex(
+      state,
+      info.keepCoord,
+      info.cluster,
+      faction,
+    );
+    const cost = getCastleUpgradeCost(info.level);
+    return {
+      kind: 'castle-expand',
+      cost,
+      currentLevel: info.level,
+      nextLevel: info.level + 1,
+      keepCoord: info.keepCoord,
+      expandCoord,
+      label: `升級城堡 Lv${info.level} → Lv${info.level + 1}（${cost}G · 主堡周圍 +1 格）`,
+    };
+  }
+
+  return null;
+}
+
+export function upgradeBuilding(
+  state: GameState,
+  coord: OffsetCoord,
+): UpgradeBuildingResult {
+  if (state.winner !== null) {
+    return { state, upgraded: false, error: '對戰已結束' };
+  }
+
+  const faction = state.activeFaction;
+  const info = getBuildingUpgradeInfo(state, coord, faction);
+  if (!info) {
+    return { state, upgraded: false, error: '此建築目前無法升級或已達最高等級' };
+  }
+
+  const currentGold = state.gold[faction];
+  if (currentGold < info.cost) {
+    return {
+      state,
+      upgraded: false,
+      error: `金幣不足（需要 ${info.cost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  const key = hexKey(coord);
+  const nextGold = currentGold - info.cost;
+
+  if (info.kind === 'village-to-town') {
+    const nextMap = cloneMapWithTile(state.map, coord, 'town');
+    return {
+      state: {
+        ...state,
+        map: nextMap,
+        buildingHp: {
+          ...(state.buildingHp ?? {}),
+          [key]: getBuildingMaxHp('town'),
+        },
+        gold: { ...state.gold, [faction]: nextGold },
+        log: appendLog(
+          state.log,
+          `🏘️ ${getSideLabel(state, faction)} 花費 ${info.cost}G 將村落 (${coord.col},${coord.row}) 升級為城鎮（+3G/回合、剩餘 ${nextGold}G）！`,
+        ),
+      },
+      upgraded: true,
+    };
+  }
+
+  if (info.kind === 'town-to-castle') {
+    const nextMap = cloneMapWithTile(state.map, coord, 'castle');
+    const nextVillageOwners = { ...state.villageOwners };
+    delete nextVillageOwners[key];
+    return {
+      state: {
+        ...state,
+        map: nextMap,
+        villageOwners: nextVillageOwners,
+        castleOwners: { ...state.castleOwners, [key]: faction },
+        castleLevels: { ...(state.castleLevels ?? {}), [key]: 1 },
+        buildingHp: {
+          ...(state.buildingHp ?? {}),
+          [key]: getBuildingMaxHp('castle'),
+        },
+        gold: { ...state.gold, [faction]: nextGold },
+        log: appendLog(
+          state.log,
+          `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城鎮 (${coord.col},${coord.row}) 升級為前線城堡（剩餘 ${nextGold}G）！`,
+        ),
+      },
+      upgraded: true,
+      nextLevel: 1,
+    };
+  }
+
+  // Castle Lv1..6 -> Lv2..7: expand +1 hex around the keep!
+  if (!info.keepCoord || !info.expandCoord || !info.nextLevel) {
+    return { state, upgraded: false, error: '主堡周圍已無可擴建空間' };
+  }
+
+  const keepKey = hexKey(info.keepCoord);
+  const expandKey = hexKey(info.expandCoord);
+  const nextMap = cloneMapWithTile(state.map, info.expandCoord, 'castle');
+
+  return {
+    state: {
+      ...state,
+      map: nextMap,
+      castleOwners: {
+        ...state.castleOwners,
+        [expandKey]: faction,
+      },
+      castleLevels: {
+        ...(state.castleLevels ?? {}),
+        [keepKey]: info.nextLevel,
+      },
+      buildingHp: {
+        ...(state.buildingHp ?? {}),
+        [expandKey]: getBuildingMaxHp('castle'),
+      },
+      gold: { ...state.gold, [faction]: nextGold },
+      log: appendLog(
+        state.log,
+        `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將主堡 (${info.keepCoord.col},${info.keepCoord.row}) 升級至 Lv${info.nextLevel}，擴建城堡格 (${info.expandCoord.col},${info.expandCoord.row})（剩餘 ${nextGold}G）！`,
+      ),
+    },
+    upgraded: true,
+    expandedCoord: info.expandCoord,
+    nextLevel: info.nextLevel,
+  };
+}
+
+export function attackBuilding(
+  state: GameState,
+  attackerId: string,
+  targetCoord: OffsetCoord,
+  weaponId?: string,
+  injectedRng?: Rng,
+): AttackBuildingResult {
+  if (state.winner !== null) {
+    return { state, attacked: false, damageDealt: 0, remainingHp: 0, breached: false };
+  }
+
+  const attacker = state.units.find((u) => u.id === attackerId);
+  const terrain = getTerrainAt(state.map, targetCoord);
+  if (
+    !attacker ||
+    !terrain ||
+    attacker.faction !== state.activeFaction ||
+    attacker.hasAttacked ||
+    hexDistance(attacker.position, targetCoord) !== 1 ||
+    !isSiegeableBuilding(state, targetCoord)
+  ) {
+    return {
+      state,
+      attacked: false,
+      damageDealt: 0,
+      remainingHp: getBuildingHp(state, targetCoord),
+      breached: false,
+    };
+  }
+
+  const bestWeapon =
+    (weaponId ? attacker.weapons.find((w) => w.id === weaponId) : undefined) ??
+    [...attacker.weapons].sort(
+      (a, b) => b.damage * b.strikes - a.damage * a.strikes,
+    )[0];
+
+  const leadershipBonus = getLeadershipBonus(attacker, attacker.position, state.units);
+  const dmgPerStrike = calculateModifiedDamage(
+    bestWeapon.damage,
+    attacker.alignment,
+    state.timeOfDay,
+    0,
+    leadershipBonus,
+    Boolean(attacker.slowed),
+  );
+
+  const key = hexKey(targetCoord);
+  const hpBefore = getBuildingHp(state, targetCoord);
+  const maxHp = getBuildingMaxHp(terrain.id);
+  const rng = injectedRng ?? createSeededRng(state.rngSeed);
+
+  let remainingHp = hpBefore;
+  let totalDamage = 0;
+  for (let i = 0; i < bestWeapon.strikes && remainingHp > 0; i++) {
+    if (rng.rollPercent(SIEGE_HIT_CHANCE)) {
+      const dealt = Math.min(remainingHp, dmgPerStrike);
+      remainingHp -= dealt;
+      totalDamage += dealt;
+    }
+  }
+
+  const breached = remainingHp <= 0;
+  const gainedXp = breached ? 4 : 2;
+  const newLogs: string[] = [];
+
+  const updatedBase: GameUnit = {
+    ...attacker,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const xpRes = applyXpAndLevelUp(updatedBase, gainedXp, rng);
+  if (xpRes.leveledUp) {
+    newLogs.push(
+      xpRes.rolledSkills?.length
+        ? `🌟 ${attacker.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
+        : xpRes.promotedName
+          ? `🌟 ${attacker.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
+          : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+    );
+  } else if (xpRes.needsChoice) {
+    newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
+  }
+
+  if (breached) {
+    newLogs.push(
+      `💥 ${attacker.name} 擊破了無主${terrain.name} (${targetCoord.col},${targetCoord.row})（-${totalDamage}，0/${maxHp} HP），現在可進駐佔領！`,
+    );
+  } else {
+    newLogs.push(
+      `🧱 ${attacker.name}（${bestWeapon.name}）攻打無主${terrain.name} (${targetCoord.col},${targetCoord.row})，造成 ${totalDamage} 傷害（剩餘 ${remainingHp}/${maxHp} HP）。`,
+    );
+  }
+
+  const nextUnits = state.units.map((u) => (u.id === attacker.id ? xpRes.unit : u));
+  const pendingAdvancement =
+    state.winner === null ? findNextPendingAdvancement(nextUnits) : null;
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      buildingHp: {
+        ...(state.buildingHp ?? {}),
+        [key]: remainingHp,
+      },
+      pendingAdvancement,
+      rngSeed: (state.rngSeed + 1) >>> 0,
+      log: appendLog(state.log, ...newLogs),
+    },
+    attacked: true,
+    damageDealt: totalDamage,
+    remainingHp,
+    breached,
+  };
+}
+
 export function moveUnit(
   state: GameState,
   unitId: string,
@@ -967,7 +1769,7 @@ export function moveUnit(
     return { state, moved: false, capturedVillage: false, stoppedByZoc: false };
   }
 
-  const reachResult = computeReachableHexes(state.map, unit, state.units);
+  const reachResult = computeReachableForUnit(state, unit);
   const destKey = hexKey(target);
   const dest = reachResult.reachable.get(destKey);
   if (!dest) {
@@ -977,10 +1779,11 @@ export function moveUnit(
   const terrain = getTerrainAt(state.map, target);
   const isTown = terrain?.id === 'town';
   const isVillage = terrain?.id === 'village';
+  const isCastle = terrain?.id === 'castle';
   const capturedVillage =
     (isVillage || isTown) && state.villageOwners[destKey] !== unit.faction;
   const capturedCastle =
-    terrain?.id === 'castle' && state.castleOwners[destKey] !== unit.faction;
+    isCastle && state.castleOwners[destKey] !== unit.faction;
 
   const nextMovesLeft = capturedVillage ? 0 : dest.remainingMoves;
 
@@ -1002,6 +1805,11 @@ export function moveUnit(
   const nextCastleOwners: Record<string, FactionId> = capturedCastle
     ? { ...state.castleOwners, [destKey]: unit.faction }
     : { ...state.castleOwners };
+
+  const nextBuildingHp =
+    (capturedVillage || capturedCastle) && terrain && state.buildingHp
+      ? { ...state.buildingHp, [destKey]: getBuildingMaxHp(terrain.id) }
+      : state.buildingHp;
 
   const newEntries: string[] = [];
   if (capturedVillage) {
@@ -1026,6 +1834,7 @@ export function moveUnit(
       units: nextUnits,
       villageOwners: nextVillageOwners,
       castleOwners: nextCastleOwners,
+      ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
       log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
     },
     moved: true,
@@ -1425,36 +2234,27 @@ export function endTurn(state: GameState): GameState {
     };
   });
 
-  let villageCount = 0;
-  let townCount = 0;
-  for (const [key, owner] of Object.entries(nextVillageOwners)) {
-    if (owner !== nextFaction) {
-      continue;
-    }
-    const [colStr, rowStr] = key.split(',');
-    const tile = getTerrainAt(state.map, {
-      col: Number(colStr),
-      row: Number(rowStr),
-    });
-    if (tile?.id === 'town') {
-      townCount++;
-    } else {
-      villageCount++;
-    }
-  }
-  const totalIncome =
-    BASE_TURN_INCOME +
-    villageCount * GOLD_PER_VILLAGE +
-    townCount * GOLD_PER_TOWN;
+  const nextIncomeState: GameState = {
+    ...state,
+    villageOwners: nextVillageOwners,
+  };
+  const incomeInfo = getFactionIncome(nextIncomeState, nextFaction);
+  const totalIncome = incomeInfo.totalIncome;
   const nextGoldValue = state.gold[nextFaction] + totalIncome;
 
   const nextSideLabel = getSideLabel(state, nextFaction);
-  const incomeBreakdown =
-    townCount > 0
-      ? `基礎 ${BASE_TURN_INCOME} + ${villageCount} 村落×${GOLD_PER_VILLAGE} + ${townCount} 城鎮×${GOLD_PER_TOWN}`
-      : `基礎 ${BASE_TURN_INCOME} + ${villageCount} 村落 × ${GOLD_PER_VILLAGE}`;
+  const parts = [`基礎 ${BASE_TURN_INCOME}`];
+  if (incomeInfo.castleIncome > 0) {
+    parts.push(`${incomeInfo.castleCount} 城堡 +${incomeInfo.castleIncome}`);
+  }
+  if (incomeInfo.townCount > 0) {
+    parts.push(`${incomeInfo.townCount} 城鎮×${GOLD_PER_TOWN}`);
+  }
+  if (incomeInfo.villageCount > 0 || parts.length === 1) {
+    parts.push(`${incomeInfo.villageCount} 村落×${GOLD_PER_VILLAGE}`);
+  }
   newLogs.unshift(
-    `💰 ${nextSideLabel} 獲得 +${totalIncome}G（${incomeBreakdown}，現有 ${nextGoldValue}G）。`,
+    `💰 ${nextSideLabel} 獲得 +${totalIncome}G（${parts.join(' + ')}，現有 ${nextGoldValue}G）。`,
   );
   newLogs.unshift(
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,

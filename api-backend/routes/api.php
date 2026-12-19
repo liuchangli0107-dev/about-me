@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DnsController;
+use App\Http\Controllers\Api\WesnothSaveController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/debug-php', function () {
@@ -16,6 +17,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/auth/me', [AuthController::class, 'me']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
     Route::post('/auth/change-password', [AuthController::class, 'changePassword']);
+
+    // 魔獸六角戰棋會員雲端存檔 API（需 can_access_wesnoth 權限）
+    Route::prefix('wesnoth/saves')->group(function () {
+        Route::get('/', [WesnothSaveController::class, 'index']);
+        Route::put('/{slot}', [WesnothSaveController::class, 'upsert']);
+        Route::delete('/{slot}', [WesnothSaveController::class, 'destroy']);
+    });
 
     // 管理後台 API（內部驗證 role === 'admin'）
     Route::prefix('admin')->group(function () {
