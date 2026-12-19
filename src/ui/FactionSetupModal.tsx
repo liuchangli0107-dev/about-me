@@ -22,7 +22,7 @@ import {
 } from '../core/map';
 import {
   ALL_FACTION_IDS,
-  type FactionId,
+  type PlayableFactionId,
   type PlayerCount,
 } from '../core/pathfinding';
 import { FACTION_LABELS, UNIT_TEMPLATES } from '../core/state';
@@ -30,11 +30,11 @@ import { FACTION_LABELS, UNIT_TEMPLATES } from '../core/state';
 interface FactionSetupModalProps {
   readonly playerCount: PlayerCount;
   readonly selectedMapId: MapPresetId;
-  readonly factions: Readonly<Record<FactionId, FactionPresetId>>;
+  readonly factions: Readonly<Record<PlayableFactionId, FactionPresetId>>;
   readonly racialHatred: RacialHatredMap;
   readonly onSelectPlayerCount: (count: PlayerCount) => void;
   readonly onSelectMapId: (mapId: MapPresetId) => void;
-  readonly onSelectFaction: (side: FactionId, id: FactionPresetId) => void;
+  readonly onSelectFaction: (side: PlayableFactionId, id: FactionPresetId) => void;
   readonly onChangeRacialHatred: (next: RacialHatredMap) => void;
   readonly onApply: () => void;
   readonly onCancel: () => void;
@@ -46,7 +46,7 @@ const ALL_PLAYER_COUNTS: readonly PlayerCount[] = [
 ] as const;
 
 const SIDE_COLORS: Readonly<
-  Record<FactionId, { readonly text: string; readonly border: string }>
+  Record<PlayableFactionId, { readonly text: string; readonly border: string }>
 > = {
   player: { text: 'text-sky-300', border: 'border-sky-400 bg-sky-950/40' },
   enemy: { text: 'text-rose-300', border: 'border-rose-400 bg-rose-950/40' },
@@ -155,7 +155,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
   const neutralVsHordeSample = getRacialHatred('pandaren', 'orc', racialHatred);
   const neutralVsNeutralSample = getRacialHatred('pandaren', 'goblin', racialHatred);
 
-  const renderDetailedFactionColumn = (side: FactionId) => {
+  const renderDetailedFactionColumn = (side: PlayableFactionId) => {
     const style = SIDE_COLORS[side];
     const selectedId = factions[side];
 
@@ -244,7 +244,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
           <div>
             <h3 className="text-lg font-bold">
-              ⚔️ 魔獸戰場設定（2～16 人 · 16 種族 · 種族仇恨外交）
+              ⚔️ 魔獸戰場設定（2～16 人 · 17 種族 · 種族仇恨外交）
             </h3>
             <p className="text-xs text-slate-400">
               支援最多 16 位玩家同場爭霸；聯盟與部落各自陣營內的種族 AI 嚴格不互相攻擊，並可自訂跨種族仇恨值。
@@ -268,7 +268,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
             </div>
             <p className="text-[11px] text-slate-400">
               {maxPlayersForMap < 16
-                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要更多玩家，請先於下方選擇「雙城堡攻防（4 城）」或「十六城大遠征（16 城）」`
+                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要更多玩家，請先於下方選擇 4 / 6 / 8 / 16 城地圖`
                 : '「十六城大遠征」共有 16 座城堡，可選擇 2～16 位玩家同場爭霸'}
             </p>
           </div>
@@ -559,7 +559,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                 onClick={handleAssignAll16Distinct}
                 className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40"
               >
-                ✨ 依序分配全 16 種族
+                ✨ 依序分配不同種族
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

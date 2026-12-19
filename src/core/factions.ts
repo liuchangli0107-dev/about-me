@@ -27,9 +27,11 @@ export type RaceId =
   | 'pandaren'
   | 'goblin'
   | 'earthen'
-  | 'ogre';
+  | 'ogre'
+  | 'dragonkin'
+  | 'creep';
 
-export type FactionPresetId = RaceId;
+export type FactionPresetId = Exclude<RaceId, 'creep'>;
 
 export interface CampDef {
   readonly id: CampId;
@@ -60,6 +62,7 @@ export interface FactionPresetDef {
   readonly description: string;
   readonly recruitIds: readonly string[];
   readonly starterIds: readonly string[];
+  readonly heroId?: string;
 }
 
 interface RawFactionsFile {
@@ -93,6 +96,7 @@ export const FACTION_PRESET_IDS: readonly FactionPresetId[] = [
   'goblin',
   'earthen',
   'ogre',
+  'dragonkin',
 ] as const;
 
 export function getCampDef(campId: CampId): CampDef {
@@ -141,6 +145,7 @@ export function getRaceFavoredTerrains(raceId: RaceId): {
     case 'gnome':
     case 'goblin':
     case 'ogre':
+    case 'dragonkin':
       return { primary: 'hills', secondary: 'grassland' };
     case 'tauren':
       return { primary: 'grassland', secondary: 'hills' };
@@ -177,6 +182,12 @@ export function getDefaultRacialHatred(
   attackerRace: RaceId,
   targetRace: RaceId,
 ): number {
+  if (attackerRace === 'creep' && targetRace === 'creep') {
+    return 0;
+  }
+  if (attackerRace === 'creep' || targetRace === 'creep') {
+    return 75;
+  }
   if (areSameCampAllies(attackerRace, targetRace)) {
     return 0;
   }
@@ -215,6 +226,9 @@ export function canAiAttackTarget(
   targetRace: RaceId,
   customHatred?: RacialHatredMap,
 ): boolean {
+  if (attackerRace === 'creep' && targetRace === 'creep') {
+    return false;
+  }
   if (areSameCampAllies(attackerRace, targetRace)) {
     return false;
   }

@@ -173,5 +173,124 @@
       { "id": "pitchfork", "name": "礦鎬", "damage": 4, "strikes": 2, "range": "melee", "type": "pierce" }
     ],
     "resistances": { "blade": 0, "pierce": 0, "impact": 0 }
+  },
+  "gnoll-raider": {
+    "typeId": "gnoll-raider",
+    "name": "豺狼人掠奪者",
+    "race": "creep",
+    "specialSummary": "荒越野怪：巡邏巢穴領地並襲擊踏入領域的入侵者",
+    "level": 1,
+    "cost": 12,
+    "alignment": "chaotic",
+    "maxHp": 30,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "gnoll-axe", "name": "鋸齒戰斧", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "gnoll-javelin", "name": "投擲標槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 10 }
+  },
+  "murloc-tidehunter": {
+    "typeId": "murloc-tidehunter",
+    "name": "魚人潮汐獵手",
+    "race": "creep",
+    "specialSummary": "荒越野怪：遠程毒液飛沫可使入侵者中毒",
+    "level": 1,
+    "cost": 13,
+    "alignment": "chaotic",
+    "maxHp": 28,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "murloc-trident", "name": "骨刺魚叉", "damage": 6, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "venom-spit", "name": "毒液飛沫", "damage": 4, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["poison"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 10, "impact": 0 }
+  },
+  "kobold-geomancer": {
+    "typeId": "kobold-geomancer",
+    "name": "狗頭人地卜師",
+    "race": "creep",
+    "specialSummary": "荒越野怪：遠程熔岩彈具魔法必中 70% 命中率",
+    "level": 1,
+    "cost": 14,
+    "alignment": "chaotic",
+    "maxHp": 26,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "kobold-pick", "name": "燭火礦鎬", "damage": 4, "strikes": 2, "range": "melee", "type": "pierce" },
+      { "id": "molten-bolt", "name": "熔岩彈", "damage": 6, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 20 }
+  },
+  "forest-troll-berserker": {
+    "typeId": "forest-troll-berserker",
+    "name": "森林巨魔狂戰士",
+    "race": "creep",
+    "specialSummary": "精英野怪（Lv2）：領地擴張後期自巢穴現身，近戰狂暴雙斧威脅極高，可被巨魔族招降",
+    "level": 2,
+    "cost": 22,
+    "alignment": "chaotic",
+    "maxHp": 44,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "troll-cleaver", "name": "狂暴雙斧", "damage": 8, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+      { "id": "troll-throwing-axe", "name": "重型擲斧", "damage": 7, "strikes": 2, "range": "ranged", "type": "blade" }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "dragonkin-vanguard": {
+    "typeId": "dragonkin-vanguard",
+    "name": "半龍人龍衛",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人重裝前鋒：無視地形、不受日夜影響，高血高抗配必中龍息，招募成本高達 26G",
+    "level": 1,
+    "cost": 26,
+    "alignment": "neutral",
+    "maxHp": 48,
+    "maxMoves": 6,
+    "advancesTo": ["dragonkin-warlord", "dragonkin-wyrmguard"],
+    "weapons": [
+      { "id": "dragon-halberd", "name": "龍鱗戰戟", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "ember-breath", "name": "龍息吐焰", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 30 }
+  },
+  "dragonkin-skystalker": {
+    "typeId": "dragonkin-skystalker",
+    "name": "半龍人翔空手",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人高機動力游擊：無視地形與 ZoC（skirmisher）、遠程神射保底 60% 命中，造價 28G",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 28,
+    "alignment": "neutral",
+    "maxHp": 42,
+    "maxMoves": 7,
+    "advancesTo": ["dragonkin-skyreaver", "dragonkin-stormwing"],
+    "weapons": [
+      { "id": "wing-dive", "name": "龍翼俯衝", "damage": 8, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "drake-bolts", "name": "龍息穿雲矢", "damage": 8, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 25 }
+  },
+  "dragonkin-flamecaster": {
+    "typeId": "dragonkin-flamecaster",
+    "name": "半龍人炎術師",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人毀滅法師：遠程熾焰吐息必中 9×3 爆發極高且抗火 40%，造價高達 30G",
+    "level": 1,
+    "cost": 30,
+    "alignment": "neutral",
+    "maxHp": 38,
+    "maxMoves": 6,
+    "advancesTo": ["dragonkin-pyromancer", "dragonkin-chronomancer"],
+    "weapons": [
+      { "id": "draconic-claw", "name": "炎龍利爪", "damage": 6, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "searing-breath", "name": "熾焰龍息", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 5, "pierce": 5, "impact": 10, "fire": 40 }
   }
 }

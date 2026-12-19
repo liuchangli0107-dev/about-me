@@ -10,7 +10,7 @@ import {
   type FactionPresetId,
 } from '../core/factions';
 import type { OffsetCoord } from '../core/hex';
-import type { FactionId } from '../core/pathfinding';
+import type { PlayableFactionId } from '../core/pathfinding';
 import {
   FACTION_LABELS,
   MAX_CASTLE_LEVEL,
@@ -19,9 +19,10 @@ import {
 } from '../core/state';
 
 interface RecruitModalProps {
-  readonly faction: FactionId;
+  readonly faction: PlayableFactionId;
   readonly factionPresetId: FactionPresetId;
   readonly gold: number;
+  readonly hasAliveHero?: boolean;
   readonly availableCastles: readonly OffsetCoord[];
   readonly selectedCastle: OffsetCoord;
   readonly castleUpgradeInfo?: UpgradeBuildingInfo | null;
@@ -35,6 +36,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   faction,
   factionPresetId,
   gold,
+  hasAliveHero = false,
   availableCastles,
   selectedCastle,
   castleUpgradeInfo,
@@ -142,30 +144,46 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           </div>
         )}
 
-        {/* Faction Unit cards */}
+        {/* Faction Unit cards (Hero featured first + standard classes) */}
         <div className="p-6 space-y-3 max-h-[65vh] overflow-y-auto">
-          {preset.recruitIds.map((typeId) => {
+          {(preset.heroId
+            ? [preset.heroId, ...preset.recruitIds]
+            : preset.recruitIds
+          ).map((typeId) => {
             const tpl = UNIT_TEMPLATES[typeId];
-            const canAfford = gold >= tpl.cost;
+            if (!tpl) return null;
+            const heroAlreadyAlive = Boolean(tpl.isHero && hasAliveHero);
+            const canAfford = gold >= tpl.cost && !heroAlreadyAlive;
             return (
               <div
                 key={typeId}
                 className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
-                  canAfford
-                    ? tpl.unique
-                      ? 'bg-amber-950/25 border-amber-500/45 hover:border-amber-400'
-                      : 'bg-slate-800/70 border-slate-700 hover:border-amber-400/60'
-                    : 'bg-slate-900/60 border-slate-800 opacity-55'
+                  tpl.isHero
+                    ? canAfford
+                      ? 'bg-gradient-to-r from-amber-950/50 via-yellow-950/35 to-amber-950/50 border-amber-400/70 hover:border-amber-300'
+                      : 'bg-amber-950/20 border-amber-500/30 opacity-60'
+                    : canAfford
+                      ? tpl.unique
+                        ? 'bg-amber-950/25 border-amber-500/45 hover:border-amber-400'
+                        : 'bg-slate-800/70 border-slate-700 hover:border-amber-400/60'
+                      : 'bg-slate-900/60 border-slate-800 opacity-55'
                 }`}
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-100">{tpl.name}</span>
-                    {tpl.unique && (
+                    <span className="font-bold text-slate-100">
+                      {tpl.isHero ? '👑 ' : ''}
+                      {tpl.name}
+                    </span>
+                    {tpl.isHero ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-500/25 text-yellow-200 border border-yellow-400/60">
+                        👑 種族英雄 · 上限 Lv99 · 不可轉職
+                      </span>
+                    ) : tpl.unique ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
                         ★ 陣營特有
                       </span>
-                    )}
+                    ) : null}
                     <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
                       {RACES[tpl.race].name} · {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
                     </span>
@@ -193,7 +211,11 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   onClick={() => onRecruit(typeId, selectedCastle)}
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
                 >
-                  {canAfford ? `召喚 (${tpl.cost}G)` : `需 ${tpl.cost}G`}
+                  {heroAlreadyAlive
+                    ? '英雄已在場上'
+                    : canAfford
+                      ? `召喚 (${tpl.cost}G)`
+                      : `需 ${tpl.cost}G`}
                 </button>
               </div>
             );

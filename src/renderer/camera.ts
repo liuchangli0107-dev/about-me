@@ -73,6 +73,26 @@ export function createFittedCamera(
 }
 
 /**
+ * Apply user zoom multiplier (centered around viewport center) and pan offset on top of a fitted camera.
+ */
+export function applyCameraViewTransform(
+  base: CameraState,
+  zoomScale: number,
+  panX: number,
+  panY: number,
+): CameraState {
+  const clampedScale = Math.max(0.8, Math.min(2.8, zoomScale));
+  const cx = base.viewportWidth / 2;
+  const cy = base.viewportHeight / 2;
+  return {
+    ...base,
+    zoom: base.zoom * clampedScale,
+    offsetX: cx + (base.offsetX - cx) * clampedScale + panX,
+    offsetY: cy + (base.offsetY - cy) * clampedScale + panY,
+  };
+}
+
+/**
  * Synchronize canvas backing buffer with CSS dimensions and devicePixelRatio.
  */
 export function syncCanvasResolution(

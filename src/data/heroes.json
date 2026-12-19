@@ -1,0 +1,359 @@
+{
+  "hero-human": {
+    "typeId": "hero-human",
+    "name": "瓦里安・烏瑞恩",
+    "race": "human",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "暴風城英雄（上限 Lv99・不可轉職）：領袖光環（+25%）與薩拉邁尼巨劍重斬",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "shalamayne", "name": "薩拉邁尼巨劍", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "heroic-throw", "name": "英勇投擲", "damage": 8, "strikes": 2, "range": "ranged", "type": "blade", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15 }
+  },
+  "hero-night-elf": {
+    "typeId": "hero-night-elf",
+    "name": "泰蘭妲・語風",
+    "race": "night-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "暗夜精靈英雄（上限 Lv99・不可轉職）：月神群療 +8 HP 與必中星落長弓",
+    "abilities": ["heals-8"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "moon-glaive", "name": "月刃護身", "damage": 7, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "starfall-bow", "name": "星落長弓", "damage": 10, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "hero-dwarf": {
+    "typeId": "hero-dwarf",
+    "name": "穆拉丁・銅鬚",
+    "race": "dwarf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "矮人山丘之王（上限 Lv99・不可轉職）：領袖光環與風暴之錘遠程緩速震擊",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 58,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "titan-hammer", "name": "泰坦戰錘", "damage": 11, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "storm-bolt", "name": "風暴之錘", "damage": 9, "strikes": 2, "range": "ranged", "type": "impact", "specials": ["slow", "marksman"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20 }
+  },
+  "hero-draenei": {
+    "typeId": "hero-draenei",
+    "name": "先知費倫",
+    "race": "draenei",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "德萊尼先知（上限 Lv99・不可轉職）：35% 聖療＋淨化劇毒，必中那魯聖光審判",
+    "abilities": ["heal-single-plus", "cures"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "naaru-staff", "name": "那魯權杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "holy-nova", "name": "聖光審判", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 15, "fire": 20 }
+  },
+  "hero-worgen": {
+    "typeId": "hero-worgen",
+    "name": "吉恩・格雷邁恩",
+    "race": "worgen",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "狼人國王（上限 Lv99・不可轉職）：游擊無視 ZoC，狼王利爪附帶吸血續航",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 52,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "wolf-claws", "name": "狼王利爪", "damage": 10, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "gilneas-pistol", "name": "吉爾尼斯火槍", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "hero-gnome": {
+    "typeId": "hero-gnome",
+    "name": "大工匠梅卡托克",
+    "race": "gnome",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "地精英雄（上限 Lv99・不可轉職）：蒸汽機甲高護甲與遠程震盪光砲緩速壓制",
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "mech-fist", "name": "蒸汽動力拳", "damage": 9, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "shrink-cannon", "name": "震盪光束砲", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman", "slow"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 15 }
+  },
+  "hero-orc": {
+    "typeId": "hero-orc",
+    "name": "大酋長索爾",
+    "race": "orc",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "部落英雄（上限 Lv99・不可轉職）：領袖光環、毀滅之錘與必中元素閃電鏈",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "doomhammer", "name": "毀滅之錘", "damage": 10, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "chain-lightning-hero", "name": "元素閃電鏈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 15 }
+  },
+  "hero-tauren": {
+    "typeId": "hero-tauren",
+    "name": "凱恩・血蹄",
+    "race": "tauren",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "牛頭人酋長（上限 Lv99・不可轉職）：領袖光環、超高血量與戰爭踐踏緩速",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 62,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "bloodhoof-totem", "name": "符文圖騰柱", "damage": 11, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "shockwave-hero", "name": "大地衝擊波", "damage": 8, "strikes": 2, "range": "ranged", "type": "impact", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 20 }
+  },
+  "hero-undead": {
+    "typeId": "hero-undead",
+    "name": "希瓦娜斯",
+    "race": "undead",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "女妖之王（上限 Lv99・不可轉職）：游擊無視 ZoC，黑箭劇毒神射配女妖吸魂",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "banshee-wail", "name": "女妖吸魂刃", "damage": 8, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "black-arrow", "name": "黑暗遊俠黑箭", "damage": 10, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "poison"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "hero-blood-elf": {
+    "typeId": "hero-blood-elf",
+    "name": "凱爾薩斯",
+    "race": "blood-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "血精靈王子（上限 Lv99・不可轉職）：鳳凰熾焰必中爆發 11×3，抗火 40%",
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "felo-melorn", "name": "烈焰之擊", "damage": 8, "strikes": 2, "range": "melee", "type": "fire" },
+      { "id": "phoenix-flame", "name": "鳳凰烈焰", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 40 }
+  },
+  "hero-troll": {
+    "typeId": "hero-troll",
+    "name": "酋長沃金",
+    "race": "troll",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "暗矛影獵手（上限 Lv99・不可轉職）：巫毒群療 +6 HP、劇毒飛刃與暗影緩速",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 50,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "shadow-glaive", "name": "暗影巫毒刃", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+      { "id": "serpent-ward", "name": "毒蛇巫術箭", "damage": 9, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
+  "hero-nightborne": {
+    "typeId": "hero-nightborne",
+    "name": "首席奧術師塔莉莎",
+    "race": "nightborne",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "夜裔領袖（上限 Lv99・不可轉職）：領袖光環與必中秘法時光緩速星爆",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "nightwell-blade", "name": "暗夜井秘刃", "damage": 8, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "arcane-anomaly", "name": "秘法時光星爆", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 20, "cold": 20 }
+  },
+  "hero-pandaren": {
+    "typeId": "hero-pandaren",
+    "name": "老陳・風暴烈酒",
+    "race": "pandaren",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "熊貓人釀酒大師（上限 Lv99・不可轉職）：酒香群療 +6 HP、醉拳緩速與必中烈酒噴火",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 56,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "brew-staff", "name": "醉拳竹杖", "damage": 10, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "breath-of-fire", "name": "烈酒噴火", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 15, "fire": 20 }
+  },
+  "hero-goblin": {
+    "typeId": "hero-goblin",
+    "name": "貿易親王加茲魯維",
+    "race": "goblin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "哥布林英雄（上限 Lv99・不可轉職）：重裝伐木機甲狂暴電鋸與神射火箭齊射",
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 52,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "goblin-saw", "name": "機甲狂暴電鋸", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+      { "id": "xplodium-rocket", "name": "高爆火箭齊射", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 10 }
+  },
+  "hero-earthen": {
+    "typeId": "hero-earthen",
+    "name": "土靈議長貝爾格林",
+    "race": "earthen",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "土靈英雄（上限 Lv99・不可轉職）：領袖光環＋淨化劇毒，泰坦石膚高抗與震地緩速",
+    "abilities": ["leadership", "cures"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 60,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "titan-maul", "name": "泰坦震地錘", "damage": 11, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "lightning-bolt-earthen", "name": "風暴符文箭", "damage": 9, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 25, "pierce": 25, "impact": 20 }
+  },
+  "hero-ogre": {
+    "typeId": "hero-ogre",
+    "name": "暮光領主古加爾",
+    "race": "ogre",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "巨魔族英雄（上限 Lv99・不可轉職）：雙頭狂暴巨錘與必中暮光暗影吸血",
+    "level": 1,
+    "cost": 34,
+    "alignment": "neutral",
+    "maxHp": 62,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "twilight-hammer", "name": "暮光狂暴巨錘", "damage": 11, "strikes": 3, "range": "melee", "type": "impact", "specials": ["berserk"] },
+      { "id": "shadowflame-bolt", "name": "暮光吸魂焰", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "drain"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 20, "fire": 20 }
+  },
+  "hero-dragonkin": {
+    "typeId": "hero-dragonkin",
+    "name": "紅龍女王雅立史卓莎",
+    "race": "dragonkin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "半龍人英雄（上限 Lv99・不可轉職）：無視地形、不受日夜、領袖光環＋群療 +8 HP，造價高達 40G",
+    "abilities": ["leadership", "heals-8"],
+    "level": 1,
+    "cost": 40,
+    "alignment": "neutral",
+    "maxHp": 68,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "lifebinder-wing", "name": "生命龍翼橫掃", "damage": 12, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "lifebinder-flame", "name": "生命締造烈焰", "damage": 12, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 50 }
+  },
+  "hero-creep-chieftain": {
+    "typeId": "hero-creep-chieftain",
+    "name": "豺狼王霍格",
+    "race": "creep",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "野怪英雄（上限 Lv99・不可轉職）：領域半徑 ≥ 3 時自巢穴現身，領袖光環與狂暴狼牙棒",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 30,
+    "alignment": "chaotic",
+    "maxHp": 56,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "hogger-mace", "name": "狂暴狼牙棒", "damage": 10, "strikes": 3, "range": "melee", "type": "impact", "specials": ["berserk"] },
+      { "id": "hogger-cleaver", "name": "野蠻投斧", "damage": 8, "strikes": 2, "range": "ranged", "type": "blade" }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15 }
+  },
+  "hero-creep-dragon": {
+    "typeId": "hero-creep-dragon",
+    "name": "遠古巨龍・奧妮克希亞",
+    "race": "creep",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "特殊野怪英雄「巨龍」（上限 Lv99・不可轉職）：領域擴張至 R5 或第 11 回合覺醒，游擊＋領袖光環＋毀滅深呼吸 14×3 必中；因龍族血脈共鳴，不主動攻擊半龍人",
+    "abilities": ["skirmisher", "leadership"],
+    "level": 1,
+    "cost": 50,
+    "alignment": "neutral",
+    "maxHp": 85,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "dragon-rend", "name": "古龍撕裂爪", "damage": 13, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "deep-breath", "name": "毀滅深呼吸", "damage": 14, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 25, "pierce": 25, "impact": 25, "fire": 60 }
+  }
+}

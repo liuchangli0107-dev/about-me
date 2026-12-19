@@ -7,7 +7,7 @@ import { TIME_OF_DAY_LABELS, TIME_OF_DAY_ORDER, type TimeOfDay } from './combat'
 import { FACTION_PRESETS, RACES, type FactionPresetId, type RaceId } from './factions';
 import { isInBounds } from './hex';
 import { TERRAINS, type TerrainId } from './map';
-import { ALL_FACTION_IDS, type FactionId } from './pathfinding';
+import { ALL_FACTION_IDS, type PlayableFactionId } from './pathfinding';
 import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
@@ -23,7 +23,7 @@ import {
 export const SAVE_SCHEMA_VERSION = 1;
 
 export type SideControlMode = 'manual' | 'ai';
-export type SideControlMap = Readonly<Record<FactionId, SideControlMode>>;
+export type SideControlMap = Readonly<Record<PlayableFactionId, SideControlMode>>;
 
 export const DEFAULT_SIDE_CONTROL: SideControlMap = {
   player: 'manual',
@@ -45,9 +45,9 @@ export const DEFAULT_SIDE_CONTROL: SideControlMap = {
 };
 
 export function normalizeSideControl(
-  input: Partial<Record<FactionId, SideControlMode>> | boolean,
+  input: Partial<Record<PlayableFactionId, SideControlMode>> | boolean,
 ): SideControlMap {
-  const result = {} as Record<FactionId, SideControlMode>;
+  const result = {} as Record<PlayableFactionId, SideControlMode>;
   if (typeof input === 'boolean') {
     for (const side of ALL_FACTION_IDS) {
       if (side === 'player') {
@@ -72,7 +72,7 @@ export function normalizeSideControl(
 
 export function formatSideControlLabel(
   control: SideControlMap,
-  activeSides: readonly FactionId[] = ['player', 'enemy'],
+  activeSides: readonly PlayableFactionId[] = ['player', 'enemy'],
 ): string {
   if (activeSides.length <= 2) {
     if (control.player === 'manual' && control.enemy === 'ai') {
@@ -125,6 +125,7 @@ const VALID_FACTIONS = new Set<string>(Object.keys(FACTION_PRESETS));
 const VALID_RACES = new Set<string>(Object.keys(RACES));
 const VALID_TIMES = new Set<string>(TIME_OF_DAY_ORDER);
 const VALID_SIDE_IDS = new Set<string>(ALL_FACTION_IDS);
+const VALID_UNIT_FACTION_IDS = new Set<string>([...ALL_FACTION_IDS, 'creep']);
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -141,7 +142,7 @@ function normalizeRecord<T>(val: unknown): Readonly<Record<string, T>> {
 
 export function buildSaveSummary(
   state: GameState,
-  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
+  controlInput: Partial<Record<PlayableFactionId, SideControlMode>> | boolean,
 ): WesnothSaveSummary {
   const sideControl = normalizeSideControl(controlInput);
   const activeSides = getActiveSides(state);
@@ -162,7 +163,7 @@ export function buildSaveSummary(
 
 export function createSavePayload(
   state: GameState,
-  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
+  controlInput: Partial<Record<PlayableFactionId, SideControlMode>> | boolean,
   customLabel?: string,
   savedAt: string = new Date().toISOString(),
 ): WesnothSavePayload {
@@ -186,7 +187,7 @@ export function createSavePayload(
 
 export function serializeGameSave(
   state: GameState,
-  controlInput: Partial<Record<FactionId, SideControlMode>> | boolean,
+  controlInput: Partial<Record<PlayableFactionId, SideControlMode>> | boolean,
   customLabel?: string,
   savedAt?: string,
 ): string {
@@ -266,7 +267,7 @@ function validateGameState(raw: unknown): raw is GameState {
       typeof u.id !== 'string' ||
       typeof u.name !== 'string' ||
       typeof u.faction !== 'string' ||
-      !VALID_SIDE_IDS.has(u.faction) ||
+      !VALID_UNIT_FACTION_IDS.has(u.faction) ||
       typeof u.race !== 'string' ||
       !VALID_RACES.has(u.race as RaceId) ||
       typeof u.hp !== 'number' ||
@@ -298,7 +299,7 @@ function validateGameState(raw: unknown): raw is GameState {
         typeof f.typeId !== 'string' ||
         typeof f.name !== 'string' ||
         typeof f.faction !== 'string' ||
-        !VALID_SIDE_IDS.has(f.faction) ||
+        !VALID_UNIT_FACTION_IDS.has(f.faction) ||
         typeof f.race !== 'string' ||
         !VALID_RACES.has(f.race as RaceId) ||
         typeof f.level !== 'number' ||
@@ -354,7 +355,7 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
 
   const fallbackVsAi = typeof parsed.vsAi === 'boolean' ? parsed.vsAi : true;
   const sideControl: SideControlMap = isRecord(parsed.sideControl)
-    ? normalizeSideControl(parsed.sideControl as Partial<Record<FactionId, SideControlMode>>)
+    ? normalizeSideControl(parsed.sideControl as Partial<Record<PlayableFactionId, SideControlMode>>)
     : normalizeSideControl(fallbackVsAi);
   const state = parsed.state as GameState;
   const savedAt =
@@ -362,8 +363,8 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       ? parsed.savedAt
       : new Date().toISOString();
 
-  const normalizedFactions = {} as Record<FactionId, FactionPresetId>;
-  const normalizedGold = {} as Record<FactionId, number>;
+  const normalizedFactions = {} as Record<PlayableFactionId, FactionPresetId>;
+  const normalizedGold = {} as Record<PlayableFactionId, number>;
   for (const side of ALL_FACTION_IDS) {
     normalizedFactions[side] = state.factions[side] ?? DEFAULT_FACTION_MATCHUP[side];
     normalizedGold[side] =
@@ -375,12 +376,15 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     ...state,
     activeSides:
       Array.isArray(state.activeSides) && state.activeSides.length >= 2
-        ? (state.activeSides as readonly FactionId[])
+        ? (state.activeSides as readonly PlayableFactionId[])
         : ['player', 'enemy'],
     factions: normalizedFactions,
     gold: normalizedGold,
-    villageOwners: normalizeRecord<FactionId>(state.villageOwners),
-    castleOwners: normalizeRecord<FactionId>(state.castleOwners),
+    villageOwners: normalizeRecord<PlayableFactionId>(state.villageOwners),
+    castleOwners: normalizeRecord<PlayableFactionId>(state.castleOwners),
+    ...(state.lairTerritories !== undefined
+      ? { lairTerritories: normalizeRecord<number>(state.lairTerritories) }
+      : {}),
     ...(state.castleLevels !== undefined
       ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
       : {}),

@@ -61,5 +61,14 @@
     "healAmount": 8,
     "color": "#784d38",
     "accentColor": "#b87a56"
+  },
+  "lair": {
+    "id": "lair",
+    "name": "野怪巢穴",
+    "moveCost": 99,
+    "defense": 60,
+    "healAmount": 0,
+    "color": "#3b1f4a",
+    "accentColor": "#a855f7"
   }
 }

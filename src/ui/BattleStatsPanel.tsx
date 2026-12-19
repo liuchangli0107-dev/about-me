@@ -2,7 +2,7 @@ import React from 'react';
 import { RACES } from '../core/factions';
 import { hexKey, type OffsetCoord } from '../core/hex';
 import { getTerrainAt } from '../core/map';
-import type { FactionId } from '../core/pathfinding';
+import type { PlayableFactionId } from '../core/pathfinding';
 import {
   GOLD_PER_TOWN,
   GOLD_PER_VILLAGE,
@@ -45,7 +45,7 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
 }) => {
   const SIDE_THEMES: Readonly<
     Record<
-      FactionId,
+      PlayableFactionId,
       { readonly border: string; readonly headerBg: string; readonly title: string }
     >
   > = {
@@ -67,7 +67,7 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
     side16: { border: 'border-yellow-600/40', headerBg: 'bg-yellow-950/40', title: 'text-yellow-300' },
   };
 
-  const renderSideTable = (side: FactionId) => {
+  const renderSideTable = (side: PlayableFactionId) => {
     const theme = SIDE_THEMES[side];
     const aliveUnits = state.units.filter((u) => u.faction === side);
     const fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits.filter(

@@ -14,6 +14,10 @@ import {
   type FactionPresetId,
 } from '../core/factions';
 import {
+  CREEP_DRAGON_HERO_TEMPLATE_ID,
+  CREEP_ELITE_TEMPLATE_ID,
+  CREEP_HERO_TEMPLATE_ID,
+  CREEP_LV1_TEMPLATE_IDS,
   OGRE_UPGRADE_SKILL_POOL,
   UNIT_TEMPLATES,
   getAdvancementOptions,
@@ -25,7 +29,7 @@ interface UnitCodexModalProps {
   readonly onClose: () => void;
 }
 
-type CodexTab = FactionPresetId | 'rules';
+type CodexTab = FactionPresetId | 'creeps' | 'rules';
 
 const DAMAGE_TYPE_LABELS: Readonly<Record<DamageType, string>> = {
   blade: '斬擊',
@@ -98,32 +102,32 @@ const UNIT_ABILITY_DOCS: ReadonlyArray<{
   },
   {
     code: 'heal-single-plus',
-    name: '單體聖療（35% · Lv2）',
-    desc: '神聖牧師專屬：回合開始為相鄰傷勢最重的 1 名友軍回復 35% 最大生命並解毒。',
+    name: '單體聖療（35% · 進階）',
+    desc: '神聖牧師／先知費倫專屬：回合開始為相鄰傷勢最重的 1 名友軍回復 35% 最大生命並解毒。',
   },
   {
     code: 'heals',
     name: '鄰格群體治療（+6 HP）',
-    desc: '薩滿／德魯伊：回合開始自動治療所有相鄰友軍 +6 HP 並解除劇毒。',
+    desc: '薩滿／德魯伊／老陳／沃金：回合開始自動治療所有相鄰友軍 +6 HP 並解除劇毒。',
   },
   {
     code: 'heals-8',
-    name: '進階群體治療（+8 HP · Lv2）',
-    desc: '恢復薩滿與恢復德魯伊專屬：回合開始治療所有相鄰友軍 +8 HP 並解除劇毒。',
+    name: '進階群體治療（+8 HP · 進階）',
+    desc: '恢復薩滿、恢復德魯伊、泰蘭妲、紅龍女王等：回合開始治療所有相鄰友軍 +8 HP 並解除劇毒。',
   },
   {
     code: 'cures',
     name: '清潔術淨化（+3 HP）',
-    desc: '聖騎士專屬：回合開始自動解除所有相鄰友軍的劇毒狀態，並微量回復 +3 HP。',
+    desc: '聖騎士／先知費倫／土靈議長：回合開始自動解除所有相鄰友軍的劇毒狀態，並微量回復 +3 HP。',
   },
   {
     code: 'leadership',
-    name: '領袖光環（+25% · Lv2）',
+    name: '領袖光環（+25% · 進階／英雄）',
     desc: '相鄰較低等級的友軍在攻防戰鬥中獲得 +25% × 等級差的傷害加成。',
   },
   {
     code: 'skirmisher',
-    name: '游擊（無視 ZoC · Lv2）',
+    name: '游擊（無視 ZoC · 進階／英雄）',
     desc: '移動時不受敵方控制區（ZoC）截停，可直接穿梭敵陣側翼切入後排。',
   },
 ];
@@ -168,20 +172,75 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-xs text-slate-300">{preset.description}</p>
         </div>
 
+        {/* Racial Hero Card (Lv99 Cap, Unpromotable) */}
+        {preset.heroId && UNIT_TEMPLATES[preset.heroId] && (() => {
+          const hero = UNIT_TEMPLATES[preset.heroId];
+          return (
+            <div className="p-4 rounded-xl bg-gradient-to-r from-amber-950/45 via-yellow-950/30 to-amber-950/45 border border-amber-400/60 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-extrabold text-yellow-200">
+                    👑 種族英雄：{hero.name}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/25 text-yellow-200 border border-yellow-400/50">
+                    上限 Lv99 · 不可轉職 · 同陣營限 1 名
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 text-amber-200">
+                    {hero.cost}G
+                  </span>
+                  <span className="text-xs font-mono text-slate-200">
+                    HP {hero.maxHp} · MP {hero.maxMoves}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-300">
+                  抗性：{formatResistances(hero)}
+                </span>
+              </div>
+              {hero.specialSummary && (
+                <p className="text-xs text-amber-200/95">{hero.specialSummary}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hero.abilities?.map((ab) => (
+                  <span
+                    key={ab}
+                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/25 text-indigo-200 border border-indigo-400/40"
+                  >
+                    ✦ {UNIT_ABILITY_LABELS[ab]}
+                  </span>
+                ))}
+                {hero.weapons.map((w) => (
+                  <span
+                    key={w.id}
+                    className="px-2.5 py-0.5 rounded bg-slate-900/90 border border-amber-500/35 text-[11px] font-mono text-slate-100"
+                  >
+                    {w.name}（{RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type] ?? w.type}）{' '}
+                    <span className="text-amber-300 font-bold">
+                      {w.damage}×{w.strikes}
+                    </span>
+                    {w.specials?.length
+                      ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                      : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Ogre-exclusive Two-Headed Ogre Evolution Showcase */}
         {factionId === 'ogre' && UNIT_TEMPLATES['two-headed-ogre'] && (
           <div className="p-4 rounded-xl bg-violet-950/30 border border-violet-500/45 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-extrabold text-violet-200">
-                  ⚡ 種族專屬進化：Lv2 雙頭食人魔
+                  ⚡ 種族專屬覺醒：第 5 級轉職「雙頭食人魔」
                 </span>
                 <span className="text-[11px] font-mono text-slate-300">
                   基礎 HP {UNIT_TEMPLATES['two-headed-ogre'].maxHp} · MP {UNIT_TEMPLATES['two-headed-ogre'].maxMoves}
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-amber-300">
-                Lv1 滿 16 XP 自動變身 · 隨機疊加 3 項職業技能
+                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（另可招降相鄰野怪「森林巨魔狂戰士」）
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -276,7 +335,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 {lv2Templates.length > 0 && (
                   <div className="pt-2.5 border-t border-slate-700/70">
                     <div className="text-[11px] font-semibold text-amber-300/90 mb-2">
-                      ↳ Lv2 進階轉職分支（滿 16 XP 二選一，轉職回滿 HP 並解毒）
+                      ↳ 第 5 級轉職分支（達 Lv5 花費 {factionId === 'dragonkin' ? '30G' : '20G'} 二選一，保留等級並回滿 HP，最高可升至 Lv9）
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {lv2Templates.map((lv2, idx) => (
@@ -334,25 +393,115 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     );
   };
 
+  const renderCreepsTab = () => {
+    const creepIds: readonly string[] = [
+      CREEP_DRAGON_HERO_TEMPLATE_ID,
+      CREEP_HERO_TEMPLATE_ID,
+      CREEP_ELITE_TEMPLATE_ID,
+      ...CREEP_LV1_TEMPLATE_IDS,
+    ];
+    return (
+      <div className="space-y-4">
+        <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-1.5 text-xs">
+          <h4 className="text-sm font-extrabold text-purple-200">
+            🕳️ 野怪巢穴與領域擴張規則
+          </h4>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>不可佔領</strong>：荒野巢穴不可通行、不可攻城亦不可佔領，每座巢穴場上最多同時存活 3 隻野怪。
+            <br />• <strong>定期產怪與領域擴張</strong>：第 2 回合起首次孵化野怪，之後每 3 回合領域半徑向外擴張 +1（初始 R2 → 上限 R6）；R3 起有機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R5 或第 11 回合覺醒特殊野怪英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
+            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>巨魔族</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          {creepIds.map((id) => {
+            const tpl = UNIT_TEMPLATES[id];
+            if (!tpl) return null;
+            const isDragon = id === CREEP_DRAGON_HERO_TEMPLATE_ID;
+            return (
+              <div
+                key={id}
+                className={`p-4 rounded-xl border space-y-2 ${
+                  isDragon
+                    ? 'bg-rose-950/30 border-rose-400/60'
+                    : tpl.isHero
+                      ? 'bg-amber-950/25 border-amber-400/50'
+                      : 'bg-slate-800/60 border-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-slate-100">
+                      {isDragon ? '🐉 ' : tpl.isHero ? '👑 ' : '🐾 '}
+                      {tpl.name}
+                    </span>
+                    {tpl.isHero && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/20 text-yellow-200 border border-yellow-400/50">
+                        野怪英雄 · 上限 Lv99 · 不可轉職
+                      </span>
+                    )}
+                    <span className="text-xs font-mono text-slate-300">
+                      HP {tpl.maxHp} · MP {tpl.maxMoves}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    抗性：{formatResistances(tpl)}
+                  </span>
+                </div>
+                {tpl.specialSummary && (
+                  <p className="text-xs text-purple-200/95">{tpl.specialSummary}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {tpl.abilities?.map((ab) => (
+                    <span
+                      key={ab}
+                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40"
+                    >
+                      ✦ {UNIT_ABILITY_LABELS[ab]}
+                    </span>
+                  ))}
+                  {tpl.weapons.map((w) => (
+                    <span
+                      key={w.id}
+                      className="px-2.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[11px] font-mono text-slate-200"
+                    >
+                      {w.name}（{RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type] ?? w.type}）{' '}
+                      <span className="text-amber-300 font-bold">
+                        {w.damage}×{w.strikes}
+                      </span>
+                      {w.specials?.length
+                        ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                        : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const renderRulesTab = () => (
     <div className="space-y-5">
       {/* Core Mechanics Summary */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
-          <h4 className="font-bold text-amber-300">☀️ 晝夜循環與陣營傾向</h4>
+          <h4 className="font-bold text-amber-300">☀️ 晝夜循環、外交與鏡頭操作</h4>
           <p className="text-slate-300 leading-relaxed">
             每回合依序切換「黎明 → 白天 → 黃昏 → 黑夜」：
-            <br />• <strong className="text-sky-300">守序（人類）</strong>：白天 +25%、黑夜 -25%
-            <br />• <strong className="text-rose-300">混亂（獸人）</strong>：黑夜 +25%、白天 -25%
-            <br />• <strong className="text-emerald-300">中立（精靈／矮人）</strong>：全時段不受影響
+            <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
+            <br />• <strong>同陣營 AI 不互攻</strong>：聯盟內種族、部落內種族 AI 嚴格不互攻，並可於陣營設定自訂跨種族仇恨值（0～100）。
+            <br />• <strong>鏡頭控制</strong>：支援滑鼠滾輪縮放（80%～280%）與右鍵／中鍵／Shift＋左鍵拖曳平移。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
-          <h4 className="font-bold text-emerald-300">🛡️ 地形防禦、經濟與升級</h4>
+          <h4 className="font-bold text-emerald-300">🏰 建築經濟、Lv9 升級與 Lv99 英雄</h4>
           <p className="text-slate-300 leading-relaxed">
-            • <strong>地形防禦率 = 閃避率</strong>（例如森林 70% 防禦代表敵方僅 30% 命中）。
-            <br />• <strong>村莊與城堡</strong>：回合開始回復 +8 HP 並解毒；每座村莊每回合 +2G。
-            <br />• <strong>進階與 AMLA</strong>：Lv1 滿 16 XP 二選一轉職；Lv2 滿 24 XP 觸發 AMLA（+6 HP、全武器 +1 傷）。
+            • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ 12G 升城鎮（2 格 +3G）→ 20G 升城堡（3 格每級 +2G，最高 Lv7 每級 +1 格）；無主建築須先攻城耗盡 HP 方可佔領。
+            <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
+            <br />• <strong>種族英雄（Lv99）</strong>：17 大種族皆可於城堡召喚 1 名專屬英雄，不可轉職、最高可升至 Lv99。
           </p>
         </div>
       </div>
@@ -420,9 +569,9 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-bold">📖 魔獸職業與進階圖鑑</h3>
+            <h3 className="text-lg font-bold">📖 魔獸種族、英雄與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄聯盟／部落／中立 3 大陣營共 16 大種族、9 大經典魔獸職業、18 支 Lv2 專精與雙頭食人魔覺醒進化
+              收錄聯盟／部落／中立 3 大陣營共 17 大種族（含半龍人）、12 基礎兵種、24 支 Lv5 專精、19 位 Lv99 英雄與野怪巢穴生態
             </p>
           </div>
           <button
@@ -465,6 +614,17 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           })}
           <button
             type="button"
+            onClick={() => setActiveTab('creeps')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+              activeTab === 'creeps'
+                ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            🐾 野怪與巨龍
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('rules')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
               activeTab === 'rules'
@@ -478,7 +638,11 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="p-6 overflow-y-auto flex-1">
-          {activeTab === 'rules' ? renderRulesTab() : renderFactionUnits(activeTab)}
+          {activeTab === 'rules'
+            ? renderRulesTab()
+            : activeTab === 'creeps'
+              ? renderCreepsTab()
+              : renderFactionUnits(activeTab)}
         </div>
 
         {/* Footer */}

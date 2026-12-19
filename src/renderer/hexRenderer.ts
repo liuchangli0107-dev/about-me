@@ -1,5 +1,6 @@
 import {
   getHexCorners,
+  hexDistance,
   hexEquals,
   hexKey,
   hexToPixel,
@@ -25,6 +26,7 @@ export interface HexRenderOptions {
   readonly castleOwners?: Readonly<Record<string, FactionId>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly buildingHp?: Readonly<Record<string, number>>;
+  readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
   readonly hoveredHex: OffsetCoord | null;
@@ -54,6 +56,7 @@ const FACTION_COLORS: Readonly<
   side14: { flag: '#e879f9', fill: '#c026d3', stroke: '#f5d0fe' },
   side15: { flag: '#cbd5e1', fill: '#64748b', stroke: '#f1f5f9' },
   side16: { flag: '#d97706', fill: '#92400e', stroke: '#fcd34d' },
+  creep: { flag: '#c084fc', fill: '#581c87', stroke: '#f3e8ff' },
 };
 
 function traceHexPath(
@@ -236,6 +239,37 @@ function drawTerrainEmblem(
       }
       break;
     }
+    case 'lair': {
+      // Rocky dark cavern arch with glowing crimson-violet eyes (uncapturable monster den)
+      ctx.fillStyle = '#1e1028';
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.15, r * 0.82, Math.PI, 0);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.65);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.65);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Inner dark mouth
+      ctx.fillStyle = '#09040d';
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.3, r * 0.45, Math.PI, 0);
+      ctx.lineTo(cx + r * 0.45, cy + r * 0.62);
+      ctx.lineTo(cx - r * 0.45, cy + r * 0.62);
+      ctx.closePath();
+      ctx.fill();
+
+      // Glowing monster eyes inside den
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.18, cy + r * 0.25, Math.max(1.5, r * 0.11), 0, Math.PI * 2);
+      ctx.arc(cx + r * 0.18, cy + r * 0.25, Math.max(1.5, r * 0.11), 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
   }
 
   ctx.restore();
@@ -257,6 +291,16 @@ function drawUnitToken(
   const isExhausted = isTurnOwner && unit.hasAttacked;
 
   ctx.save();
+
+  // Hero golden crown outer halo (extra dramatic crimson-gold aura for Dragon Boss!)
+  if (unit.isHero) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 2.5, 0, Math.PI * 2);
+    ctx.strokeStyle =
+      unit.typeId === 'hero-creep-dragon' ? '#f43f5e' : '#fbbf24';
+    ctx.lineWidth = unit.typeId === 'hero-creep-dragon' ? 3 : 2.2;
+    ctx.stroke();
+  }
 
   // Selection or attackable halo
   if (isSelected) {
@@ -313,6 +357,38 @@ function drawUnitToken(
     'elemental-shaman': '元薩',
     'frost-mage': '冰法',
     'fire-mage': '火法',
+    'gnoll-raider': '豺狼',
+    'murloc-tidehunter': '魚人',
+    'kobold-geomancer': '狗頭',
+    'forest-troll-berserker': '狂魔',
+    'dragonkin-vanguard': '龍衛',
+    'dragonkin-skystalker': '翔空',
+    'dragonkin-flamecaster': '炎龍',
+    'dragonkin-warlord': '龍督',
+    'dragonkin-wyrmguard': '龍禁',
+    'dragonkin-skyreaver': '龍掠',
+    'dragonkin-stormwing': '風翼',
+    'dragonkin-pyromancer': '焚龍',
+    'dragonkin-chronomancer': '時龍',
+    'hero-human': '瓦王',
+    'hero-night-elf': '泰蘭',
+    'hero-dwarf': '穆拉',
+    'hero-draenei': '費倫',
+    'hero-worgen': '狼王',
+    'hero-gnome': '工匠',
+    'hero-orc': '索爾',
+    'hero-tauren': '凱恩',
+    'hero-undead': '女王',
+    'hero-blood-elf': '凱王',
+    'hero-troll': '沃金',
+    'hero-nightborne': '塔莉',
+    'hero-pandaren': '老陳',
+    'hero-goblin': '親王',
+    'hero-earthen': '議長',
+    'hero-ogre': '古加',
+    'hero-dragonkin': '龍后',
+    'hero-creep-chieftain': '霍格',
+    'hero-creep-dragon': '巨龍',
     'affliction-warlock': '痛術',
     'destruction-warlock': '毀術',
     'restoration-druid': '恢德',
@@ -517,6 +593,7 @@ export function renderHexGrid(
     castleOwners,
     castleLevels,
     buildingHp,
+    lairTerritories,
     siegeableBuildingKeys,
     recruitableCastleKeys,
     hoveredHex,
@@ -529,6 +606,18 @@ export function renderHexGrid(
 
   const selectedUnit =
     units.find((u) => u.id === selectedUnitId) ?? null;
+
+  const activeLairs: { readonly coord: OffsetCoord; readonly radius: number }[] = [];
+  if (lairTerritories) {
+    for (const [lKey, radius] of Object.entries(lairTerritories)) {
+      const [cStr, rStr] = lKey.split(',');
+      const c = Number(cStr);
+      const r = Number(rStr);
+      if (Number.isFinite(c) && Number.isFinite(r) && radius > 0) {
+        activeLairs.push({ coord: { col: c, row: r }, radius });
+      }
+    }
+  }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0b1120';
@@ -565,6 +654,15 @@ export function renderHexGrid(
       ctx.fillStyle = terrain.color;
       ctx.fill();
 
+      // Subtle purple territorial tint for hexes inside any wild monster lair's territory
+      if (
+        terrain.id !== 'lair' &&
+        activeLairs.some((l) => hexDistance(coord, l.coord) <= l.radius)
+      ) {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.14)';
+        ctx.fill();
+      }
+
       if (
         selectedUnit &&
         !reachNode &&
@@ -588,6 +686,28 @@ export function renderHexGrid(
             ? villageOwners[key]
             : undefined,
       );
+
+      // Lair territory radius badge (e.g. R2..R6)
+      if (terrain.id === 'lair') {
+        const lairRadius = lairTerritories?.[key] ?? 2;
+        ctx.save();
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.24))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const pillW = hexSize * 0.7;
+        const pillH = Math.max(10, hexSize * 0.3);
+        const pillY = center.y - hexSize * 0.52;
+        ctx.fillStyle = 'rgba(59, 7, 100, 0.9)';
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f3e8ff';
+        ctx.fillText(`R${lairRadius}`, center.x, pillY + 0.5);
+        ctx.restore();
+      }
 
       const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
       const isSiegeable = Boolean(siegeableBuildingKeys?.has(key));

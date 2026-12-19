@@ -14,7 +14,7 @@ import {
 } from './hex';
 import type { GameMap } from './map';
 
-export type FactionId =
+export type PlayableFactionId =
   | 'player'
   | 'enemy'
   | 'side3'
@@ -32,7 +32,9 @@ export type FactionId =
   | 'side15'
   | 'side16';
 
-export const ALL_FACTION_IDS: readonly FactionId[] = [
+export type FactionId = PlayableFactionId | 'creep';
+
+export const ALL_FACTION_IDS: readonly PlayableFactionId[] = [
   'player',
   'enemy',
   'side3',

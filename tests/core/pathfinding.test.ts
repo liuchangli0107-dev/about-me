@@ -69,7 +69,7 @@ describe('Terrain definitions and map helpers', () => {
         }
       }
     }
-    expect(seen.size).toBe(7);
+    expect(seen.size).toBe(8);
     expect(getMoveCost(map, { col: -1, row: 0 })).toBe(Number.POSITIVE_INFINITY);
     expect(getTerrainDefense(map, { col: 99, row: 99 })).toBe(0);
   });

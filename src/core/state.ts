@@ -6,6 +6,7 @@
  */
 
 import rawAdvancements from '../data/advancements.json';
+import rawHeroes from '../data/heroes.json';
 import rawUnits from '../data/units.json';
 import {
   TIME_OF_DAY_LABELS,
@@ -49,6 +50,7 @@ import {
   ALL_FACTION_IDS,
   computeReachableHexes,
   type FactionId,
+  type PlayableFactionId,
   type PlayerCount,
 } from './pathfinding';
 import { createSeededRng, type Rng } from './rng';
@@ -58,11 +60,13 @@ export interface GameUnit extends CombatUnit {
   readonly xp: number;
   readonly maxXp: number;
   readonly hasMoved: boolean;
+  readonly isHero?: boolean;
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
   readonly slowed?: boolean;
   readonly stackedSkills?: readonly string[];
+  readonly homeLair?: OffsetCoord;
 }
 
 export interface OgreUpgradeSkillDef {
@@ -129,12 +133,13 @@ export interface FallenUnitRecord {
   readonly killerName: string;
 }
 
-export type GameWinner = FactionId | null;
+export type GameWinner = PlayableFactionId | null;
 
 export interface UnitTemplate {
   readonly typeId: string;
   readonly name: string;
   readonly race: RaceId;
+  readonly isHero?: boolean;
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -150,7 +155,7 @@ export interface UnitTemplate {
 
 export interface PendingAdvancement {
   readonly unitId: string;
-  readonly faction: FactionId;
+  readonly faction: PlayableFactionId;
   readonly fromTypeId: string;
   readonly options: readonly string[];
 }
@@ -169,20 +174,21 @@ export interface FactionIncomeInfo {
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
-  readonly activeSides?: readonly FactionId[];
+  readonly activeSides?: readonly PlayableFactionId[];
   readonly units: readonly GameUnit[];
   readonly fallenUnits: readonly FallenUnitRecord[];
   readonly pendingAdvancement?: PendingAdvancement | null;
   readonly turn: number;
-  readonly activeFaction: FactionId;
-  readonly factions: Readonly<Record<FactionId, FactionPresetId>>;
+  readonly activeFaction: PlayableFactionId;
+  readonly factions: Readonly<Record<PlayableFactionId, FactionPresetId>>;
   readonly timeOfDay: TimeOfDay;
-  readonly villageOwners: Readonly<Record<string, FactionId>>;
-  readonly castleOwners: Readonly<Record<string, FactionId>>;
+  readonly villageOwners: Readonly<Record<string, PlayableFactionId>>;
+  readonly castleOwners: Readonly<Record<string, PlayableFactionId>>;
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
+  readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly racialHatred?: RacialHatredMap;
-  readonly gold: Readonly<Record<FactionId, number>>;
+  readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
   readonly winner: GameWinner;
   readonly rngSeed: number;
@@ -216,6 +222,7 @@ export interface HistoryState {
 export const UNIT_TEMPLATES = {
   ...(rawUnits as Record<string, UnitTemplate>),
   ...(rawAdvancements as Record<string, UnitTemplate>),
+  ...(rawHeroes as Record<string, UnitTemplate>),
 } as Readonly<Record<string, UnitTemplate>>;
 
 export function getAdvancementOptions(typeId: string): readonly string[] {
@@ -223,7 +230,7 @@ export function getAdvancementOptions(typeId: string): readonly string[] {
   return list.filter((id) => Boolean(UNIT_TEMPLATES[id]));
 }
 
-export const DEFAULT_FACTION_MATCHUP: Readonly<Record<FactionId, FactionPresetId>> = {
+export const DEFAULT_FACTION_MATCHUP: Readonly<Record<PlayableFactionId, FactionPresetId>> = {
   player: 'human',
   enemy: 'orc',
   side3: 'night-elf',
@@ -245,14 +252,101 @@ export const DEFAULT_FACTION_MATCHUP: Readonly<Record<FactionId, FactionPresetId
 export const INITIAL_GOLD = 20;
 
 export function createGoldMap(
-  overrides: Readonly<Partial<Record<FactionId, number>>> = {},
+  overrides: Readonly<Partial<Record<PlayableFactionId, number>>> = {},
   defaultGold: number = INITIAL_GOLD,
-): Readonly<Record<FactionId, number>> {
-  const result = {} as Record<FactionId, number>;
+): Readonly<Record<PlayableFactionId, number>> {
+  const result = {} as Record<PlayableFactionId, number>;
   for (const side of ALL_FACTION_IDS) {
     result[side] = overrides[side] ?? defaultGold;
   }
   return result;
+}
+export const LAIR_INITIAL_TERRITORY_RADIUS = 2;
+export const LAIR_MAX_TERRITORY_RADIUS = 6;
+export const LAIR_SPAWN_INTERVAL = 3;
+export const MAX_CREEPS_PER_LAIR = 3;
+export const CREEP_LV1_TEMPLATE_IDS = [
+  'gnoll-raider',
+  'murloc-tidehunter',
+  'kobold-geomancer',
+] as const;
+export const CREEP_ELITE_TEMPLATE_ID = 'forest-troll-berserker';
+export const CREEP_HERO_TEMPLATE_ID = 'hero-creep-chieftain';
+export const CREEP_DRAGON_HERO_TEMPLATE_ID = 'hero-creep-dragon';
+export const SUBJUGATABLE_CREEP_TYPE_ID = 'forest-troll-berserker';
+
+/**
+ * 判斷指定單位是否可招降相鄰的野怪（目前規則：巨魔族單位可招降相鄰的「森林巨魔狂戰士」）。
+ */
+export function canSubjugateCreep(
+  state: GameState,
+  recruiter: GameUnit,
+  target: GameUnit,
+): boolean {
+  if (state.winner !== null) return false;
+  if (recruiter.faction !== state.activeFaction || recruiter.hasAttacked) {
+    return false;
+  }
+  if (recruiter.race !== 'ogre') return false;
+  if (
+    target.faction !== 'creep' ||
+    target.typeId !== SUBJUGATABLE_CREEP_TYPE_ID ||
+    target.hp <= 0
+  ) {
+    return false;
+  }
+  return hexDistance(recruiter.position, target.position) === 1;
+}
+
+/**
+ * 巨魔族單位消耗本回合行動，招降相鄰的野怪「森林巨魔狂戰士」歸入己方陣營（下回合起可行動）。
+ */
+export function subjugateCreep(
+  state: GameState,
+  recruiterId: string,
+  targetId: string,
+): { readonly state: GameState; readonly subjugated: boolean } {
+  const recruiter = state.units.find((u) => u.id === recruiterId);
+  const target = state.units.find((u) => u.id === targetId);
+  if (!recruiter || !target || !canSubjugateCreep(state, recruiter, target)) {
+    return { state, subjugated: false };
+  }
+
+  const nextFaction = state.activeFaction;
+  const nextUnits = state.units.map((u) => {
+    if (u.id === recruiter.id) {
+      return {
+        ...u,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      };
+    }
+    if (u.id === target.id) {
+      const converted: GameUnit = {
+        ...u,
+        faction: nextFaction,
+        race: 'ogre',
+        homeLair: undefined,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      };
+      return converted;
+    }
+    return u;
+  });
+
+  const logEntry = `🤝 ${recruiter.name} 施展巨魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      log: appendLog(state.log, logEntry),
+    },
+    subjugated: true,
+  };
 }
 export const BASE_TURN_INCOME = 2;
 export const GOLD_PER_VILLAGE = 2;
@@ -273,8 +367,47 @@ export const SINGLE_HEAL_PERCENT = 0.25;
 export const SINGLE_HEAL_PLUS_PERCENT = 0.35;
 export const POISON_TICK_DAMAGE = 8;
 export const BASE_MAX_XP = 16;
+export const MAX_UNIT_LEVEL = 9;
+export const MAX_HERO_LEVEL = 99;
+export const PROMOTION_LEVEL = 5;
+export const PROMOTION_GOLD_COST = 20;
+export const DRAGONKIN_PROMOTION_GOLD_COST = 30;
 export const LEVEL_UP_HP_BONUS = 6;
 export const LEVEL_UP_DAMAGE_BONUS = 1;
+
+export function getUnitMaxLevel(unit: Pick<GameUnit, 'isHero'>): number {
+  return unit.isHero ? MAX_HERO_LEVEL : MAX_UNIT_LEVEL;
+}
+
+export function getPromotionCost(unit: GameUnit): number {
+  return unit.race === 'dragonkin'
+    ? DRAGONKIN_PROMOTION_GOLD_COST
+    : PROMOTION_GOLD_COST;
+}
+
+/**
+ * 取得單位目前可執行的第 5 級轉職目標列表（英雄單位不可轉職；未達 5 級或已完成轉職則回傳空陣列）。
+ */
+export function getUnitPromotionOptions(unit: GameUnit): readonly string[] {
+  if (unit.isHero || unit.faction === 'creep' || unit.level < PROMOTION_LEVEL) {
+    return [];
+  }
+  const baseOptions = getAdvancementOptions(unit.typeId);
+  if (baseOptions.length === 0) {
+    return [];
+  }
+  if (unit.race === 'ogre' && UNIT_TEMPLATES['two-headed-ogre']) {
+    return ['two-headed-ogre'];
+  }
+  return baseOptions;
+}
+
+export function canPromoteUnit(state: GameState, unit: GameUnit): boolean {
+  if (state.winner !== null) return false;
+  if (unit.hp <= 0 || unit.faction !== state.activeFaction) return false;
+  if (getUnitPromotionOptions(unit).length === 0) return false;
+  return state.gold[state.activeFaction] >= getPromotionCost(unit);
+}
 export const MAX_UNDO_HISTORY = 50;
 const MAX_LOG_ENTRIES = 24;
 
@@ -295,6 +428,7 @@ export const FACTION_LABELS: Readonly<Record<FactionId, string>> = {
   side14: '梅方',
   side15: '銀方',
   side16: '銅方',
+  creep: '荒越野怪',
 };
 
 export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
@@ -314,15 +448,19 @@ export const FACTION_SHORT_LABELS: Readonly<Record<FactionId, string>> = {
   side14: '梅',
   side15: '銀',
   side16: '銅',
+  creep: '怪',
 };
 
-export function getActiveSides(state: GameState): readonly FactionId[] {
+export function getActiveSides(state: GameState): readonly PlayableFactionId[] {
   return state.activeSides && state.activeSides.length >= 2
     ? state.activeSides
     : ['player', 'enemy'];
 }
 
 export function getSideLabel(state: GameState, side: FactionId): string {
+  if (side === 'creep') {
+    return '🐾 荒越野怪';
+  }
   const preset = getFactionPreset(state.factions[side]);
   const camp = CAMPS[preset.camp];
   return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
@@ -330,14 +468,15 @@ export function getSideLabel(state: GameState, side: FactionId): string {
 
 export function getRecruitableUnitIds(
   state: GameState,
-  side: FactionId,
+  side: PlayableFactionId,
 ): readonly string[] {
-  return FACTION_PRESETS[state.factions[side]].recruitIds;
+  const preset = FACTION_PRESETS[state.factions[side]];
+  return preset.heroId ? [...preset.recruitIds, preset.heroId] : preset.recruitIds;
 }
 
 export function getMinRecruitCost(
   state: GameState,
-  side: FactionId,
+  side: PlayableFactionId,
 ): number {
   const ids = getRecruitableUnitIds(state, side);
   return Math.min(...ids.map((id) => UNIT_TEMPLATES[id].cost));
@@ -385,9 +524,9 @@ function appendLog(
 
 export function buildDefaultCastleOwners(
   map: GameMap,
-  activeSides: readonly FactionId[] = ['player', 'enemy'],
-): Record<string, FactionId> {
-  const owners: Record<string, FactionId> = {};
+  activeSides: readonly PlayableFactionId[] = ['player', 'enemy'],
+): Record<string, PlayableFactionId> {
+  const owners: Record<string, PlayableFactionId> = {};
 
   // 先以 BFS 找出地圖上每一座獨立的連通城堡群組（確保多城堡大地圖上每名玩家開局僅擁有 1 座角落主城）
   const visited = new Set<string>();
@@ -450,7 +589,7 @@ export function buildDefaultCastleOwners(
     return clusters[bestIdx].keys;
   };
 
-  const assign = (keys: readonly string[], side: FactionId) => {
+  const assign = (keys: readonly string[], side: PlayableFactionId) => {
     for (const key of keys) {
       owners[key] = side;
     }
@@ -596,6 +735,7 @@ export function createGameUnit(
       | 'hasAttacked'
       | 'poisoned'
       | 'slowed'
+      | 'homeLair'
     >
   > = {},
 ): GameUnit {
@@ -610,6 +750,7 @@ export function createGameUnit(
     name: overrides.name ?? tpl.name,
     faction,
     race: overrides.race ?? tpl.race,
+    ...(tpl.isHero ? { isHero: true } : {}),
     unique: tpl.unique,
     abilities: tpl.abilities,
     poisoned: overrides.poisoned ?? false,
@@ -627,6 +768,7 @@ export function createGameUnit(
     hasAttacked: overrides.hasAttacked ?? false,
     weapons: tpl.weapons,
     resistances: tpl.resistances,
+    ...(overrides.homeLair ? { homeLair: overrides.homeLair } : {}),
   };
 }
 
@@ -651,11 +793,33 @@ const EAST_STARTER_POSITIONS: readonly OffsetCoord[] = [
  * （例如精靈／狼人／食人妖周圍轉為森林、矮人／獸人／土靈轉為丘陵、人類／牛頭人轉為開闊草地）。
  * 嚴格保留既有建築（城堡／城鎮／村落）與河流地形不覆蓋。
  */
+export function getLairCoords(map: GameMap): readonly OffsetCoord[] {
+  const lairs: OffsetCoord[] = [];
+  for (let row = 0; row < map.rows; row++) {
+    for (let col = 0; col < map.cols; col++) {
+      if (getTerrainAt(map, { col, row })?.id === 'lair') {
+        lairs.push({ col, row });
+      }
+    }
+  }
+  return lairs;
+}
+
+export function buildInitialLairTerritories(
+  map: GameMap,
+): Readonly<Record<string, number>> {
+  const territories: Record<string, number> = {};
+  for (const coord of getLairCoords(map)) {
+    territories[hexKey(coord)] = LAIR_INITIAL_TERRITORY_RADIUS;
+  }
+  return territories;
+}
+
 export function applyRacialCastleTerrain(
   map: GameMap,
-  castleOwners: Readonly<Record<string, FactionId>>,
-  factions: Readonly<Record<FactionId, FactionPresetId>>,
-  activeSides: readonly FactionId[],
+  castleOwners: Readonly<Record<string, PlayableFactionId>>,
+  factions: Readonly<Record<PlayableFactionId, FactionPresetId>>,
+  activeSides: readonly PlayableFactionId[],
 ): GameMap {
   const tiles: TerrainId[][] = map.tiles.map((row) => [...row]);
 
@@ -677,7 +841,7 @@ export function applyRacialCastleTerrain(
     for (let row = 0; row < map.rows; row++) {
       for (let col = 0; col < map.cols; col++) {
         const existing = tiles[row][col];
-        if (isBuildingTerrain(existing) || existing === 'river') {
+        if (isBuildingTerrain(existing) || existing === 'river' || existing === 'lair') {
           continue;
         }
 
@@ -710,7 +874,7 @@ export function applyRacialCastleTerrain(
 export function createInitialSkirmishState(
   initialSeed = 20261218,
   mapOrPreset: GameMap | MapPresetId = DEFAULT_MAP_PRESET_ID,
-  factionsInput: Readonly<Partial<Record<FactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
+  factionsInput: Readonly<Partial<Record<PlayableFactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
   playerCount: PlayerCount = 2,
   racialHatred?: RacialHatredMap,
 ): GameState {
@@ -726,15 +890,15 @@ export function createInitialSkirmishState(
     Math.min(playerCount, maxAllowedPlayers),
   ) as PlayerCount;
 
-  const activeSides: readonly FactionId[] = ALL_FACTION_IDS.slice(
+  const activeSides: readonly PlayableFactionId[] = ALL_FACTION_IDS.slice(
     0,
     effectivePlayerCount,
   );
-  const fullFactionsMutable = {} as Record<FactionId, FactionPresetId>;
+  const fullFactionsMutable = {} as Record<PlayableFactionId, FactionPresetId>;
   for (const side of ALL_FACTION_IDS) {
     fullFactionsMutable[side] = factionsInput[side] ?? DEFAULT_FACTION_MATCHUP[side];
   }
-  const fullFactions: Readonly<Record<FactionId, FactionPresetId>> = fullFactionsMutable;
+  const fullFactions: Readonly<Record<PlayableFactionId, FactionPresetId>> = fullFactionsMutable;
 
   const castleOwners = buildDefaultCastleOwners(map, activeSides);
   const adaptedMap = applyRacialCastleTerrain(
@@ -874,6 +1038,8 @@ export function createInitialSkirmishState(
     ? `【${presetDef.name} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`
     : `【自訂戰場 ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
 
+  const lairTerritories = buildInitialLairTerritories(adaptedMap);
+
   return {
     map: adaptedMap,
     ...(mapId ? { mapId } : {}),
@@ -888,6 +1054,7 @@ export function createInitialSkirmishState(
     villageOwners: {},
     castleOwners,
     buildingHp: buildInitialBuildingHp(adaptedMap),
+    ...(Object.keys(lairTerritories).length > 0 ? { lairTerritories } : {}),
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
     nextUnitSeq: 1,
@@ -905,9 +1072,9 @@ export function getNextTimeOfDay(current: TimeOfDay): TimeOfDay {
 }
 
 export function checkWinner(units: readonly GameUnit[]): GameWinner {
-  const aliveFactions = new Set<FactionId>();
+  const aliveFactions = new Set<PlayableFactionId>();
   for (const u of units) {
-    if (u.hp > 0) {
+    if (u.hp > 0 && u.faction !== 'creep') {
       aliveFactions.add(u.faction);
     }
   }
@@ -921,8 +1088,17 @@ export function transformUnitToTemplate(
   unit: GameUnit,
   targetTpl: UnitTemplate,
 ): GameUnit {
-  const remainingXp = Math.max(0, unit.xp - unit.maxXp);
-  const nextMaxXp = Math.round(unit.maxXp * 1.5);
+  const promotedLevel = Math.min(MAX_UNIT_LEVEL, Math.max(unit.level, PROMOTION_LEVEL));
+  const extraLevels = Math.max(0, promotedLevel - PROMOTION_LEVEL);
+  const promotedMaxHp = Math.max(
+    unit.maxHp + LEVEL_UP_HP_BONUS,
+    targetTpl.maxHp + extraLevels * LEVEL_UP_HP_BONUS,
+  );
+  const promotedWeapons = targetTpl.weapons.map((w) => ({
+    ...w,
+    damage: w.damage + extraLevels * LEVEL_UP_DAMAGE_BONUS,
+  }));
+
   return {
     ...unit,
     typeId: targetTpl.typeId,
@@ -930,18 +1106,16 @@ export function transformUnitToTemplate(
     race: unit.race,
     unique: targetTpl.unique ?? unit.unique,
     abilities: targetTpl.abilities,
-    level: targetTpl.level,
+    level: promotedLevel,
     alignment: unit.alignment,
-    maxHp: targetTpl.maxHp,
-    hp: targetTpl.maxHp,
+    maxHp: promotedMaxHp,
+    hp: promotedMaxHp,
     poisoned: false,
     slowed: false,
     maxMoves: targetTpl.maxMoves,
     movesLeft: Math.min(unit.movesLeft, targetTpl.maxMoves),
-    weapons: targetTpl.weapons,
+    weapons: promotedWeapons,
     resistances: targetTpl.resistances,
-    xp: remainingXp,
-    maxXp: nextMaxXp,
   };
 }
 
@@ -1026,7 +1200,6 @@ export function transformToTwoHeadedOgre(
 export function applyXpAndLevelUp(
   unit: GameUnit,
   gainedXp: number,
-  rng?: Rng,
 ): {
   unit: GameUnit;
   leveledUp: boolean;
@@ -1037,56 +1210,27 @@ export function applyXpAndLevelUp(
 } {
   let current: GameUnit = { ...unit, xp: unit.xp + gainedXp };
   let leveledUp = false;
-  let promotedName: string | undefined;
-  let rolledSkills: readonly string[] | undefined;
 
+  const maxLevel = getUnitMaxLevel(current);
   while (current.xp >= current.maxXp) {
-    // Ogre racial awakening: Lv1 Warrior / Mage / Priest auto-evolves into Lv2 Two-Headed Ogre
-    // with 3 randomly stacked cross-class skills!
-    if (
-      current.race === 'ogre' &&
-      current.level === 1 &&
-      UNIT_TEMPLATES['two-headed-ogre']
-    ) {
-      const evolved = transformToTwoHeadedOgre(
-        current,
-        rng ?? createSeededRng(current.xp + current.maxHp),
-      );
-      current = evolved.unit;
-      leveledUp = true;
-      promotedName = current.name;
-      rolledSkills = evolved.rolledSkills;
-      continue;
-    }
-
-    const options = getAdvancementOptions(current.typeId);
-    if (options.length >= 2) {
-      return {
-        unit: current,
-        leveledUp,
-        needsChoice: true,
-        advancementOptions: options,
-        promotedName,
-        rolledSkills,
+    if (current.level >= maxLevel) {
+      current = {
+        ...current,
+        xp: current.maxXp,
       };
+      break;
     }
 
-    if (options.length === 1) {
-      const targetTpl = UNIT_TEMPLATES[options[0]];
-      if (targetTpl) {
-        current = transformUnitToTemplate(current, targetTpl);
-        leveledUp = true;
-        promotedName = targetTpl.name;
-        continue;
-      }
-    }
-
-    // AMLA (After Max Level Advancement) when no further class promotions exist
+    const nextLevel = current.level + 1;
     const nextMaxHp = current.maxHp + LEVEL_UP_HP_BONUS;
+    const nextMaxXp = current.isHero
+      ? Math.min(120, Math.round(current.maxXp * 1.15))
+      : Math.round(current.maxXp * 1.25);
     current = {
       ...current,
+      level: nextLevel,
       xp: current.xp - current.maxXp,
-      maxXp: Math.round(current.maxXp * 1.5),
+      maxXp: nextMaxXp,
       maxHp: nextMaxHp,
       hp: nextMaxHp,
       poisoned: false,
@@ -1104,35 +1248,16 @@ export function applyXpAndLevelUp(
     leveledUp,
     needsChoice: false,
     advancementOptions: [],
-    promotedName,
-    rolledSkills,
   };
 }
 
-function findNextPendingAdvancement(
-  units: readonly GameUnit[],
-): PendingAdvancement | null {
-  for (const u of units) {
-    if (u.hp > 0 && u.xp >= u.maxXp) {
-      if (u.race === 'ogre' && u.level === 1) {
-        continue;
-      }
-      const options = getAdvancementOptions(u.typeId);
-      if (options.length >= 2) {
-        return {
-          unitId: u.id,
-          faction: u.faction,
-          fromTypeId: u.typeId,
-          options,
-        };
-      }
-    }
-  }
+function findNextPendingAdvancement(): PendingAdvancement | null {
+  // 第 5 級起改為由玩家自主消耗金幣轉職，不再強制鎖定升級彈窗
   return null;
 }
 
 /**
- * Promote a unit that has accumulated full XP into one of its legal advancement branches.
+ * 第 5 級（含以上）單位消耗金幣執行轉職（巨魔族則覺醒變身為雙頭食人魔並隨機疊加 3 項技能）。
  */
 export function advanceUnit(
   state: GameState,
@@ -1140,10 +1265,10 @@ export function advanceUnit(
   targetTypeId: string,
 ): GameState {
   const unit = state.units.find((u) => u.id === unitId);
-  if (!unit || unit.xp < unit.maxXp) {
+  if (!unit || !canPromoteUnit(state, unit)) {
     return state;
   }
-  const legalOptions = getAdvancementOptions(unit.typeId);
+  const legalOptions = getUnitPromotionOptions(unit);
   if (!legalOptions.includes(targetTypeId)) {
     return state;
   }
@@ -1152,19 +1277,40 @@ export function advanceUnit(
     return state;
   }
 
-  const promoted = transformUnitToTemplate(unit, targetTpl);
+  const cost = getPromotionCost(unit);
+  const faction = state.activeFaction;
+  const remainingGold = state.gold[faction] - cost;
+  if (remainingGold < 0) {
+    return state;
+  }
+
+  let promoted: GameUnit;
+  let logText: string;
+
+  if (targetTypeId === 'two-headed-ogre' && unit.race === 'ogre') {
+    const evolved = transformToTwoHeadedOgre(
+      unit,
+      createSeededRng((state.rngSeed + unit.xp + unit.maxHp) >>> 0),
+    );
+    promoted = evolved.unit;
+    logText = `🌟 ${unit.name} 花費 ${cost}G 覺醒轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}），隨機疊加 3 項職業技能：${evolved.rolledSkills.join('、')}！`;
+  } else {
+    promoted = transformUnitToTemplate(unit, targetTpl);
+    logText = `🌟 ${unit.name} 花費 ${cost}G 轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}）！`;
+  }
+
   const nextUnits = state.units.map((u) => (u.id === unitId ? promoted : u));
-  const nextPending =
-    state.winner === null ? findNextPendingAdvancement(nextUnits) : null;
 
   return {
     ...state,
     units: nextUnits,
-    pendingAdvancement: nextPending,
-    log: appendLog(
-      state.log,
-      `🌟 ${unit.name} 進階轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}）！`,
-    ),
+    gold: {
+      ...state.gold,
+      [faction]: remainingGold,
+    },
+    pendingAdvancement: null,
+    rngSeed: (state.rngSeed + 1) >>> 0,
+    log: appendLog(state.log, logText),
   };
 }
 
@@ -1189,6 +1335,17 @@ export function recruitUnit(
   const tpl = UNIT_TEMPLATES[templateId];
   if (!tpl) {
     return { state, recruitedUnit: null, error: '未知的單位類型' };
+  }
+
+  if (
+    tpl.isHero &&
+    state.units.some((u) => u.faction === faction && u.isHero && u.hp > 0)
+  ) {
+    return {
+      state,
+      recruitedUnit: null,
+      error: '戰場上已有存活的己方英雄（英雄陣亡後方可重新召喚）',
+    };
   }
 
   const currentGold = state.gold[faction];
@@ -1709,17 +1866,11 @@ export function attackBuilding(
     hasMoved: true,
     hasAttacked: true,
   };
-  const xpRes = applyXpAndLevelUp(updatedBase, gainedXp, rng);
+  const xpRes = applyXpAndLevelUp(updatedBase, gainedXp);
   if (xpRes.leveledUp) {
     newLogs.push(
-      xpRes.rolledSkills?.length
-        ? `🌟 ${attacker.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
-        : xpRes.promotedName
-          ? `🌟 ${attacker.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
-          : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+      `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
     );
-  } else if (xpRes.needsChoice) {
-    newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
   }
 
   if (breached) {
@@ -1734,7 +1885,7 @@ export function attackBuilding(
 
   const nextUnits = state.units.map((u) => (u.id === attacker.id ? xpRes.unit : u));
   const pendingAdvancement =
-    state.winner === null ? findNextPendingAdvancement(nextUnits) : null;
+    state.winner === null ? findNextPendingAdvancement() : null;
 
   return {
     state: {
@@ -1798,11 +1949,11 @@ export function moveUnit(
       : u,
   );
 
-  const nextVillageOwners: Record<string, FactionId> = capturedVillage
+  const nextVillageOwners: Record<string, PlayableFactionId> = capturedVillage
     ? { ...state.villageOwners, [destKey]: unit.faction }
     : { ...state.villageOwners };
 
-  const nextCastleOwners: Record<string, FactionId> = capturedCastle
+  const nextCastleOwners: Record<string, PlayableFactionId> = capturedCastle
     ? { ...state.castleOwners, [destKey]: unit.faction }
     : { ...state.castleOwners };
 
@@ -1958,18 +2109,12 @@ export function attackUnit(
       if (resolution.attackerSlowed && !u.slowed) {
         newLogs.push(`❄️ ${u.name} 受到緩速（傷害與移動力減半）！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain, rng);
+      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain);
       if (xpRes.leveledUp) {
         leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          xpRes.rolledSkills?.length
-            ? `🌟 ${u.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
-            : xpRes.promotedName
-              ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
-              : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
         );
-      } else if (xpRes.needsChoice) {
-        newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
       }
       nextUnits.push(xpRes.unit);
       continue;
@@ -2008,18 +2153,12 @@ export function attackUnit(
       if (resolution.defenderSlowed && !u.slowed) {
         newLogs.push(`❄️ ${u.name} 受到緩速（下回合移動力與傷害減半）！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain, rng);
+      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain);
       if (xpRes.leveledUp) {
         leveledUpUnitIds.push(xpRes.unit.id);
         newLogs.push(
-          xpRes.rolledSkills?.length
-            ? `🌟 ${u.name} 覺醒變身為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}），隨機疊加 3 項職業技能：${xpRes.rolledSkills.join('、')}！`
-            : xpRes.promotedName
-              ? `🌟 ${u.name} 進階為 Lv${xpRes.unit.level} ${xpRes.promotedName}（HP 全滿 ${xpRes.unit.maxHp}）！`
-              : `★ ${xpRes.unit.name} 觸發滿級強化 AMLA（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
         );
-      } else if (xpRes.needsChoice) {
-        newLogs.push(`✨ ${xpRes.unit.name} 經驗已滿，可選擇 Lv2 進階轉職！`);
       }
       nextUnits.push(xpRes.unit);
       continue;
@@ -2037,7 +2176,7 @@ export function attackUnit(
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
   }
   const pendingAdvancement =
-    winner === null ? findNextPendingAdvancement(nextUnits) : null;
+    winner === null ? findNextPendingAdvancement() : null;
 
   return {
     state: {
@@ -2079,7 +2218,7 @@ export function endTurn(state: GameState): GameState {
       wrapped = true;
     }
   }
-  const nextFaction: FactionId = activeSides[nextIdx];
+  const nextFaction: PlayableFactionId = activeSides[nextIdx];
   const advancesTurn = wrapped;
   const nextTurn = advancesTurn ? state.turn + 1 : state.turn;
   const nextTimeOfDay = advancesTurn
@@ -2087,7 +2226,7 @@ export function endTurn(state: GameState): GameState {
     : state.timeOfDay;
 
   const newLogs: string[] = [];
-  const nextVillageOwners: Record<string, FactionId> = {
+  const nextVillageOwners: Record<string, PlayableFactionId> = {
     ...state.villageOwners,
   };
 
@@ -2260,7 +2399,7 @@ export function endTurn(state: GameState): GameState {
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,
   );
 
-  return {
+  const afterPlayerTurn: GameState = {
     ...state,
     units: nextUnits,
     turn: nextTurn,
@@ -2272,5 +2411,392 @@ export function endTurn(state: GameState): GameState {
       [nextFaction]: nextGoldValue,
     },
     log: appendLog(state.log, ...newLogs),
+  };
+
+  return advancesTurn ? runCreepPhase(afterPlayerTurn) : afterPlayerTurn;
+}
+
+/**
+ * 野怪巢穴定期產怪、領域向外擴張與野怪領域性巡邏／反擊階段。
+ * 於每一完整大回合結束進入新回合時自動結算，不佔用玩家操作步數且完全支援 Undo。
+ */
+export function runCreepPhase(state: GameState): GameState {
+  if (state.winner !== null) {
+    return state;
+  }
+
+  const lairCoords = getLairCoords(state.map);
+  const hasCreeps = state.units.some((u) => u.faction === 'creep' && u.hp > 0);
+  if (lairCoords.length === 0 && !hasCreeps) {
+    return state;
+  }
+
+  const rng = createSeededRng((state.rngSeed + state.turn * 997) >>> 0);
+  const nextTerritories: Record<string, number> = {
+    ...(state.lairTerritories ?? buildInitialLairTerritories(state.map)),
+  };
+  let nextUnits: GameUnit[] = state.units.map((u) => {
+    if (u.faction !== 'creep') {
+      return u;
+    }
+    // 巢穴旁野怪於回合初回復 +4 HP 並解除中毒
+    let hp = u.hp;
+    let poisoned = Boolean(u.poisoned);
+    const nearHome = u.homeLair ? hexDistance(u.position, u.homeLair) <= 1 : false;
+    if (nearHome) {
+      poisoned = false;
+      hp = Math.min(u.maxHp, hp + 4);
+    } else if (poisoned) {
+      hp = Math.max(1, hp - POISON_TICK_DAMAGE);
+    }
+    const movesLeft = u.slowed ? Math.max(1, Math.floor(u.maxMoves / 2)) : u.maxMoves;
+    return {
+      ...u,
+      hp,
+      poisoned,
+      slowed: false,
+      movesLeft,
+      hasMoved: false,
+      hasAttacked: false,
+    };
+  });
+
+  let nextUnitSeq = state.nextUnitSeq;
+  let fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits;
+  const creepLogs: string[] = [];
+
+  // 1. 定期產生野怪並由巢穴向外擴張領域半徑（第 2 回合首次產怪，之後每 3 回合擴張 +1 並產怪）
+  const isSpawnTurn =
+    state.turn === 2 ||
+    (state.turn > 2 && (state.turn - 2) % LAIR_SPAWN_INTERVAL === 0);
+
+  if (isSpawnTurn && lairCoords.length > 0) {
+    for (const lair of lairCoords) {
+      const lKey = hexKey(lair);
+      const prevRadius = nextTerritories[lKey] ?? LAIR_INITIAL_TERRITORY_RADIUS;
+      const radius =
+        state.turn > 2
+          ? Math.min(LAIR_MAX_TERRITORY_RADIUS, prevRadius + 1)
+          : prevRadius;
+      nextTerritories[lKey] = radius;
+
+      const livingFromLair = nextUnits.filter(
+        (u) =>
+          u.faction === 'creep' &&
+          u.hp > 0 &&
+          u.homeLair &&
+          hexEquals(u.homeLair, lair),
+      ).length;
+
+      if (livingFromLair >= MAX_CREEPS_PER_LAIR) {
+        if (radius > prevRadius) {
+          creepLogs.push(
+            `🕳️ 野怪巢穴 (${lair.col},${lair.row}) 領域向外擴張至半徑 ${radius} 格！`,
+          );
+        }
+        continue;
+      }
+
+      // 在巢穴相鄰的非河流、非巢穴空地上孵化野怪
+      const spawnCandidates = getNeighbors(lair, state.map).filter((nb) => {
+        const t = getTerrainAt(state.map, nb)?.id;
+        if (!t || t === 'river' || t === 'lair') {
+          return false;
+        }
+        return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, nb));
+      });
+
+      if (spawnCandidates.length === 0) {
+        continue;
+      }
+
+      const spawnPos = spawnCandidates[Math.floor(rng.next() * spawnCandidates.length)];
+      const hasDragonFromLair = nextUnits.some(
+        (u) =>
+          u.faction === 'creep' &&
+          u.hp > 0 &&
+          u.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID &&
+          u.homeLair &&
+          hexEquals(u.homeLair, lair),
+      );
+      const hasChieftainFromLair = nextUnits.some(
+        (u) =>
+          u.faction === 'creep' &&
+          u.hp > 0 &&
+          u.typeId === CREEP_HERO_TEMPLATE_ID &&
+          u.homeLair &&
+          hexEquals(u.homeLair, lair),
+      );
+
+      let tplId: string;
+      if ((radius >= 5 || state.turn >= 11) && !hasDragonFromLair) {
+        tplId = CREEP_DRAGON_HERO_TEMPLATE_ID;
+      } else {
+        const pool: string[] = [...CREEP_LV1_TEMPLATE_IDS];
+        if (radius >= 3 && !hasChieftainFromLair) {
+          pool.push(CREEP_HERO_TEMPLATE_ID);
+        }
+        if (radius >= 4 || state.turn >= 8) {
+          pool.push(CREEP_ELITE_TEMPLATE_ID);
+        }
+        tplId = pool[Math.floor(rng.next() * pool.length)];
+      }
+      const spawned = createGameUnit(
+        `creep-${nextUnitSeq++}`,
+        tplId,
+        'creep',
+        spawnPos,
+        { race: 'creep', homeLair: lair },
+      );
+      nextUnits.push(spawned);
+      creepLogs.push(
+        tplId === CREEP_DRAGON_HERO_TEMPLATE_ID
+          ? `🐉 警報！野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）甦醒了特殊野怪英雄「${spawned.name}」（上限 Lv99）！`
+          : spawned.isHero
+            ? `👑 野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）現身了野怪英雄「${spawned.name}」！`
+            : `🕳️ 野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）孵化了「${spawned.name}」！`,
+      );
+    }
+  }
+
+  // 2. 野怪領域性行動：鎖定踏入所屬巢穴領域半徑內的入侵者，否則朝領域外緣巡邏擴張
+  const creepIds = nextUnits
+    .filter((u) => u.faction === 'creep' && u.hp > 0)
+    .map((u) => u.id);
+
+  for (const creepId of creepIds) {
+    const creep = nextUnits.find((u) => u.id === creepId && u.hp > 0);
+    if (!creep) continue;
+
+    const homeLair = creep.homeLair ?? creep.position;
+    const radius = nextTerritories[hexKey(homeLair)] ?? LAIR_INITIAL_TERRITORY_RADIUS;
+
+    const workingState: GameState = {
+      ...state,
+      units: nextUnits,
+      lairTerritories: nextTerritories,
+    };
+    const reach = computeReachableForUnit(workingState, creep);
+    const legalPositions: OffsetCoord[] = [
+      creep.position,
+      ...Array.from(reach.reachable.values())
+        .map((n) => n.coord)
+        .filter(
+          (coord) =>
+            hexDistance(coord, homeLair) <= radius &&
+            getTerrainAt(state.map, coord)?.id !== 'lair',
+        ),
+    ];
+
+    const isDragonCreep = creep.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID;
+    const intruders = nextUnits.filter(
+      (u) =>
+        u.faction !== 'creep' &&
+        u.hp > 0 &&
+        !(isDragonCreep && u.race === 'dragonkin') &&
+        hexDistance(u.position, homeLair) <= radius,
+    );
+
+    if (intruders.length > 0) {
+      // 嘗試找一個領域內可達格直接攻擊入侵者
+      let bestMove: OffsetCoord | null = null;
+      let bestTarget: GameUnit | null = null;
+      let bestScore = Number.NEGATIVE_INFINITY;
+
+      for (const pos of legalPositions) {
+        for (const intruder of intruders) {
+          if (hexDistance(pos, intruder.position) !== 1) continue;
+          const score = 100 - intruder.hp + (intruder.maxHp - intruder.hp);
+          if (score > bestScore) {
+            bestScore = score;
+            bestMove = pos;
+            bestTarget = intruder;
+          }
+        }
+      }
+
+      if (bestMove && bestTarget) {
+        const movedCreep: GameUnit = {
+          ...creep,
+          position: bestMove,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        };
+        const weapon = movedCreep.weapons[0];
+        const atkDefense = getUnitTerrainDefense(state.map, bestMove, movedCreep.race);
+        const defDefense = getUnitTerrainDefense(
+          state.map,
+          bestTarget.position,
+          bestTarget.race,
+        );
+        const resolution = resolveCombat(
+          {
+            attacker: movedCreep,
+            defender: bestTarget,
+            attackerWeapon: weapon,
+            attackerDefense: atkDefense,
+            defenderDefense: defDefense,
+            timeOfDay: state.timeOfDay,
+            attackerLeadershipBonus: getLeadershipBonus(movedCreep, bestMove, nextUnits),
+            defenderLeadershipBonus: getLeadershipBonus(
+              bestTarget,
+              bestTarget.position,
+              nextUnits,
+            ),
+          },
+          rng,
+        );
+
+        let updatedCreep: GameUnit = {
+          ...movedCreep,
+          hp: resolution.attackerHpAfter,
+          poisoned: movedCreep.poisoned || resolution.attackerPoisoned,
+          slowed: movedCreep.slowed || resolution.attackerSlowed,
+        };
+        let updatedDefender: GameUnit = {
+          ...bestTarget,
+          hp: resolution.defenderHpAfter,
+          poisoned: bestTarget.poisoned || resolution.defenderPoisoned,
+          slowed: bestTarget.slowed || resolution.defenderSlowed,
+        };
+
+        // 野怪與野怪英雄主動戰鬥／擊殺亦可獲得經驗並升級（一般野怪最高 Lv9、野怪英雄最高 Lv99）
+        if (!resolution.attackerKilled) {
+          const creepXp = resolution.defenderKilled
+            ? Math.max(4, bestTarget.level * 8)
+            : Math.max(1, bestTarget.level);
+          const creepXpRes = applyXpAndLevelUp(updatedCreep, creepXp);
+          updatedCreep = creepXpRes.unit;
+          if (creepXpRes.leveledUp) {
+            creepLogs.push(
+              `★ ${updatedCreep.isHero ? '👑 ' : '🐾 '}${updatedCreep.name} 升至 Lv${updatedCreep.level}/${getUnitMaxLevel(updatedCreep)}（HP 全滿 ${updatedCreep.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+            );
+          }
+        }
+
+        // 玩家防禦反擊若擊殺野怪，仍可獲得正常擊殺經驗！
+        if (!resolution.defenderKilled) {
+          const defXp = resolution.attackerKilled
+            ? Math.max(4, movedCreep.level * 8)
+            : Math.max(1, movedCreep.level);
+          const xpRes = applyXpAndLevelUp(updatedDefender, defXp);
+          updatedDefender = xpRes.unit;
+          if (xpRes.leveledUp) {
+            creepLogs.push(
+              `★ ${updatedDefender.name} 反擊升至 Lv${updatedDefender.level}/${getUnitMaxLevel(updatedDefender)}（HP 全滿 ${updatedDefender.maxHp}）！`,
+            );
+          }
+        }
+
+        const newlyFallen: FallenUnitRecord[] = [];
+        if (resolution.attackerKilled) {
+          newlyFallen.push({
+            id: updatedCreep.id,
+            typeId: updatedCreep.typeId,
+            name: updatedCreep.name,
+            faction: updatedCreep.faction,
+            race: updatedCreep.race,
+            level: updatedCreep.level,
+            turnFallen: state.turn,
+            killerName: updatedDefender.name,
+          });
+        }
+        if (resolution.defenderKilled) {
+          newlyFallen.push({
+            id: updatedDefender.id,
+            typeId: updatedDefender.typeId,
+            name: updatedDefender.name,
+            faction: updatedDefender.faction,
+            race: updatedDefender.race,
+            level: updatedDefender.level,
+            unique: updatedDefender.unique,
+            turnFallen: state.turn,
+            killerName: updatedCreep.name,
+          });
+        }
+
+        nextUnits = nextUnits
+          .map((u) => {
+            if (u.id === updatedCreep.id) return updatedCreep;
+            if (u.id === updatedDefender.id) return updatedDefender;
+            return u;
+          })
+          .filter((u) => u.hp > 0);
+        if (newlyFallen.length > 0) {
+          fallenUnits = [...newlyFallen, ...fallenUnits];
+        }
+        const dealtToDefender = Math.max(0, bestTarget.hp - resolution.defenderHpAfter);
+        creepLogs.push(
+          `🐾 野怪「${updatedCreep.name}」襲擊入侵領域的 ${bestTarget.name}（造成 ${dealtToDefender} 傷害${resolution.defenderKilled ? '，已擊倒！' : ''}）。`,
+        );
+        continue;
+      }
+
+      // 領域內有入侵者但暫時打不到：在領域內朝入侵者逼近
+      let closestPos = creep.position;
+      let closestDist = Number.POSITIVE_INFINITY;
+      for (const pos of legalPositions) {
+        for (const intruder of intruders) {
+          const d = hexDistance(pos, intruder.position);
+          if (d < closestDist) {
+            closestDist = d;
+            closestPos = pos;
+          }
+        }
+      }
+      if (!hexEquals(closestPos, creep.position)) {
+        nextUnits = nextUnits.map((u) =>
+          u.id === creep.id
+            ? { ...u, position: closestPos, movesLeft: 0, hasMoved: true }
+            : u,
+        );
+      }
+    } else {
+      // 領域內無入侵者：朝領域外緣擴張巡邏（停留在 radius 邊界內）
+      let bestPatrolPos = creep.position;
+      let bestPatrolScore = Number.NEGATIVE_INFINITY;
+      for (const pos of legalPositions) {
+        const distFromLair = hexDistance(pos, homeLair);
+        const terrDef = getUnitTerrainDefense(state.map, pos, creep.race);
+        // 偏好向外推移至領域外緣，並分散站位避免全擠在巢穴口
+        const crowdingPenalty = nextUnits
+          .filter(
+            (u) =>
+              u.faction === 'creep' &&
+              u.id !== creep.id &&
+              hexDistance(u.position, pos) <= 1,
+          )
+          .length * 6;
+        const score = distFromLair * 10 + terrDef * 0.15 - crowdingPenalty;
+        if (score > bestPatrolScore) {
+          bestPatrolScore = score;
+          bestPatrolPos = pos;
+        }
+      }
+      if (!hexEquals(bestPatrolPos, creep.position)) {
+        nextUnits = nextUnits.map((u) =>
+          u.id === creep.id
+            ? { ...u, position: bestPatrolPos, movesLeft: 0, hasMoved: true }
+            : u,
+        );
+      }
+    }
+  }
+
+  const winner = checkWinner(nextUnits);
+  const pendingAdvancement =
+    winner === null ? findNextPendingAdvancement() : null;
+
+  return {
+    ...state,
+    units: nextUnits,
+    fallenUnits,
+    lairTerritories: nextTerritories,
+    nextUnitSeq,
+    pendingAdvancement,
+    winner,
+    rngSeed: (state.rngSeed + 17) >>> 0,
+    log: creepLogs.length > 0 ? appendLog(state.log, ...creepLogs) : state.log,
   };
 }

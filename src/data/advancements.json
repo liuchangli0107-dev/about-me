@@ -326,5 +326,111 @@
       { "id": "ogre-arcane", "name": "雙頭秘法", "damage": 8, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
     ],
     "resistances": { "blade": 10, "pierce": 0, "impact": 15, "fire": 10 }
+  },
+  "dragonkin-warlord": {
+    "typeId": "dragonkin-warlord",
+    "name": "龍血督軍",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人統帥（Lv2）：領袖光環（+25%）配 12×3 龍鱗巨戟與必中龍息",
+    "abilities": ["leadership"],
+    "level": 2,
+    "cost": 42,
+    "alignment": "neutral",
+    "maxHp": 64,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "warlord-glaive", "name": "龍血巨戟", "damage": 12, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "warlord-breath", "name": "烈焰龍息", "damage": 10, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 35 }
+  },
+  "dragonkin-wyrmguard": {
+    "typeId": "dragonkin-wyrmguard",
+    "name": "古龍禁衛",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人鋼鐵壁壘（Lv2）：68 HP 全抗 25%，龍尾掃擊與寒霜吐息雙重緩速",
+    "level": 2,
+    "cost": 42,
+    "alignment": "neutral",
+    "maxHp": 68,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "wyrm-tail", "name": "古龍重擊", "damage": 10, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "frost-breath", "name": "寒霜龍息", "damage": 9, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 25, "pierce": 25, "impact": 25, "fire": 35, "cold": 30 }
+  },
+  "dragonkin-skyreaver": {
+    "typeId": "dragonkin-skyreaver",
+    "name": "蒼穹龍掠者",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人極速吸血游擊（Lv2）：8 MP 游擊無視 ZoC，近戰龍爪吸血續航",
+    "abilities": ["skirmisher"],
+    "level": 2,
+    "cost": 40,
+    "alignment": "neutral",
+    "maxHp": 56,
+    "maxMoves": 8,
+    "weapons": [
+      { "id": "reaver-talons", "name": "嗜血龍爪", "damage": 10, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "reaver-bolts", "name": "破風龍矢", "damage": 9, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 30 }
+  },
+  "dragonkin-stormwing": {
+    "typeId": "dragonkin-stormwing",
+    "name": "風暴龍翼",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人制空射手（Lv2）：游擊機動＋神射緩速暴風箭雨壓制敵軍",
+    "abilities": ["skirmisher"],
+    "level": 2,
+    "cost": 40,
+    "alignment": "neutral",
+    "maxHp": 58,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "storm-talon", "name": "雷翼突襲", "damage": 9, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "storm-barrage", "name": "風暴龍息箭", "damage": 11, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 30 }
+  },
+  "dragonkin-pyromancer": {
+    "typeId": "dragonkin-pyromancer",
+    "name": "焚天龍法",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人極致砲台（Lv2）：遠程毀滅龍息 13×3 魔法必中，抗火 50%",
+    "level": 2,
+    "cost": 44,
+    "alignment": "neutral",
+    "maxHp": 52,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "pyro-claw", "name": "烈焰爪擊", "damage": 8, "strikes": 2, "range": "melee", "type": "fire" },
+      { "id": "cataclysm-breath", "name": "焚天龍息", "damage": 13, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 50 }
+  },
+  "dragonkin-chronomancer": {
+    "typeId": "dragonkin-chronomancer",
+    "name": "青銅時光龍師",
+    "race": "dragonkin",
+    "unique": true,
+    "specialSummary": "半龍人青銅龍脈（Lv2）：鄰格群補 +8 HP 並解毒，時光吐息必中且緩速敵軍",
+    "abilities": ["heals-8"],
+    "level": 2,
+    "cost": 44,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "chrono-staff", "name": "時砂龍杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "time-breath", "name": "時光吐息", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 35, "cold": 35 }
   }
 }

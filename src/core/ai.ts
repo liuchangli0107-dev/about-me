@@ -17,11 +17,13 @@ import {
   advanceUnit,
   attackBuilding,
   attackUnit,
+  canPromoteUnit,
   computeReachableForUnit,
   endTurn,
   getBuildingHp,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
+  getUnitPromotionOptions,
   isSiegeableBuilding,
   moveUnit,
   recruitUnit,
@@ -550,6 +552,29 @@ export function stepAiRecruit(state: GameState): AiStepResult {
  * Execute an entire AI turn: act with every ready unit of `state.activeFaction`,
  * recruit reinforcements at empty castles if affordable, then automatically end the turn.
  */
+/**
+ * 若 AI 陣營有達到第 5 級且金幣足夠的單位，自動消耗金幣為其執行轉職。
+ */
+export function stepAiPromote(state: GameState): GameState {
+  if (state.winner !== null) {
+    return state;
+  }
+  let current = state;
+  for (const unit of current.units) {
+    if (!canPromoteUnit(current, unit)) {
+      continue;
+    }
+    const options = getUnitPromotionOptions(unit);
+    if (options.length === 0) continue;
+    const chosen =
+      options.length === 1
+        ? options[0]
+        : chooseBestAdvancement(current, unit, options);
+    current = advanceUnit(current, unit.id, chosen);
+  }
+  return current;
+}
+
 export function runAiTurn(
   state: GameState,
   injectedRng?: Rng,
@@ -558,12 +583,12 @@ export function runAiTurn(
     return { state, actions: [] };
   }
 
-  const aiFaction = state.activeFaction;
-  const unitOrder = state.units
+  let current = stepAiPromote(state);
+  const aiFaction = current.activeFaction;
+  const unitOrder = current.units
     .filter((u) => u.faction === aiFaction && !u.hasAttacked)
     .map((u) => u.id);
 
-  let current = state;
   const actions: AiAction[] = [];
 
   for (const unitId of unitOrder) {

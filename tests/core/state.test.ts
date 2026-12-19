@@ -18,16 +18,25 @@ import { computeReachableHexes } from '../../src/core/pathfinding';
 import { createFixedRng } from '../../src/core/rng';
 import {
   BASE_TURN_INCOME,
+  CREEP_DRAGON_HERO_TEMPLATE_ID,
+  CREEP_HERO_TEMPLATE_ID,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
   GOLD_PER_CASTLE_LEVEL,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
+  LAIR_INITIAL_TERRITORY_RADIUS,
+  LAIR_SPAWN_INTERVAL,
   LEVEL_UP_DAMAGE_BONUS,
   LEVEL_UP_HP_BONUS,
   MAX_CASTLE_LEVEL,
+  MAX_CREEPS_PER_LAIR,
+  MAX_HERO_LEVEL,
+  MAX_UNIT_LEVEL,
   POISON_TICK_DAMAGE,
+  PROMOTION_GOLD_COST,
+  PROMOTION_LEVEL,
   SINGLE_HEAL_PERCENT,
   SINGLE_HEAL_PLUS_PERCENT,
   TOWN_TO_CASTLE_COST,
@@ -35,10 +44,13 @@ import {
   VILLAGE_HEAL_AMOUNT,
   VILLAGE_TO_TOWN_COST,
   advanceUnit,
+  applyXpAndLevelUp,
   attackBuilding,
   attackUnit,
   buildDefaultCastleOwners,
   buildInitialBuildingHp,
+  canPromoteUnit,
+  canSubjugateCreep,
   canUndo,
   commitState,
   createGameUnit,
@@ -52,11 +64,16 @@ import {
   getCastleKeepAndLevel,
   getCastleUpgradeCost,
   getFactionIncome,
+  getLairCoords,
   getOwnedCastleCluster,
   getRecruitableCastleHexes,
+  getUnitMaxLevel,
+  getUnitPromotionOptions,
   isSiegeableBuilding,
   moveUnit,
   recruitUnit,
+  runCreepPhase,
+  subjugateCreep,
   undoLastAction,
   upgradeBuilding,
   type GameState,
@@ -134,6 +151,7 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'goblin',
       'earthen',
       'ogre',
+      'dragonkin',
     ]);
 
     const state = createInitialSkirmishState(99, undefined, {
@@ -370,36 +388,56 @@ describe('Combat resolution, XP, branching advancement, AMLA, slow/drain, and vi
       rngSeed: 777,
     });
 
-    // Kill e1 -> p1 reaches 18/16 XP with 2 branching options ['arms-warrior', 'fury-warrior']
+    // Kill e1 -> p1 levels up Lv1 -> Lv2 directly (max level 9), no forced modal at Lv2!
     const res = attackUnit(state, 'p1', 'e1', 'greatsword', createFixedRng([0.01]));
     expect(res.resolution?.defenderKilled).toBe(true);
     expect(res.state.winner).toBeNull();
     expect(res.state.fallenUnits).toHaveLength(1);
-    expect(res.state.pendingAdvancement).toEqual({
-      unitId: 'p1',
-      faction: 'player',
-      fromTypeId: 'warrior',
-      options: ['arms-warrior', 'fury-warrior'],
-    });
+    expect(res.state.pendingAdvancement).toBeNull();
+    const lv2Unit = res.state.units.find((u) => u.id === 'p1')!;
+    expect(lv2Unit.level).toBe(2);
+    expect(lv2Unit.maxHp).toBe(attacker.maxHp + LEVEL_UP_HP_BONUS);
+    expect(lv2Unit.hp).toBe(lv2Unit.maxHp);
+    expect(lv2Unit.poisoned).toBe(false);
+    expect(lv2Unit.slowed).toBe(false);
+    // Cannot promote yet at Lv2 (must reach Lv5!)
+    expect(canPromoteUnit(res.state, lv2Unit)).toBe(false);
+    expect(advanceUnit(res.state, 'p1', 'arms-warrior')).toBe(res.state);
 
-    // Promote p1 -> arms-warrior: level 2, full HP 54, poison & slow cured, race & alignment preserved!
-    const promotedState = advanceUnit(res.state, 'p1', 'arms-warrior');
-    expect(promotedState.pendingAdvancement).toBeNull();
-    const armsWarrior = promotedState.units.find((u) => u.id === 'p1');
+    // At Lv5 with enough gold (20G): can spend gold to promote to arms-warrior!
+    const lv5Unit = createGameUnit('p-lv5', 'warrior', 'player', { col: 1, row: 0 }, {
+      race: 'tauren',
+      alignment: 'neutral',
+      level: PROMOTION_LEVEL,
+      hp: 30,
+    });
+    const lv5State = makeTestState({
+      map,
+      units: [lv5Unit, spareEnemy],
+      gold: createGoldMap({ player: PROMOTION_GOLD_COST + 5 }),
+    });
+    expect(canPromoteUnit(lv5State, lv5Unit)).toBe(true);
+    const promotedState = advanceUnit(lv5State, 'p-lv5', 'arms-warrior');
+    expect(promotedState.gold.player).toBe(5);
+    const armsWarrior = promotedState.units.find((u) => u.id === 'p-lv5');
     expect(armsWarrior?.typeId).toBe('arms-warrior');
     expect(armsWarrior?.name).toBe('武器戰士');
     expect(armsWarrior?.race).toBe('tauren');
     expect(armsWarrior?.alignment).toBe('neutral');
-    expect(armsWarrior?.level).toBe(2);
-    expect(armsWarrior?.hp).toBe(54);
-    expect(armsWarrior?.maxHp).toBe(54);
-    expect(armsWarrior?.poisoned).toBe(false);
-    expect(armsWarrior?.slowed).toBe(false);
-    expect(armsWarrior?.xp).toBe(2);
-    expect(armsWarrior?.maxXp).toBe(24);
+    expect(armsWarrior?.level).toBe(PROMOTION_LEVEL);
+    expect(armsWarrior?.hp).toBe(armsWarrior?.maxHp);
 
-    // Lv2 AMLA test + victory when last enemy falls
-    const lv2Attacker = createGameUnit('p-lv2', 'arms-warrior', 'player', { col: 1, row: 0 }, {
+    // Max level cap = 9: leveling up stops at Lv9!
+    let cappedUnit = armsWarrior!;
+    for (let i = 0; i < 10; i++) {
+      cappedUnit = applyXpAndLevelUp(cappedUnit, 100).unit;
+    }
+    expect(cappedUnit.level).toBe(MAX_UNIT_LEVEL);
+    expect(cappedUnit.xp).toBe(cappedUnit.maxXp);
+
+    // Victory when last enemy falls
+    const lv5Attacker = createGameUnit('p-fin', 'arms-warrior', 'player', { col: 1, row: 0 }, {
+      level: 5,
       hp: 30,
       xp: 20,
       maxXp: 24,
@@ -408,17 +446,18 @@ describe('Combat resolution, XP, branching advancement, AMLA, slow/drain, and vi
       hp: 5,
       alignment: 'chaotic',
     });
-    const baseDmg = lv2Attacker.weapons[0].damage;
-    const amlaState = makeTestState({
+    const baseDmg = lv5Attacker.weapons[0].damage;
+    const finState = makeTestState({
       map,
-      units: [lv2Attacker, lastEnemy],
+      units: [lv5Attacker, lastEnemy],
       rngSeed: 778,
     });
-    const amlaRes = attackUnit(amlaState, 'p-lv2', 'e-last', 'mortal-strike', createFixedRng([0.01]));
-    expect(amlaRes.state.winner).toBe('player');
-    expect(amlaRes.leveledUpUnitIds).toEqual(['p-lv2']);
-    const survivor = amlaRes.state.units[0];
-    expect(survivor.maxHp).toBe(lv2Attacker.maxHp + LEVEL_UP_HP_BONUS);
+    const finRes = attackUnit(finState, 'p-fin', 'e-last', 'mortal-strike', createFixedRng([0.01]));
+    expect(finRes.state.winner).toBe('player');
+    expect(finRes.leveledUpUnitIds).toEqual(['p-fin']);
+    const survivor = finRes.state.units[0];
+    expect(survivor.level).toBe(6);
+    expect(survivor.maxHp).toBe(lv5Attacker.maxHp + LEVEL_UP_HP_BONUS);
     expect(survivor.hp).toBe(survivor.maxHp);
     expect(survivor.weapons[0].damage).toBe(baseDmg + LEVEL_UP_DAMAGE_BONUS);
     expect(survivor.hasAttacked).toBe(true);
@@ -527,15 +566,21 @@ describe('Undo history stack', () => {
 });
 
 describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abilities', () => {
-  it('defines 16 WoW races (Alliance 6, Horde 6, Neutral 4) covering all 9 classes, each with 2 valid Lv2 specializations', () => {
+  it('defines 17 WoW races (Alliance 6, Horde 6, Neutral 5) covering all classes and Lv2 specializations', () => {
     const allRecruitableClasses = new Set<string>();
     const allLv2Specs = new Set<string>();
 
-    expect(FACTION_PRESET_IDS).toHaveLength(16);
+    expect(FACTION_PRESET_IDS).toHaveLength(17);
     for (const factionId of FACTION_PRESET_IDS) {
       const preset = FACTION_PRESETS[factionId];
       if (factionId === 'ogre') {
         expect(preset.recruitIds).toEqual(['warrior', 'mage', 'priest']);
+      } else if (factionId === 'dragonkin') {
+        expect(preset.recruitIds).toEqual([
+          'dragonkin-vanguard',
+          'dragonkin-skystalker',
+          'dragonkin-flamecaster',
+        ]);
       } else {
         expect(preset.recruitIds.length).toBeGreaterThanOrEqual(6);
         expect(preset.recruitIds.length).toBeLessThanOrEqual(8);
@@ -556,8 +601,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(9);
-    expect(allLv2Specs.size).toBe(18);
+    expect(allRecruitableClasses.size).toBe(12);
+    expect(allLv2Specs.size).toBe(24);
   });
 
   it('applies Lv2 upgraded healing tiers (heals-8 +8 HP AoE and heal-single-plus 35% MaxHP)', () => {
@@ -658,7 +703,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(CURE_ABILITY_AMOUNT).toBe(3);
   });
 
-  it('auto-evolves Ogre Lv1 Warrior/Mage/Priest into Lv2 Two-Headed Ogre with 3 randomly stacked cross-class skills', () => {
+  it('awakens Ogre Lv5 Warrior/Mage/Priest into Two-Headed Ogre with 3 randomly stacked cross-class skills via gold promotion', () => {
     const map = createMapFromAscii([
       'GGGG',
       'GGGG',
@@ -666,50 +711,45 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const ogreWarrior = createGameUnit('p-ogre', 'warrior', 'player', { col: 1, row: 0 }, {
       race: 'ogre',
       alignment: 'neutral',
+      level: PROMOTION_LEVEL,
       hp: 25,
-      xp: 12,
-      maxXp: 16,
-    });
-    const weakEnemy = createGameUnit('e1', 'warrior', 'enemy', { col: 2, row: 0 }, {
-      hp: 4,
-      alignment: 'neutral',
     });
     const spareEnemy = createGameUnit('e2', 'warrior', 'enemy', { col: 3, row: 1 });
 
     const state = makeTestState({
       map,
-      units: [ogreWarrior, weakEnemy, spareEnemy],
+      units: [ogreWarrior, spareEnemy],
       factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'orc' },
+      gold: createGoldMap({ player: PROMOTION_GOLD_COST }),
       timeOfDay: 'dawn',
     });
 
-    // Kill e1 -> ogreWarrior gains +8 XP (20/16) -> auto-transforms into Lv2 Two-Headed Ogre with 3 distinct skills!
-    const res = attackUnit(state, 'p-ogre', 'e1', 'greatsword', createFixedRng([0.05, 0.2, 0.6, 0.9]));
-    expect(res.resolution?.defenderKilled).toBe(true);
-    expect(res.state.pendingAdvancement).toBeNull();
-    expect(res.leveledUpUnitIds).toEqual(['p-ogre']);
+    const promoted = advanceUnit(state, 'p-ogre', 'two-headed-ogre');
+    expect(promoted.gold.player).toBe(0);
 
-    const evolved = res.state.units.find((u) => u.id === 'p-ogre');
+    const evolved = promoted.units.find((u) => u.id === 'p-ogre');
     expect(evolved?.typeId).toBe('two-headed-ogre');
     expect(evolved?.name).toBe('雙頭食人魔');
     expect(evolved?.race).toBe('ogre');
-    expect(evolved?.level).toBe(2);
+    expect(evolved?.level).toBe(PROMOTION_LEVEL);
     expect(evolved?.stackedSkills).toHaveLength(3);
     expect(new Set(evolved?.stackedSkills).size).toBe(3);
     expect(evolved?.hp).toBe(evolved?.maxHp);
-    expect(res.state.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
+    expect(promoted.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
   });
 
-  it('supports all 5 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
+  it('supports all 7 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
     const expectedDims: Record<string, [number, number]> = {
       'classic-river': [26, 16],
-      'bridge-crossing': [32, 20],
+      'bridge-crossing': [28, 18],
       'forest-ambush': [24, 16],
       'twin-castles': [34, 22],
+      'six-kingdoms': [36, 24],
+      'eight-realms': [42, 26],
       'sixteen-castles': [48, 32],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(5);
+    expect(MAP_PRESET_IDS).toHaveLength(7);
     for (const mapId of MAP_PRESET_IDS) {
       const state = createInitialSkirmishState(77, mapId);
       const [cols, rows] = expectedDims[mapId];
@@ -1102,6 +1142,25 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const clamped4 = createInitialSkirmishState(509, 'twin-castles', undefined, 16);
     expect(clamped4.activeSides).toHaveLength(4);
     expect(clamped4.units).toHaveLength(12);
+
+    // 6-player and 8-player maps support up to 6 and 8 players respectively (and clamp excess)
+    const state6p = createInitialSkirmishState(510, 'six-kingdoms', undefined, 16);
+    expect(state6p.activeSides).toHaveLength(6);
+    expect(state6p.units).toHaveLength(18);
+    expect(Object.keys(state6p.castleOwners)).toHaveLength(18);
+    for (const side of state6p.activeSides!) {
+      expect(getFactionIncome(state6p, side).castleCount).toBe(1);
+      expect(getRecruitableCastleHexes(state6p, side).length).toBeGreaterThan(0);
+    }
+
+    const state8p = createInitialSkirmishState(511, 'eight-realms', undefined, 16);
+    expect(state8p.activeSides).toHaveLength(8);
+    expect(state8p.units).toHaveLength(24);
+    expect(Object.keys(state8p.castleOwners)).toHaveLength(24);
+    for (const side of state8p.activeSides!) {
+      expect(getFactionIncome(state8p, side).castleCount).toBe(1);
+      expect(getRecruitableCastleHexes(state8p, side).length).toBeGreaterThan(0);
+    }
   });
 
   it('adapts natural terrain around each player initial castle to favor their chosen race without overwriting buildings', () => {
@@ -1155,5 +1214,274 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         expect(id).toBe('hills');
       }
     }
+  });
+
+  it('places uncapturable monster lairs that periodically spawn territorial creeps and expand outward', () => {
+    // 1. Every map preset has monster lairs that cannot be captured, entered, or sieged
+    for (const mapId of MAP_PRESET_IDS) {
+      const st = createInitialSkirmishState(700, mapId);
+      const lairs = getLairCoords(st.map);
+      expect(lairs.length).toBeGreaterThanOrEqual(2);
+      for (const lair of lairs) {
+        expect(isSiegeableBuilding(st, lair)).toBe(false);
+        expect(st.lairTerritories?.[hexKey(lair)]).toBe(LAIR_INITIAL_TERRITORY_RADIUS);
+      }
+    }
+
+    // 2. Player cannot march onto or capture a lair
+    const lairMap = createMapFromAscii([
+      'GGGGGGGGG',
+      'GGGGGGGGG',
+      'GGGGLGGGG',
+      'GGGGGGGGG',
+      'GGGGGGGGG',
+    ]);
+    const lairCoord = { col: 4, row: 2 };
+    const warrior = createGameUnit('p1', 'warrior', 'player', { col: 3, row: 2 });
+    const enemyFar = createGameUnit('e1', 'warrior', 'enemy', { col: 8, row: 4 }, { race: 'orc' });
+    const lairState = makeTestState({
+      map: lairMap,
+      units: [warrior, enemyFar],
+      lairTerritories: { [hexKey(lairCoord)]: LAIR_INITIAL_TERRITORY_RADIUS },
+    });
+    expect(moveUnit(lairState, 'p1', lairCoord).moved).toBe(false);
+    expect(isSiegeableBuilding(lairState, lairCoord)).toBe(false);
+
+    // 3. Round rollover to Turn 2 spawns 1 creep at lair; advancing to Turn 5 expands territory radius 2 -> 3 & spawns more (capped at MAX_CREEPS_PER_LAIR)
+    let cur = endTurn(endTurn(lairState)); // Turn 2
+    expect(cur.turn).toBe(2);
+    const turn2Creeps = cur.units.filter((u) => u.faction === 'creep');
+    expect(turn2Creeps).toHaveLength(1);
+    expect(turn2Creeps[0].homeLair).toEqual(lairCoord);
+    expect(cur.lairTerritories?.[hexKey(lairCoord)]).toBe(LAIR_INITIAL_TERRITORY_RADIUS);
+
+    // Advance LAIR_SPAWN_INTERVAL (3) full rounds -> Turn 5: radius expands to 3 and spawns again
+    for (let r = 0; r < LAIR_SPAWN_INTERVAL; r++) {
+      cur = endTurn(endTurn(cur));
+    }
+    expect(cur.turn).toBe(2 + LAIR_SPAWN_INTERVAL);
+    expect(cur.lairTerritories?.[hexKey(lairCoord)]).toBe(LAIR_INITIAL_TERRITORY_RADIUS + 1);
+    const turn5Creeps = cur.units.filter((u) => u.faction === 'creep');
+    expect(turn5Creeps.length).toBeGreaterThanOrEqual(1);
+    expect(turn5Creeps.length).toBeLessThanOrEqual(MAX_CREEPS_PER_LAIR);
+
+    // 4. Territorial constraint: creeps stay within their lair's territory radius when patrolling
+    const patrolRadius = cur.lairTerritories?.[hexKey(lairCoord)] ?? 3;
+    for (const c of turn5Creeps) {
+      expect(hexDistance(c.position, lairCoord)).toBeLessThanOrEqual(patrolRadius);
+    }
+
+    // 5. Territorial aggression: intruder inside lair radius gets attacked by creep; creeps do not block player victory
+    const intruder = createGameUnit('p-intruder', 'warrior', 'player', { col: 3, row: 2 }, { hp: 38 });
+    const guardCreep = createGameUnit('creep-99', 'gnoll-raider', 'creep', { col: 5, row: 2 }, {
+      race: 'creep',
+      homeLair: lairCoord,
+    });
+    const territorialState = makeTestState({
+      map: lairMap,
+      units: [intruder, enemyFar, guardCreep],
+      turn: 3, // non-spawn turn
+      lairTerritories: { [hexKey(lairCoord)]: 2 },
+    });
+    const afterCreep = runCreepPhase(territorialState);
+    const intruderAfter = afterCreep.units.find((u) => u.id === 'p-intruder');
+    expect(afterCreep.log.some((l) => l.includes('襲擊入侵領域'))).toBe(true);
+    expect(intruderAfter === undefined || intruderAfter.hp <= 38).toBe(true);
+
+    // Victory check ignores creeps: if only player + creep remain, player wins!
+    const onlyPlayerAndCreep = makeTestState({
+      map: lairMap,
+      units: [intruder, guardCreep],
+      turn: 3,
+      lairTerritories: { [hexKey(lairCoord)]: 2 },
+    });
+    expect(runCreepPhase(onlyPlayerAndCreep).winner).toBe('player');
+  });
+
+  it('allows Ogre units to subjugate adjacent wild Forest Troll Berserkers, and adds Neutral Dragonkin (ignores terrain, neutral alignment, high power & high cost)', () => {
+    // 1. Ogre subjugation of wild forest-troll-berserker
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const ogreWarrior = createGameUnit('p-ogre', 'warrior', 'player', { col: 1, row: 0 }, {
+      race: 'ogre',
+    });
+    const humanWarrior = createGameUnit('p-human', 'warrior', 'player', { col: 3, row: 0 }, {
+      race: 'human',
+    });
+    const berserker = createGameUnit('creep-1', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, {
+      race: 'creep',
+      homeLair: { col: 5, row: 1 },
+    });
+    const gnoll = createGameUnit('creep-2', 'gnoll-raider', 'creep', { col: 0, row: 0 }, {
+      race: 'creep',
+      homeLair: { col: 5, row: 1 },
+    });
+    const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 0 }, { race: 'orc' });
+
+    const state = makeTestState({
+      map,
+      units: [ogreWarrior, humanWarrior, berserker, gnoll, enemy],
+    });
+
+    // Human cannot subjugate; Ogre cannot subjugate Gnoll; Ogre CAN subjugate Forest Troll Berserker
+    expect(canSubjugateCreep(state, humanWarrior, berserker)).toBe(false);
+    expect(canSubjugateCreep(state, ogreWarrior, gnoll)).toBe(false);
+    expect(canSubjugateCreep(state, ogreWarrior, berserker)).toBe(true);
+
+    const res = subjugateCreep(state, 'p-ogre', 'creep-1');
+    expect(res.subjugated).toBe(true);
+    const recruited = res.state.units.find((u) => u.id === 'creep-1');
+    expect(recruited?.faction).toBe('player');
+    expect(recruited?.race).toBe('ogre');
+    expect(recruited?.homeLair).toBeUndefined();
+    expect(res.state.units.find((u) => u.id === 'p-ogre')?.hasAttacked).toBe(true);
+    expect(res.state.log[0]).toContain('招降');
+
+    // 2. Neutral Dragonkin: ignores all passable terrains (moveCost = 1 even on river/forest/hills), neutral alignment, high stats & high cost
+    const terrainMap = createMapFromAscii(['GFHRCTV']);
+    for (let col = 0; col < 7; col++) {
+      expect(getUnitMoveCost(terrainMap, { col, row: 0 }, 'dragonkin')).toBe(1);
+    }
+    const dragonPreset = FACTION_PRESETS.dragonkin;
+    expect(dragonPreset.camp).toBe('neutral');
+    expect(dragonPreset.alignment).toBe('neutral');
+    // Balance check: Dragonkin starts with 2 elite units (~56G) instead of 3 to balance high unit power
+    expect(dragonPreset.starterIds).toHaveLength(2);
+    for (const uid of dragonPreset.recruitIds) {
+      const tpl = UNIT_TEMPLATES[uid];
+      expect(tpl.cost).toBeGreaterThanOrEqual(26);
+      expect(tpl.maxHp).toBeGreaterThanOrEqual(38);
+      expect(tpl.alignment).toBe('neutral');
+    }
+  });
+
+  it('provides unique unpromotable Lv99 Hero units for all 17 races, creep hero, and special Dragon boss hero', () => {
+    // 1. Every playable race has a valid hero with isHero=true, max level 99, and no promotion options
+    for (const factionId of FACTION_PRESET_IDS) {
+      const heroId = FACTION_PRESETS[factionId].heroId;
+      expect(heroId).toBeDefined();
+      const tpl = UNIT_TEMPLATES[heroId!];
+      expect(tpl).toBeDefined();
+      expect(tpl.isHero).toBe(true);
+      const hero = createGameUnit(`test-${heroId}`, heroId!, 'player', { col: 0, row: 0 }, {
+        level: PROMOTION_LEVEL,
+      });
+      expect(getUnitMaxLevel(hero)).toBe(MAX_HERO_LEVEL);
+      expect(getUnitPromotionOptions(hero)).toEqual([]);
+    }
+
+    // 2. Hero can level past Lv9 all the way to Lv99 and caps cleanly at Lv99
+    let heroUnit = createGameUnit('h1', 'hero-human', 'player', { col: 0, row: 0 });
+    expect(getUnitMaxLevel(heroUnit)).toBe(99);
+    for (let i = 0; i < 120; i++) {
+      heroUnit = applyXpAndLevelUp(heroUnit, 150).unit;
+    }
+    expect(heroUnit.level).toBe(99);
+    expect(heroUnit.xp).toBe(heroUnit.maxXp);
+
+    // 3. Recruiting hero succeeds once and blocks duplicate living hero on the same faction
+    const castleMap = createMapFromAscii([
+      'CCGG',
+      'GGGG',
+    ]);
+    const baseState = makeTestState({
+      map: castleMap,
+      units: [
+        createGameUnit('p1', 'warrior', 'player', { col: 2, row: 0 }),
+        createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc' }),
+      ],
+      castleOwners: { '0,0': 'player', '1,0': 'player' },
+      gold: createGoldMap({ player: 100 }),
+    });
+    const rec1 = recruitUnit(baseState, 'hero-human', { col: 0, row: 0 });
+    expect(rec1.recruitedUnit?.isHero).toBe(true);
+    const rec2 = recruitUnit(rec1.state, 'hero-human', { col: 1, row: 0 });
+    expect(rec2.recruitedUnit).toBeNull();
+    expect(rec2.error).toContain('英雄');
+
+    // 4. Wild creep hero & special Dragon hero exist (isHero=true, Lv99 cap) and awaken from lairs at radius >= 5 / Turn 11
+    expect(UNIT_TEMPLATES[CREEP_HERO_TEMPLATE_ID]?.isHero).toBe(true);
+    expect(UNIT_TEMPLATES[CREEP_DRAGON_HERO_TEMPLATE_ID]?.isHero).toBe(true);
+    const dragonLairMap = createMapFromAscii([
+      'GGGGGGG',
+      'GGGLGGG',
+      'GGGGGGG',
+    ]);
+    const dragonState = makeTestState({
+      map: dragonLairMap,
+      units: [
+        createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 }),
+        createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 2 }, { race: 'orc' }),
+      ],
+      turn: 11,
+      lairTerritories: { '3,1': 5 },
+    });
+    const afterAwaken = runCreepPhase(dragonState);
+    const dragon = afterAwaken.units.find(
+      (u) => u.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID,
+    );
+    expect(dragon).toBeDefined();
+    expect(dragon?.isHero).toBe(true);
+    expect(dragon?.faction).toBe('creep');
+    expect(getUnitMaxLevel(dragon!)).toBe(99);
+    expect(afterAwaken.log.some((l) => l.includes('巨龍'))).toBe(true);
+
+    // 5. Dragon kin-bond rule: wild Dragon does NOT attack Dragonkin units even when adjacent inside territory
+    const dragonGuard = createGameUnit('creep-dragon-1', CREEP_DRAGON_HERO_TEMPLATE_ID, 'creep', { col: 3, row: 1 }, {
+      race: 'creep',
+      homeLair: { col: 3, row: 1 },
+    });
+    const dragonkinUnit = createGameUnit('p-dk', 'dragonkin-vanguard', 'player', { col: 4, row: 1 }, {
+      race: 'dragonkin',
+      hp: 48,
+    });
+    const farEnemy = createGameUnit('e-far', 'warrior', 'enemy', { col: 6, row: 2 }, { race: 'orc' });
+    const dragonKinState = makeTestState({
+      map: dragonLairMap,
+      units: [dragonGuard, dragonkinUnit, farEnemy],
+      turn: 3, // non-spawn turn
+      lairTerritories: { '3,1': 5 },
+    });
+    const afterDragonPhase = runCreepPhase(dragonKinState);
+    // Dragonkin stays completely unharmed while the Dragon flies past to attack the Orc instead!
+    expect(afterDragonPhase.units.find((u) => u.id === 'p-dk')?.hp).toBe(48);
+    expect(afterDragonPhase.log.some((l) => l.includes('半龍人龍衛'))).toBe(false);
+    expect(afterDragonPhase.log.some((l) => l.includes('襲擊入侵領域的 戰士'))).toBe(true);
+
+    // 6. Wild creeps (cap Lv9) and wild creep heroes (cap Lv99) gain XP & level up from active combat/kills
+    const creepXpGnoll = createGameUnit('creep-xp', 'gnoll-raider', 'creep', { col: 3, row: 1 }, {
+      race: 'creep',
+      homeLair: { col: 3, row: 1 },
+      xp: 12,
+      maxXp: 16,
+    });
+    const weakVictim = createGameUnit('e-victim', 'warrior', 'enemy', { col: 4, row: 1 }, {
+      race: 'orc',
+      hp: 1,
+    });
+    const sparePlayer = createGameUnit('p-spare', 'warrior', 'player', { col: 0, row: 0 });
+    const creepLevelState = makeTestState({
+      map: dragonLairMap,
+      units: [creepXpGnoll, weakVictim, sparePlayer],
+      turn: 3,
+      lairTerritories: { '3,1': 2 },
+    });
+    const afterCreepKill = runCreepPhase(creepLevelState);
+    const leveledGnoll = afterCreepKill.units.find((u) => u.id === 'creep-xp')!;
+    expect(leveledGnoll.level).toBe(2);
+    expect(leveledGnoll.maxHp).toBe(creepXpGnoll.maxHp + LEVEL_UP_HP_BONUS);
+    expect(getUnitMaxLevel(leveledGnoll)).toBe(MAX_UNIT_LEVEL);
+
+    // Wild creep hero (Dragon) levels up to Lv99 cap, normal creep caps at Lv9
+    let maxGnoll = leveledGnoll;
+    let maxDragon = dragonGuard;
+    for (let i = 0; i < 120; i++) {
+      maxGnoll = applyXpAndLevelUp(maxGnoll, 150).unit;
+      maxDragon = applyXpAndLevelUp(maxDragon, 150).unit;
+    }
+    expect(maxGnoll.level).toBe(MAX_UNIT_LEVEL);
+    expect(maxDragon.level).toBe(MAX_HERO_LEVEL);
   });
 });

@@ -16,7 +16,9 @@ import {
 interface AdvancementModalProps {
   readonly unit: GameUnit;
   readonly options: readonly string[];
+  readonly goldCost?: number;
   readonly onSelect: (targetTypeId: string) => void;
+  readonly onCancel?: () => void;
 }
 
 function formatDelta(nextVal: number, prevVal: number): string {
@@ -44,7 +46,9 @@ function formatResistances(tpl: UnitTemplate): string {
 const AdvancementModal: React.FC<AdvancementModalProps> = ({
   unit,
   options,
+  goldCost,
   onSelect,
+  onCancel,
 }) => {
   const templates = options
     .map((id) => UNIT_TEMPLATES[id])
@@ -65,7 +69,8 @@ const AdvancementModal: React.FC<AdvancementModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-lg font-extrabold text-amber-200">
-                🌟 單位升級！選擇 Lv2 進階轉職路線
+                🌟 第 5 級轉職！選擇進階專精路線
+                {typeof goldCost === 'number' ? `（花費 ${goldCost}G）` : ''}
               </h3>
               <p className="text-xs text-slate-300 mt-0.5">
                 <span className={isBlue ? 'text-sky-300 font-bold' : 'text-rose-300 font-bold'}>
@@ -74,12 +79,25 @@ const AdvancementModal: React.FC<AdvancementModalProps> = ({
                 {' · '}
                 <span className="font-bold text-slate-100">{unit.name}</span>
                 （{RACES[unit.race].name} · Lv{unit.level} · 原 HP {unit.maxHp} / MP {unit.maxMoves}）轉職後將
-                <span className="text-emerald-300 font-semibold">生命全滿並解除劇毒</span>
+                <span className="text-emerald-300 font-semibold">保留目前等級、生命全滿並解除劇毒</span>（最高可升至 Lv9）
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
-              XP {unit.xp}/{unit.maxXp}
-            </span>
+            <div className="flex items-center gap-2">
+              {typeof goldCost === 'number' && (
+                <span className="px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                  🪙 {goldCost}G
+                </span>
+              )}
+              {onCancel && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600"
+                >
+                  ✕ 稍後再轉
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -30,7 +30,7 @@ import {
   type MapPresetId,
 } from '../core/map';
 import {
-  type FactionId,
+  type PlayableFactionId,
   type PlayerCount,
 } from '../core/pathfinding';
 import {
@@ -44,9 +44,13 @@ import {
 import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
+  MAX_UNIT_LEVEL,
+  PROMOTION_LEVEL,
   advanceUnit,
   attackBuilding,
   attackUnit,
+  canPromoteUnit,
+  canSubjugateCreep,
   canUndo,
   commitState,
   computeReachableForUnit,
@@ -58,17 +62,22 @@ import {
   getBuildingUpgradeInfo,
   getFactionIncome,
   getMinRecruitCost,
+  getPromotionCost,
   getRecruitableCastleHexes,
   getSideLabel,
+  getUnitMaxLevel,
+  getUnitPromotionOptions,
   isSiegeableBuilding,
   isUnownedBuilding,
   moveUnit,
   recruitUnit,
+  subjugateCreep,
   undoLastAction,
   upgradeBuilding,
   type HistoryState,
 } from '../core/state';
 import {
+  applyCameraViewTransform,
   createFittedCamera,
   pickHexAtClientPoint,
   syncCanvasResolution,
@@ -117,7 +126,7 @@ const WesnothView: React.FC = () => {
   });
   const [aiStepTick, setAiStepTick] = useState<number>(0);
   const [factionDraft, setFactionDraft] = useState<
-    Record<FactionId, FactionPresetId>
+    Record<PlayableFactionId, FactionPresetId>
   >({ ...DEFAULT_FACTION_MATCHUP });
   const [mapDraft, setMapDraft] = useState<MapPresetId>(DEFAULT_MAP_PRESET_ID);
   const [playerCountDraft, setPlayerCountDraft] = useState<PlayerCount>(2);
@@ -125,6 +134,20 @@ const WesnothView: React.FC = () => {
   const [showFactionModal, setShowFactionModal] = useState<boolean>(false);
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
+  const [promotingUnitId, setPromotingUnitId] = useState<string | null>(null);
+  const [cameraView, setCameraView] = useState<{
+    readonly zoomScale: number;
+    readonly panX: number;
+    readonly panY: number;
+  }>({ zoomScale: 1, panX: 0, panY: 0 });
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0, moved: false });
   const [saveSlots, setSaveSlots] = useState<
     Record<SaveSlotId, WesnothSavePayload | null>
   >(() => listAllSaves());
@@ -277,7 +300,7 @@ const WesnothView: React.FC = () => {
     void logout();
   }, [logout]);
 
-  const handleSetSideControl = (side: FactionId, mode: SideControlMode) => {
+  const handleSetSideControl = (side: PlayableFactionId, mode: SideControlMode) => {
     aiProcessedRef.current.clear();
     setSideControl((prev) => ({
       ...prev,
@@ -294,6 +317,17 @@ const WesnothView: React.FC = () => {
           gameState.units.find((u) => u.faction === side);
         setSelectedUnitId(nextReady?.id ?? null);
       }
+    }
+  };
+
+  const handleSubjugateCreep = (targetCreepId: string) => {
+    if (!selectedUnit || isAiTurn || gameState.winner !== null) {
+      return;
+    }
+    const res = subjugateCreep(gameState, selectedUnit.id, targetCreepId);
+    if (res.subjugated) {
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice('🤝 巨魔族成功招降「森林巨魔狂戰士」！');
     }
   };
 
@@ -319,6 +353,7 @@ const WesnothView: React.FC = () => {
   const handleQuickSwitchMap = (nextMapId: MapPresetId) => {
     aiProcessedRef.current.clear();
     setMapDraft(nextMapId);
+    setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
     const maxForNextMap = getMapMaxPlayers(nextMapId) as PlayerCount;
     const activeCount = Math.min(
       getActiveSides(gameState).length,
@@ -363,6 +398,7 @@ const WesnothView: React.FC = () => {
 
   const handleApplyFactions = () => {
     aiProcessedRef.current.clear();
+    setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
     const fresh = createInitialSkirmishState(
       undefined,
       mapDraft,
@@ -531,16 +567,14 @@ const WesnothView: React.FC = () => {
   }, []);
 
   const handleSelectAdvancement = (targetTypeId: string) => {
-    if (!pendingAdvancement) {
+    const unitId = promotingUnitId ?? pendingAdvancement?.unitId ?? null;
+    if (!unitId) {
       return;
     }
-    const promoted = advanceUnit(
-      gameState,
-      pendingAdvancement.unitId,
-      targetTypeId,
-    );
+    const promoted = advanceUnit(gameState, unitId, targetTypeId);
     if (promoted !== gameState) {
       setHistory((prev) => commitState(prev, promoted));
+      setPromotingUnitId(null);
     }
   };
 
@@ -799,13 +833,19 @@ const WesnothView: React.FC = () => {
     const dpr = window.devicePixelRatio || 1;
     syncCanvasResolution(canvas, viewport.width, viewport.height, dpr);
 
-    const camera = createFittedCamera(
+    const baseCamera = createFittedCamera(
       gameState.map,
       BASE_HEX_SIZE,
       viewport.width,
       viewport.height,
       dpr,
       20,
+    );
+    const camera = applyCameraViewTransform(
+      baseCamera,
+      cameraView.zoomScale,
+      cameraView.panX,
+      cameraView.panY,
     );
     cameraRef.current = camera;
 
@@ -818,6 +858,7 @@ const WesnothView: React.FC = () => {
       castleOwners: gameState.castleOwners,
       castleLevels: gameState.castleLevels,
       buildingHp: gameState.buildingHp,
+      lairTerritories: gameState.lairTerritories,
       siegeableBuildingKeys,
       recruitableCastleKeys,
       hoveredHex,
@@ -834,15 +875,66 @@ const WesnothView: React.FC = () => {
     recruitableCastleKeys,
     gameState.castleLevels,
     gameState.buildingHp,
+    gameState.lairTerritories,
     siegeableBuildingKeys,
     hoveredHex,
     selectedUnitId,
     reachableResult,
     attackableUnitIds,
     hoveredPath,
+    cameraView,
   ]);
 
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setCameraView((prev) => {
+      const nextScale = Math.max(0.8, Math.min(2.8, Number((prev.zoomScale * factor).toFixed(2))));
+      if (nextScale === 1 && prev.zoomScale !== 1) {
+        return { zoomScale: 1, panX: 0, panY: 0 };
+      }
+      return {
+        ...prev,
+        zoomScale: nextScale,
+      };
+    });
+  };
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    // Right-click (2), middle-click (1), or Shift + left-click drags the camera
+    if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      e.preventDefault();
+      panDragRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: cameraView.panX,
+        origPanY: cameraView.panY,
+        moved: false,
+      };
+    }
+  };
+
+  const handleCanvasMouseUp = () => {
+    if (panDragRef.current.active) {
+      panDragRef.current.active = false;
+    }
+  };
+
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current.active) {
+      const dx = e.clientX - panDragRef.current.startX;
+      const dy = e.clientY - panDragRef.current.startY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        panDragRef.current.moved = true;
+      }
+      setCameraView((prev) => ({
+        ...prev,
+        panX: panDragRef.current.origPanX + dx,
+        panY: panDragRef.current.origPanY + dy,
+      }));
+      return;
+    }
     const canvas = canvasRef.current;
     const camera = cameraRef.current;
     if (!canvas || !camera) {
@@ -860,10 +952,15 @@ const WesnothView: React.FC = () => {
   };
 
   const handleMouseLeave = () => {
+    panDragRef.current.active = false;
     setHoveredHex(null);
   };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current.moved) {
+      panDragRef.current.moved = false;
+      return;
+    }
     if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
       return;
     }
@@ -1061,7 +1158,7 @@ const WesnothView: React.FC = () => {
   ) as PlayerCount;
 
   const SIDE_PILL_STYLES: Readonly<
-    Record<FactionId, { readonly badge: string; readonly label: string; readonly activeBtn: string }>
+    Record<PlayableFactionId, { readonly badge: string; readonly label: string; readonly activeBtn: string }>
   > = {
     player: { badge: 'bg-sky-500/20 text-sky-300 border-sky-400/40', label: 'text-sky-300', activeBtn: 'bg-sky-600 text-white' },
     enemy: { badge: 'bg-rose-500/20 text-rose-300 border-rose-400/40', label: 'text-rose-300', activeBtn: 'bg-rose-600 text-white' },
@@ -1101,7 +1198,7 @@ const WesnothView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-xl font-bold text-slate-100">
-              六角戰棋 · Wesnoth MVP
+              ⚔️ 魔獸六角戰棋
             </h2>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-200 border border-slate-600">
               第 {gameState.turn} 回合
@@ -1130,6 +1227,11 @@ const WesnothView: React.FC = () => {
                     }`,
                 )
                 .join(' · ')}
+              {gameState.units.some((u) => u.faction === 'creep') && (
+                <span className="ml-2 text-purple-300">
+                  · 🐾野怪 {gameState.units.filter((u) => u.faction === 'creep').length}
+                </span>
+              )}
             </span>
           </div>
 
@@ -1212,7 +1314,7 @@ const WesnothView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowCodexModal(true)}
-              title="查看聯盟／部落／中立 16 大種族、9 大魔獸職業、18 支 Lv2 專精與特技說明"
+              title="查看 17 大種族、19 位 Lv99 英雄、24 支 Lv5 專精、野怪巢穴與完整規則"
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 transition-colors"
             >
               📖 兵種說明
@@ -1381,6 +1483,91 @@ const WesnothView: React.FC = () => {
             );
           })()}
 
+        {/* Ogre Racial Subjugation Banner: Recruit adjacent wild Forest Troll Berserker */}
+        {selectedUnit &&
+          !isAiTurn &&
+          gameState.winner === null &&
+          selectedUnit.race === 'ogre' &&
+          !selectedUnit.hasAttacked &&
+          (() => {
+            const targets = gameState.units.filter((u) =>
+              canSubjugateCreep(gameState, selectedUnit, u),
+            );
+            if (targets.length === 0) return null;
+            return (
+              <div className="mb-3 px-4 py-2.5 rounded-xl bg-purple-950/60 border border-purple-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="text-purple-100">
+                  <span className="font-bold text-purple-300">
+                    🤝 巨魔族招降能力
+                  </span>
+                  <span className="ml-2 text-slate-200">
+                    「{selectedUnit.name}」相鄰野怪「森林巨魔狂戰士」，可消耗本回合行動將其招降入隊！
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {targets.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => handleSubjugateCreep(t.id)}
+                      className="px-3.5 py-1.5 rounded-lg font-bold bg-purple-600 hover:bg-purple-500 text-white transition-colors shadow"
+                    >
+                      🤝 招降 {t.name} ({t.position.col},{t.position.row})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* Lv5+ Gold Promotion Banner for Selected Unit */}
+        {selectedUnit &&
+          !isAiTurn &&
+          gameState.winner === null &&
+          selectedUnit.faction === gameState.activeFaction &&
+          selectedUnit.level >= PROMOTION_LEVEL &&
+          (() => {
+            const promoOptions = getUnitPromotionOptions(selectedUnit);
+            if (promoOptions.length === 0) return null;
+            const cost = getPromotionCost(selectedUnit);
+            const affordable = canPromoteUnit(gameState, selectedUnit);
+            return (
+              <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-950/50 border border-amber-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="text-amber-100">
+                  <span className="font-bold text-amber-300">
+                    🌟 第 {PROMOTION_LEVEL} 級轉職解鎖
+                  </span>
+                  <span className="ml-2 text-slate-200">
+                    「{selectedUnit.name}（Lv{selectedUnit.level}）」已達轉職門檻，花費{' '}
+                    <span className="font-mono font-bold text-amber-300">{cost}G</span>{' '}
+                    即可進階專精（最高可升至 Lv{MAX_UNIT_LEVEL}）！
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!affordable}
+                  onClick={() => {
+                    if (promoOptions.length === 1) {
+                      const next = advanceUnit(gameState, selectedUnit.id, promoOptions[0]);
+                      if (next !== gameState) {
+                        setHistory((prev) => commitState(prev, next));
+                      }
+                    } else {
+                      setPromotingUnitId(selectedUnit.id);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
+                >
+                  {affordable
+                    ? promoOptions.length === 1
+                      ? `🌟 花費 ${cost}G 覺醒雙頭食人魔`
+                      : `🌟 花費 ${cost}G 選擇轉職`
+                    : `金幣不足（需 ${cost}G）`}
+                </button>
+              </div>
+            );
+          })()}
+
         {/* HUD Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 text-xs font-mono">
           <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
@@ -1392,7 +1579,9 @@ const WesnothView: React.FC = () => {
                       ? isUnownedBuilding(gameState, hoveredHex)
                         ? ` · 無主 ${getBuildingHp(gameState, hoveredHex)}/${getBuildingMaxHp(hoveredTerrain.id)}HP`
                         : ' · 已佔領'
-                      : ''
+                      : hoveredTerrain.id === 'lair'
+                        ? ` · 不可佔領 · 領域 R${gameState.lairTerritories?.[hexKey(hoveredHex)] ?? 2}`
+                        : ''
                   }`
                 : '—'}
             </span>
@@ -1411,7 +1600,7 @@ const WesnothView: React.FC = () => {
             <span className="text-slate-400 block mb-0.5">已選單位</span>
             <span className="text-amber-300 text-sm font-semibold">
               {selectedUnit
-                ? `${selectedUnit.name}(${RACES[selectedUnit.race].name}) Lv${selectedUnit.level} · HP ${selectedUnit.hp}/${selectedUnit.maxHp}`
+                ? `${selectedUnit.isHero ? '👑 ' : ''}${selectedUnit.name}(${RACES[selectedUnit.race].name}) Lv${selectedUnit.level}/${getUnitMaxLevel(selectedUnit)} · HP ${selectedUnit.hp}/${selectedUnit.maxHp}`
                 : '點擊己方單位選取'}
             </span>
           </div>
@@ -1423,7 +1612,11 @@ const WesnothView: React.FC = () => {
                   ? 'ZoC 截停（剩 0 MP）'
                   : `花費 ${hoveredReach.costSpent} · 剩 ${hoveredReach.remainingMoves} MP`
                 : selectedUnit
-                  ? `MP ${selectedUnit.movesLeft}/${selectedUnit.maxMoves} · XP ${selectedUnit.xp}/${selectedUnit.maxXp}`
+                  ? `MP ${selectedUnit.movesLeft}/${selectedUnit.maxMoves} · ${
+                      selectedUnit.level >= getUnitMaxLevel(selectedUnit)
+                        ? `Lv${getUnitMaxLevel(selectedUnit)} MAX`
+                        : `XP ${selectedUnit.xp}/${selectedUnit.maxXp}`
+                    }`
                   : '—'}
             </span>
           </div>
@@ -1441,24 +1634,76 @@ const WesnothView: React.FC = () => {
                 style={{ backgroundColor: t.color }}
               />
               <span>
-                {t.name} 耗{t.moveCost}/防{t.defense}%{t.healAmount > 0 ? `/+${t.healAmount}HP` : ''}
+                {t.id === 'lair'
+                  ? `${t.name} 不可佔領/定期產怪`
+                  : `${t.name} 耗${t.moveCost}/防${t.defense}%${t.healAmount > 0 ? `/+${t.healAmount}HP` : ''}`}
               </span>
             </span>
           ))}
         </div>
 
-        {/* Canvas Container */}
+        {/* Canvas Container with Zoom / Pan Controls */}
         <div
           ref={containerRef}
-          className="w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-950 flex justify-center"
+          className="relative w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-950 flex justify-center"
         >
+          <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-sm">
+            <span className="hidden sm:inline text-slate-400 mr-1">
+              滾輪縮放 · 右鍵平移
+            </span>
+            <button
+              type="button"
+              title="縮小地圖"
+              onClick={() =>
+                setCameraView((prev) => ({
+                  ...prev,
+                  zoomScale: Math.max(0.8, Number((prev.zoomScale / 1.2).toFixed(2))),
+                }))
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
+            >
+              －
+            </button>
+            <span className="w-10 text-center text-sky-300 font-bold">
+              {Math.round(cameraView.zoomScale * 100)}%
+            </span>
+            <button
+              type="button"
+              title="放大地圖"
+              onClick={() =>
+                setCameraView((prev) => ({
+                  ...prev,
+                  zoomScale: Math.min(2.8, Number((prev.zoomScale * 1.2).toFixed(2))),
+                }))
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
+            >
+              ＋
+            </button>
+            {(cameraView.zoomScale !== 1 ||
+              cameraView.panX !== 0 ||
+              cameraView.panY !== 0) && (
+              <button
+                type="button"
+                title="重置視角"
+                onClick={() => setCameraView({ zoomScale: 1, panX: 0, panY: 0 })}
+                className="ml-0.5 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
+              >
+                ↺
+              </button>
+            )}
+          </div>
           <canvas
             ref={canvasRef}
+            onWheel={handleCanvasWheel}
+            onMouseDown={handleCanvasMouseDown}
+            onMouseUp={handleCanvasMouseUp}
+            onContextMenu={(e) => e.preventDefault()}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
             onClick={handleClick}
             className="block cursor-pointer select-none"
-            aria-label="Wesnoth 12x10 1v1 skirmish map"
+            aria-label="魔獸六角戰棋戰場地圖"
           />
         </div>
 
@@ -1542,6 +1787,9 @@ const WesnothView: React.FC = () => {
           faction={gameState.activeFaction}
           factionPresetId={gameState.factions[gameState.activeFaction]}
           gold={activeGold}
+          hasAliveHero={gameState.units.some(
+            (u) => u.faction === gameState.activeFaction && u.isHero && u.hp > 0,
+          )}
           availableCastles={availableCastles}
           selectedCastle={recruitCastle}
           castleUpgradeInfo={getBuildingUpgradeInfo(
@@ -1592,14 +1840,28 @@ const WesnothView: React.FC = () => {
           onDeleteCloudSlot={token ? handleDeleteCloudSlot : undefined}
         />
       )}
-      {/* Lv2 Branching Advancement Modal */}
-      {showAdvancementModal && pendingAdvancement && pendingAdvancementUnit && (
-        <AdvancementModal
-          unit={pendingAdvancementUnit}
-          options={pendingAdvancement.options}
-          onSelect={handleSelectAdvancement}
-        />
-      )}
+      {/* Lv5+ Gold Branching Promotion Modal */}
+      {(() => {
+        const activePromoUnit = promotingUnitId
+          ? (gameState.units.find((u) => u.id === promotingUnitId) ?? null)
+          : showAdvancementModal && pendingAdvancementUnit
+            ? pendingAdvancementUnit
+            : null;
+        if (!activePromoUnit) return null;
+        const promoOptions = promotingUnitId
+          ? getUnitPromotionOptions(activePromoUnit)
+          : (pendingAdvancement?.options ?? []);
+        if (promoOptions.length === 0) return null;
+        return (
+          <AdvancementModal
+            unit={activePromoUnit}
+            options={promoOptions}
+            goldCost={getPromotionCost(activePromoUnit)}
+            onSelect={handleSelectAdvancement}
+            onCancel={() => setPromotingUnitId(null)}
+          />
+        );
+      })()}
       {/* Unit Codex / Encyclopedia Modal */}
       {showCodexModal && (
         <UnitCodexModal
