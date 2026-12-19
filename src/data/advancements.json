@@ -315,7 +315,7 @@
     "name": "雙頭食人魔",
     "race": "ogre",
     "unique": true,
-    "specialSummary": "巨魔族專屬進化：升級時自動變身，從戰士／法師／牧師技能池隨機疊加 3 種職業技能",
+    "specialSummary": "食人魔（Ogre）專屬進化：升級時自動變身，從戰士／法師／牧師技能池隨機疊加 3 種職業技能",
     "level": 2,
     "cost": 36,
     "alignment": "neutral",

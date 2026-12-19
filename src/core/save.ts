@@ -287,6 +287,13 @@ function validateGameState(raw: unknown): raw is GameState {
     if (!isInBounds({ col: u.position.col, row: u.position.row }, bounds)) {
       return false;
     }
+    if (
+      u.affinityRaces !== undefined &&
+      (!Array.isArray(u.affinityRaces) ||
+        !u.affinityRaces.every((r) => typeof r === 'string' && VALID_RACES.has(r)))
+    ) {
+      return false;
+    }
   }
 
   // Validate optional fallenUnits array (backward-compatible with older v1 saves)
@@ -390,6 +397,17 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       : {}),
     ...(state.buildingHp !== undefined
       ? { buildingHp: normalizeRecord<number>(state.buildingHp) }
+      : {}),
+    ...(typeof state.customMapName === 'string' && state.customMapName.trim()
+      ? { customMapName: state.customMapName.trim() }
+      : {}),
+    ...(typeof state.fogOfWar === 'boolean' ? { fogOfWar: state.fogOfWar } : {}),
+    ...(isRecord(state.exploredHexes)
+      ? {
+          exploredHexes: normalizeRecord<readonly string[]>(state.exploredHexes) as Readonly<
+            Partial<Record<PlayableFactionId, readonly string[]>>
+          >,
+        }
       : {}),
     units: state.units as readonly GameUnit[],
     fallenUnits: Array.isArray(state.fallenUnits)

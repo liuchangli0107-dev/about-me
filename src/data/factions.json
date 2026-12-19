@@ -177,7 +177,7 @@
     },
     "ogre": {
       "id": "ogre",
-      "name": "巨魔族",
+      "name": "食人魔",
       "camp": "neutral",
       "traitSummary": "雙頭覺醒（丘陵消耗 1、草地閃避 50%；升級變身雙頭食人魔並隨機疊加 3 種技能；可招降野怪「森林巨魔狂戰士」）",
       "terrainOverrides": {
@@ -380,11 +380,11 @@
     },
     "ogre": {
       "id": "ogre",
-      "name": "巨魔族",
+      "name": "食人魔（Ogre）",
       "camp": "neutral",
       "raceId": "ogre",
       "alignment": "neutral",
-      "description": "中立遠古食人魔部族，專精戰士、法師、牧師三職業；升級覺醒變身為「雙頭食人魔」並隨機疊加 3 項技能，且可招降相鄰的野怪「森林巨魔狂戰士」。",
+      "description": "中立遠古食人魔（Ogre）部族，專精戰士、法師、牧師三職業；升級覺醒變身為「雙頭食人魔」並隨機疊加 3 項技能，且可招降相鄰的野怪「森林巨魔狂戰士」。",
       "recruitIds": ["warrior", "mage", "priest"],
       "starterIds": ["warrior", "mage", "priest"],
       "heroId": "hero-ogre"

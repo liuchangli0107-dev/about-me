@@ -3,10 +3,11 @@
  * (Strictly no DOM / window / document / Canvas dependencies)
  */
 
-import { getLeadershipBonus, predictCombat } from './combat';
+import { getHybridAffinityBonus, getLeadershipBonus, predictCombat } from './combat';
 import {
+  FACTION_PRESETS,
   canAiAttackTarget,
-  getRacialHatred,
+  getEffectiveUnitHatred,
   getUnitTerrainDefense,
 } from './factions';
 import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
@@ -18,15 +19,19 @@ import {
   attackBuilding,
   attackUnit,
   canPromoteUnit,
+  canSubjugateCreep,
   computeReachableForUnit,
   endTurn,
   getBuildingHp,
+  getEffectiveRecruitCost,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
   getUnitPromotionOptions,
+  hasParentRaceAffinity,
   isSiegeableBuilding,
   moveUnit,
   recruitUnit,
+  subjugateCreep,
   type GameState,
   type GameUnit,
 } from './state';
@@ -100,11 +105,17 @@ function scoreAttackCandidate(
   const weapon =
     attacker.weapons.find((w) => w.id === weaponId) ?? attacker.weapons[0];
   const atkTerrain = getTerrainAt(state.map, dest) ?? TERRAINS.grassland;
-  const atkDefense = getUnitTerrainDefense(state.map, dest, attacker.race);
+  const atkDefense = getUnitTerrainDefense(
+    state.map,
+    dest,
+    attacker.race,
+    attacker.affinityRaces,
+  );
   const defDefense = getUnitTerrainDefense(
     state.map,
     defender.position,
     defender.race,
+    defender.affinityRaces,
   );
 
   const attackerLeadershipBonus = getLeadershipBonus(
@@ -113,6 +124,16 @@ function scoreAttackCandidate(
     state.units,
   );
   const defenderLeadershipBonus = getLeadershipBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+  const attackerAffinityBonus = getHybridAffinityBonus(
+    attacker,
+    dest,
+    state.units,
+  );
+  const defenderAffinityBonus = getHybridAffinityBonus(
     defender,
     defender.position,
     state.units,
@@ -127,6 +148,8 @@ function scoreAttackCandidate(
     timeOfDay: state.timeOfDay,
     attackerLeadershipBonus,
     defenderLeadershipBonus,
+    attackerAffinityBonus,
+    defenderAffinityBonus,
   });
 
   const expectedDamageScore = pred.attacker.expectedEffectiveDamage * 3.0;
@@ -167,8 +190,8 @@ function scoreAttackCandidate(
       : 35
     : 0;
 
-  // 種族仇恨值加成：仇恨越高越優先集火（0..100 -> -22.5 .. +22.5）
-  const hatred = getRacialHatred(attacker.race, defender.race, state.racialHatred);
+  // 種族仇恨值加成（含混血英雄對原混血種族仇恨減半親和）：0..100 -> -22.5 .. +22.5
+  const hatred = getEffectiveUnitHatred(attacker, defender, state.racialHatred);
   const hatredBonus = (hatred - 50) * 0.45;
 
   return (
@@ -234,8 +257,13 @@ function scoreMoveCandidate(
     }
   }
 
-  // 4. Favor higher-defense terrain (accounting for racial affinity like Elf Forest / Dwarf Hills)
-  const effectiveDefense = getUnitTerrainDefense(state.map, dest, unit.race);
+  // 4. Favor higher-defense terrain (accounting for racial & hybrid affinity)
+  const effectiveDefense = getUnitTerrainDefense(
+    state.map,
+    dest,
+    unit.race,
+    unit.affinityRaces,
+  );
   score += effectiveDefense * 0.18;
 
   // 5. Small nudge to avoid idling when not healing
@@ -425,6 +453,23 @@ export function stepAiUnit(
   unitId: string,
   injectedRng?: Rng,
 ): AiStepResult {
+  const actingUnit = state.units.find((u) => u.id === unitId);
+  if (actingUnit && actingUnit.faction === state.activeFaction && !actingUnit.hasAttacked) {
+    // AI 食人魔或雷克薩若緊鄰可招降的「森林巨魔狂戰士」，優先直接招降入隊！
+    const subjugatable = state.units.find((u) =>
+      canSubjugateCreep(state, actingUnit, u),
+    );
+    if (subjugatable) {
+      const subRes = subjugateCreep(state, actingUnit.id, subjugatable.id);
+      if (subRes.subjugated) {
+        return {
+          state: subRes.state,
+          action: { kind: 'wait', unitId: actingUnit.id, score: 120 },
+        };
+      }
+    }
+  }
+
   const action = chooseBestUnitAction(state, unitId);
   if (!action || action.kind === 'wait' || action.kind === 'recruit') {
     return { state, action };
@@ -501,24 +546,46 @@ export function stepAiRecruit(state: GameState): AiStepResult {
   }
 
   const gold = state.gold[faction];
-  const recruitIds = getRecruitableUnitIds(state, faction);
-  const affordable = recruitIds.filter(
-    (id) => UNIT_TEMPLATES[id].cost <= gold,
+  const factionRaceId = FACTION_PRESETS[state.factions[faction]].raceId;
+  const hasAliveRacialHero = state.units.some(
+    (u) => u.faction === faction && u.isHero && !u.isHybridHero && u.hp > 0,
   );
+  const livingHybridIds = new Set(
+    state.units.filter((u) => u.isHybridHero && u.hp > 0).map((u) => u.typeId),
+  );
+  const ownUnitCount = state.units.filter((u) => u.faction === faction && u.hp > 0).length;
+
+  const recruitIds = getRecruitableUnitIds(state, faction);
+  const affordable = recruitIds.filter((id) => {
+    const tpl = UNIT_TEMPLATES[id];
+    if (!tpl) return false;
+    if (tpl.isHybridHero) {
+      if (livingHybridIds.has(id)) return false;
+      // 非親和混血英雄僅在己方已有足夠基礎部隊時才考慮招募
+      if (!hasParentRaceAffinity(tpl, factionRaceId) && ownUnitCount < 4) {
+        return false;
+      }
+    } else if (tpl.isHero && hasAliveRacialHero) {
+      return false;
+    }
+    return getEffectiveRecruitCost(id, factionRaceId) <= gold;
+  });
   if (affordable.length === 0) {
     return { state, action: null };
   }
 
-  // Pick the affordable unit type with the lowest current count for balanced army
+  // Pick the affordable unit type with the lowest current count (with affinity hybrid hero bonus)
   const counts = new Map<string, number>();
   for (const u of state.units) {
     if (u.faction === faction) {
       counts.set(u.typeId, (counts.get(u.typeId) ?? 0) + 1);
     }
   }
-  const chosenType = [...affordable].sort(
-    (a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0),
-  )[0];
+  const chosenType = [...affordable].sort((a, b) => {
+    const aPriority = hasParentRaceAffinity(UNIT_TEMPLATES[a], factionRaceId) ? -0.5 : 0;
+    const bPriority = hasParentRaceAffinity(UNIT_TEMPLATES[b], factionRaceId) ? -0.5 : 0;
+    return (counts.get(a) ?? 0) + aPriority - ((counts.get(b) ?? 0) + bPriority);
+  })[0];
 
   // Pick the empty castle hex closest to enemies
   const enemies = state.units.filter((u) => u.faction !== faction);

@@ -12,7 +12,7 @@ import type { PathUnit } from './pathfinding';
 import type { Rng } from './rng';
 
 export type WeaponRange = 'melee' | 'ranged';
-export type DamageType = 'blade' | 'pierce' | 'impact' | 'fire';
+export type DamageType = 'blade' | 'pierce' | 'impact' | 'fire' | 'cold';
 export type WeaponSpecial =
   | 'magical'
   | 'marksman'
@@ -59,12 +59,15 @@ export interface CombatUnit extends PathUnit {
   readonly hp: number;
   readonly maxHp: number;
   readonly hasAttacked: boolean;
+  readonly isHybridHero?: boolean;
   readonly weapons: readonly Weapon[];
   readonly resistances?: ResistanceMap;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
   readonly slowed?: boolean;
 }
+
+export const HYBRID_AFFINITY_DAMAGE_BONUS = 15;
 
 export interface CombatSidePrediction {
   readonly canStrike: boolean;
@@ -79,6 +82,8 @@ export interface CombatSidePrediction {
   readonly timeOfDayBonus: number;
   /** Leadership aura percentage bonus from an adjacent higher-level leader (0, 25, 50...) */
   readonly leadershipBonus: number;
+  /** Hybrid bloodline affinity percentage bonus when fighting adjacent to a parent-race ally (0 or 15) */
+  readonly affinityBonus: number;
   /** Target resistance percentage against this weapon's damage type */
   readonly targetResistance: number;
   /** Raw expected total damage = damagePerStrike * strikes * (hitChance / 100) */
@@ -239,7 +244,53 @@ export function getLeadershipBonus(
 }
 
 /**
- * Compute modified damage per strike after Time of Day, Leadership, target resistance,
+ * Compute hybrid bloodline affinity bonus (%) for a unit at `unitPosition`:
+ * When an independent Hybrid Hero fights adjacent (distance 1) to a living friendly unit
+ * of one of its parent `affinityRaces` (or vice versa), both gain +15% damage resonance.
+ */
+export function getHybridAffinityBonus(
+  unit: CombatUnit,
+  unitPosition: OffsetCoord,
+  allUnits: readonly CombatUnit[],
+): number {
+  const unitIsHybrid = Boolean(unit.isHybridHero && unit.affinityRaces?.length);
+  for (const other of allUnits) {
+    if (
+      other.id === unit.id ||
+      other.faction !== unit.faction ||
+      other.hp <= 0 ||
+      hexDistance(other.position, unitPosition) !== 1
+    ) {
+      continue;
+    }
+    const otherIsHybrid = Boolean(other.isHybridHero && other.affinityRaces?.length);
+    if (
+      unitIsHybrid &&
+      other.race &&
+      unit.affinityRaces!.includes(other.race)
+    ) {
+      return HYBRID_AFFINITY_DAMAGE_BONUS;
+    }
+    if (
+      otherIsHybrid &&
+      unit.race &&
+      other.affinityRaces!.includes(unit.race)
+    ) {
+      return HYBRID_AFFINITY_DAMAGE_BONUS;
+    }
+    if (
+      unitIsHybrid &&
+      otherIsHybrid &&
+      unit.affinityRaces!.some((r) => other.affinityRaces!.includes(r))
+    ) {
+      return HYBRID_AFFINITY_DAMAGE_BONUS;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Compute modified damage per strike after Time of Day, Leadership, Hybrid Affinity, target resistance,
  * and Slowed penalty (halved damage rounded down, minimum 1).
  * Minimum 1 damage if baseDamage > 0.
  */
@@ -250,12 +301,13 @@ export function calculateModifiedDamage(
   targetResistance = 0,
   leadershipBonus = 0,
   isSlowed = false,
+  affinityBonus = 0,
 ): number {
   if (baseDamage <= 0) {
     return 0;
   }
   const todBonus = getTimeOfDayBonus(alignment, timeOfDay);
-  const offenseMultiplier = (100 + todBonus + leadershipBonus) / 100;
+  const offenseMultiplier = (100 + todBonus + leadershipBonus + affinityBonus) / 100;
   const resistanceMultiplier = (100 - targetResistance) / 100;
   const scaled = Math.round(baseDamage * offenseMultiplier * resistanceMultiplier);
   const finalDamage = isSlowed ? Math.floor(scaled / 2) : scaled;
@@ -402,6 +454,8 @@ export interface PredictCombatParams {
   readonly timeOfDay: TimeOfDay;
   readonly attackerLeadershipBonus?: number;
   readonly defenderLeadershipBonus?: number;
+  readonly attackerAffinityBonus?: number;
+  readonly defenderAffinityBonus?: number;
 }
 
 /**
@@ -418,6 +472,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     timeOfDay,
     attackerLeadershipBonus = 0,
     defenderLeadershipBonus = 0,
+    attackerAffinityBonus = 0,
+    defenderAffinityBonus = 0,
   } = params;
 
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
@@ -431,6 +487,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     defResVsAtk,
     attackerLeadershipBonus,
     Boolean(attacker.slowed),
+    attackerAffinityBonus,
   );
   const atkHitChance = calculateEffectiveHitChance(
     defenderDefense,
@@ -453,6 +510,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         atkResVsDef,
         defenderLeadershipBonus,
         Boolean(defender.slowed),
+        defenderAffinityBonus,
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
@@ -493,6 +551,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       targetDefense: defenderDefense,
       timeOfDayBonus: atkTodBonus,
       leadershipBonus: attackerLeadershipBonus,
+      affinityBonus: attackerAffinityBonus,
       targetResistance: defResVsAtk,
       expectedTotalDamage: atkRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToDefender,
@@ -507,6 +566,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       targetDefense: attackerDefense,
       timeOfDayBonus: defTodBonus,
       leadershipBonus: defenderLeadershipBonus,
+      affinityBonus: defenderAffinityBonus,
       targetResistance: atkResVsDef,
       expectedTotalDamage: defRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToAttacker,
@@ -559,6 +619,7 @@ export function resolveCombat(
           prediction.attacker.targetResistance,
           prediction.attacker.leadershipBonus,
           true,
+          prediction.attacker.affinityBonus,
         )
       : 0;
   const defDamageSlowed =
@@ -570,6 +631,7 @@ export function resolveCombat(
           prediction.defender.targetResistance,
           prediction.defender.leadershipBonus,
           true,
+          prediction.defender.affinityBonus,
         )
       : 0;
 

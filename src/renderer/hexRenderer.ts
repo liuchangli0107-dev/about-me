@@ -1,3 +1,4 @@
+import type { FactionFogView } from '../core/fog';
 import {
   getHexCorners,
   hexDistance,
@@ -15,6 +16,11 @@ import {
 } from '../core/map';
 import type { FactionId, ReachableNode } from '../core/pathfinding';
 import type { GameUnit } from '../core/state';
+import {
+  getAnimatedUnitCenter,
+  type BattleAnimationSnapshot,
+  type FloatingText,
+} from './animations';
 import type { CameraState } from './camera';
 
 export interface HexRenderOptions {
@@ -34,7 +40,11 @@ export interface HexRenderOptions {
   readonly reachable?: ReadonlyMap<string, ReachableNode>;
   readonly enemyZocHexes?: ReadonlySet<string>;
   readonly attackableUnitIds?: ReadonlySet<string>;
+  readonly hoveredEnemyThreatHexes?: ReadonlySet<string> | null;
+  readonly promotableUnitIds?: ReadonlySet<string>;
   readonly previewPath?: readonly OffsetCoord[] | null;
+  readonly fogOfWar?: FactionFogView | null;
+  readonly animations?: BattleAnimationSnapshot | null;
 }
 
 const FACTION_COLORS: Readonly<
@@ -275,6 +285,28 @@ function drawTerrainEmblem(
   ctx.restore();
 }
 
+function drawMiniBadge(
+  ctx: CanvasRenderingContext2D,
+  bx: number,
+  by: number,
+  label: string,
+  fill: string,
+  stroke: string,
+  textColor: string,
+  fontSize = 8,
+): void {
+  ctx.beginPath();
+  ctx.arc(bx, by, 5, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = textColor;
+  ctx.font = `700 ${fontSize}px ui-monospace, monospace`;
+  ctx.fillText(label, bx, by + 0.5);
+}
+
 function drawUnitToken(
   ctx: CanvasRenderingContext2D,
   unit: GameUnit,
@@ -284,6 +316,7 @@ function drawUnitToken(
   activeFaction: FactionId,
   isSelected: boolean,
   isAttackable: boolean,
+  isPromotable: boolean,
 ): void {
   const radius = size * 0.44;
   const sideColor = FACTION_COLORS[unit.faction];
@@ -292,14 +325,34 @@ function drawUnitToken(
 
   ctx.save();
 
-  // Hero golden crown outer halo (extra dramatic crimson-gold aura for Dragon Boss!)
+  // Tactile tabletop drop shadow beneath token
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + radius * 0.22, radius * 0.96, radius * 0.88, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+  ctx.fill();
+
+  // Hero golden crown outer halo (extra dramatic crimson-gold for Dragon Boss, dual cyan-gold for Hybrid Heroes!)
   if (unit.isHero) {
     ctx.beginPath();
     ctx.arc(cx, cy, radius + 2.5, 0, Math.PI * 2);
     ctx.strokeStyle =
-      unit.typeId === 'hero-creep-dragon' ? '#f43f5e' : '#fbbf24';
-    ctx.lineWidth = unit.typeId === 'hero-creep-dragon' ? 3 : 2.2;
+      unit.typeId === 'hero-creep-dragon'
+        ? '#f43f5e'
+        : unit.isHybridHero
+          ? '#22d3ee'
+          : '#fbbf24';
+    ctx.lineWidth = unit.typeId === 'hero-creep-dragon' ? 3 : 2.3;
     ctx.stroke();
+
+    if (unit.isHybridHero) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + 4.3, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
 
   // Selection or attackable halo
@@ -319,13 +372,24 @@ function drawUnitToken(
     ctx.setLineDash([]);
   }
 
-  // Main unit disc
+  // Main unit disc with subtle 3D radial highlight
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   if (isExhausted) {
     ctx.fillStyle = '#334155';
   } else {
-    ctx.fillStyle = sideColor.fill;
+    const grad = ctx.createRadialGradient(
+      cx - radius * 0.32,
+      cy - radius * 0.34,
+      radius * 0.12,
+      cx,
+      cy,
+      radius,
+    );
+    grad.addColorStop(0, sideColor.flag);
+    grad.addColorStop(0.55, sideColor.fill);
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
   }
   ctx.fill();
   ctx.lineWidth = isTurnOwner && !isExhausted ? 2.2 : 1.5;
@@ -389,6 +453,10 @@ function drawUnitToken(
     'hero-dragonkin': '龍后',
     'hero-creep-chieftain': '霍格',
     'hero-creep-dragon': '巨龍',
+    'hero-hybrid-rexxar': '雷克',
+    'hero-hybrid-garona': '迦羅',
+    'hero-hybrid-arator': '阿拉',
+    'hero-hybrid-medan': '麥德',
     'affliction-warlock': '痛術',
     'destruction-warlock': '毀術',
     'restoration-druid': '恢德',
@@ -450,21 +518,19 @@ function drawUnitToken(
   ctx.fillStyle = '#a78bfa';
   ctx.fillRect(barX, barY + hpH + 1, barW * xpRatio, xpH);
 
-  // Healer (+) badge or Poisoned (☠) badge on bottom-left / bottom-right
+  // Multi-badge rim layout: stack active status & passive icons cleanly so none hide each other
+  const leftBadges: Array<{
+    label: string;
+    fill: string;
+    stroke: string;
+    text: string;
+    fontSize?: number;
+  }> = [];
+
   if (unit.poisoned) {
-    const px = cx - radius * 0.78;
-    const py = cy + radius * 0.25;
-    ctx.beginPath();
-    ctx.arc(px, py, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#14532d';
-    ctx.fill();
-    ctx.strokeStyle = '#84cc16';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#bef264';
-    ctx.font = '700 8px ui-monospace, monospace';
-    ctx.fillText('毒', px, py + 0.5);
-  } else if (
+    leftBadges.push({ label: '毒', fill: '#14532d', stroke: '#84cc16', text: '#bef264' });
+  }
+  if (
     unit.abilities?.some(
       (ab) =>
         ab === 'heals' ||
@@ -474,65 +540,67 @@ function drawUnitToken(
         ab === 'cures',
     )
   ) {
-    const hx = cx - radius * 0.78;
-    const hy = cy + radius * 0.25;
-    ctx.beginPath();
-    ctx.arc(hx, hy, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#064e3b';
-    ctx.fill();
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#a7f3d0';
-    ctx.font = '700 9px ui-monospace, monospace';
-    ctx.fillText('+', hx, hy + 0.5);
-  } else if (unit.abilities?.includes('leadership')) {
-    const lx = cx - radius * 0.78;
-    const ly = cy + radius * 0.25;
-    ctx.beginPath();
-    ctx.arc(lx, ly, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#78350f';
-    ctx.fill();
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#fef08a';
-    ctx.font = '700 8px ui-monospace, monospace';
-    ctx.fillText('領', lx, ly + 0.5);
-  } else if (unit.abilities?.includes('skirmisher')) {
-    const sx = cx - radius * 0.78;
-    const sy = cy + radius * 0.25;
-    ctx.beginPath();
-    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#312e81';
-    ctx.fill();
-    ctx.strokeStyle = '#818cf8';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#e0e7ff';
-    ctx.font = '700 8px ui-monospace, monospace';
-    ctx.fillText('游', sx, sy + 0.5);
+    leftBadges.push({ label: '+', fill: '#064e3b', stroke: '#34d399', text: '#a7f3d0', fontSize: 9 });
+  }
+  if (unit.abilities?.includes('leadership')) {
+    leftBadges.push({ label: '領', fill: '#78350f', stroke: '#fbbf24', text: '#fef08a' });
+  }
+  if (unit.abilities?.includes('skirmisher')) {
+    leftBadges.push({ label: '游', fill: '#312e81', stroke: '#818cf8', text: '#e0e7ff' });
   }
 
+  leftBadges.slice(0, 3).forEach((badge, idx) => {
+    const bx = cx - radius * 0.82;
+    const by = cy + radius * 0.28 - idx * 9.5;
+    drawMiniBadge(ctx, bx, by, badge.label, badge.fill, badge.stroke, badge.text, badge.fontSize);
+  });
+
   if (unit.slowed) {
-    const slx = cx + radius * 0.78;
-    const sly = cy + radius * 0.25;
-    ctx.beginPath();
-    ctx.arc(slx, sly, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#0c4a6e';
-    ctx.fill();
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#bae6fd';
-    ctx.font = '700 8px ui-monospace, monospace';
-    ctx.fillText('緩', slx, sly + 0.5);
+    drawMiniBadge(ctx, cx + radius * 0.82, cy + radius * 0.28, '緩', '#0c4a6e', '#38bdf8', '#bae6fd');
+  }
+
+  // Lv5+ Gold Promotion ready badge at top-center
+  if (isPromotable && !isAttackable) {
+    drawMiniBadge(ctx, cx, cy - radius * 0.92, '↑', '#92400e', '#fde047', '#fef08a', 9);
   }
 
   if (isAttackable) {
     ctx.fillStyle = '#fecdd3';
     ctx.font = `700 ${Math.max(8, Math.round(size * 0.21))}px ui-monospace, monospace`;
     ctx.fillText('可攻擊', cx, cy - radius - 6);
+  }
+
+  ctx.restore();
+}
+
+function drawFloatingTexts(
+  ctx: CanvasRenderingContext2D,
+  floatingTexts: readonly FloatingText[],
+  now: number,
+  hexSize: number,
+): void {
+  if (floatingTexts.length === 0) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const item of floatingTexts) {
+    const elapsed = now - item.startTime;
+    if (elapsed < 0 || elapsed >= item.durationMs) continue;
+    const progress = elapsed / item.durationMs;
+    const alpha = progress < 0.7 ? 1 : Math.max(0, 1 - (progress - 0.7) / 0.3);
+    const center = hexToPixel(item.coord, hexSize);
+    const rise = progress * hexSize * 0.95;
+    const x = center.x;
+    const y = center.y - hexSize * 0.38 + (item.offsetY ?? 0) - rise;
+
+    ctx.globalAlpha = alpha;
+    ctx.font = `800 ${Math.max(11, Math.round(hexSize * 0.34))}px system-ui, -apple-system, sans-serif`;
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+    ctx.strokeText(item.text, x, y);
+    ctx.fillStyle = item.color;
+    ctx.fillText(item.text, x, y);
   }
 
   ctx.restore();
@@ -601,11 +669,31 @@ export function renderHexGrid(
     reachable,
     enemyZocHexes,
     attackableUnitIds,
+    hoveredEnemyThreatHexes,
+    promotableUnitIds,
     previewPath,
+    fogOfWar,
+    animations,
   } = options;
 
-  const selectedUnit =
-    units.find((u) => u.id === selectedUnitId) ?? null;
+  const fogEnabled = Boolean(fogOfWar?.enabled);
+
+  // O(1) unit lookup map by hexKey (eliminates O(W*H*U) linear scans on 48x32 maps!)
+  const visibleUnitByKey = new Map<string, GameUnit>();
+  let selectedUnit: GameUnit | null = null;
+  for (const u of units) {
+    if (u.id === selectedUnitId) {
+      selectedUnit = u;
+    }
+    const k = hexKey(u.position);
+    if (
+      !fogEnabled ||
+      u.faction === fogOfWar?.viewerFaction ||
+      fogOfWar?.visibleHexes.has(k)
+    ) {
+      visibleUnitByKey.set(k, u);
+    }
+  }
 
   const activeLairs: { readonly coord: OffsetCoord; readonly radius: number }[] = [];
   if (lairTerritories) {
@@ -643,12 +731,35 @@ export function renderHexGrid(
 
       const center = hexToPixel(coord, hexSize);
       const key = hexKey(coord);
+      const isVisible = !fogEnabled || Boolean(fogOfWar?.visibleHexes.has(key));
+      const isExplored = !fogEnabled || isVisible || Boolean(fogOfWar?.exploredHexes.has(key));
+
+      // Unexplored black shroud under Fog of War: hide terrain, buildings, and units completely
+      if (!isExplored) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 0.6);
+        ctx.fillStyle = '#060b16';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+        ctx.stroke();
+
+        if (hexSize * camera.zoom >= 18) {
+          ctx.fillStyle = 'rgba(100, 116, 139, 0.35)';
+          ctx.font = `600 ${Math.max(9, Math.round(hexSize * 0.28))}px ui-monospace, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('?', center.x, center.y);
+        }
+        continue;
+      }
+
       const reachNode = reachable?.get(key);
       const isInZoc = Boolean(selectedUnit && enemyZocHexes?.has(key));
-      const unitHere = units.find((u) => hexEquals(u.position, coord));
+      const unitHere = visibleUnitByKey.get(key);
       const isAttackableHex = Boolean(
         unitHere && attackableUnitIds?.has(unitHere.id),
       );
+      const isEnemyThreatHex = Boolean(hoveredEnemyThreatHexes?.has(key));
 
       traceHexPath(ctx, center.x, center.y, hexSize - 0.6);
       ctx.fillStyle = terrain.color;
@@ -805,6 +916,24 @@ export function renderHexGrid(
         ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
         ctx.fillText('+召喚', center.x, center.y + hexSize * 0.56);
       }
+
+      if (isEnemyThreatHex && !isAttackableHex) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.8);
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(251, 113, 133, 0.65)';
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Explored-but-out-of-sight soft fog shroud overlay
+      if (fogEnabled && !isVisible) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 0.6);
+        ctx.fillStyle = 'rgba(9, 15, 31, 0.56)';
+        ctx.fill();
+      }
     }
   }
 
@@ -824,9 +953,21 @@ export function renderHexGrid(
     drawPreviewPath(ctx, previewPath, hexSize, Boolean(destNode?.stoppedByZoc));
   }
 
-  // 4. Units
+  // 4. Units (respect Fog of War visibility and apply smooth movement / lunge animations)
   for (const unit of units) {
-    const center = hexToPixel(unit.position, hexSize);
+    if (
+      fogEnabled &&
+      unit.faction !== fogOfWar?.viewerFaction &&
+      !fogOfWar?.visibleHexes.has(hexKey(unit.position))
+    ) {
+      continue;
+    }
+    const center = getAnimatedUnitCenter(
+      unit.id,
+      unit.position,
+      hexSize,
+      animations,
+    );
     drawUnitToken(
       ctx,
       unit,
@@ -836,6 +977,12 @@ export function renderHexGrid(
       activeFaction,
       unit.id === selectedUnitId,
       Boolean(attackableUnitIds?.has(unit.id)),
+      Boolean(promotableUnitIds?.has(unit.id)),
     );
+  }
+
+  // 5. Floating combat / heal / level-up texts
+  if (animations && animations.floatingTexts.length > 0) {
+    drawFloatingTexts(ctx, animations.floatingTexts, animations.now, hexSize);
   }
 }

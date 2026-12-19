@@ -1,5 +1,6 @@
 import React from 'react';
 import { RACES } from '../core/factions';
+import { isUnitVisibleUnderFog, type FactionFogView } from '../core/fog';
 import { hexKey, type OffsetCoord } from '../core/hex';
 import { getTerrainAt } from '../core/map';
 import type { PlayableFactionId } from '../core/pathfinding';
@@ -19,6 +20,7 @@ interface BattleStatsPanelProps {
   readonly state: GameState;
   readonly selectedUnitId: string | null;
   readonly isAiTurn: boolean;
+  readonly fogView?: FactionFogView;
   readonly onSelectUnit: (unitId: string) => void;
   readonly onSelectBuilding?: (coord: OffsetCoord) => void;
 }
@@ -40,6 +42,7 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   state,
   selectedUnitId,
   isAiTurn,
+  fogView,
   onSelectUnit,
   onSelectBuilding,
 }) => {
@@ -69,7 +72,13 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
 
   const renderSideTable = (side: PlayableFactionId) => {
     const theme = SIDE_THEMES[side];
-    const aliveUnits = state.units.filter((u) => u.faction === side);
+    const allSideUnits = state.units.filter((u) => u.faction === side);
+    const isFogHiddenSide = Boolean(
+      fogView?.enabled && side !== fogView.viewerFaction,
+    );
+    const aliveUnits = isFogHiddenSide && fogView
+      ? allSideUnits.filter((u) => isUnitVisibleUnderFog(fogView, u))
+      : allSideUnits;
     const fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits.filter(
       (u) => u.faction === side,
     );
@@ -141,17 +150,19 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
             <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              存活 {aliveUnits.length}
+              {isFogHiddenSide ? `視野可見 ${aliveUnits.length}` : `存活 ${aliveUnits.length}`}
             </span>
             <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
               陣亡 {fallenUnits.length}
             </span>
             <span className="text-amber-300">
-              🪙 {gold}G (+{income.totalIncome})
+              {isFogHiddenSide ? '🌫️ 迷霧中' : `🪙 ${gold}G (+${income.totalIncome})`}
             </span>
-            <span className="text-slate-400">
-              {castleSummaries.length}堡({castleHexes.length}格) · {income.townCount}鎮 · {income.villageCount}村
-            </span>
+            {!isFogHiddenSide && (
+              <span className="text-slate-400">
+                {castleSummaries.length}堡({castleHexes.length}格) · {income.townCount}鎮 · {income.villageCount}村
+              </span>
+            )}
           </div>
         </div>
 
@@ -236,7 +247,9 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
           </div>
           {aliveUnits.length === 0 ? (
             <p className="text-xs text-slate-500 py-2 text-center">
-              無存活單位（全軍覆沒）
+              {isFogHiddenSide
+                ? '🌫️ 目前視野內未偵測到此勢力單位'
+                : '無存活單位（全軍覆沒）'}
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -282,11 +295,13 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                           title={
                             u.stackedSkills?.length
                               ? `雙頭疊加技能：${u.stackedSkills.join('、')}`
-                              : undefined
+                              : u.isHybridHero && u.affinityRaces?.length
+                                ? `獨立混血英雄（親和種族：${u.affinityRaces.map((r) => RACES[r].name).join(' × ')}）`
+                                : undefined
                           }
                         >
                           <span className="font-semibold text-slate-100">
-                            {u.unique ? '★' : ''}
+                            {u.isHybridHero ? '🧬' : u.isHero ? '👑' : u.unique ? '★' : ''}
                             {u.name}
                           </span>
                           <span className="ml-1 text-[10px] font-mono text-amber-300">

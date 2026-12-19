@@ -226,7 +226,7 @@
     "typeId": "forest-troll-berserker",
     "name": "森林巨魔狂戰士",
     "race": "creep",
-    "specialSummary": "精英野怪（Lv2）：領地擴張後期自巢穴現身，近戰狂暴雙斧威脅極高，可被巨魔族招降",
+    "specialSummary": "精英野怪（Lv2）：領地擴張後期自巢穴現身，近戰狂暴雙斧威脅極高，可被食人魔（Ogre）招降",
     "level": 2,
     "cost": 22,
     "alignment": "chaotic",

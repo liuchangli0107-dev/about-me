@@ -18,9 +18,12 @@ import {
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_HERO_TEMPLATE_ID,
   CREEP_LV1_TEMPLATE_IDS,
+  HYBRID_AFFINITY_COST_DISCOUNT,
+  HYBRID_HERO_TEMPLATE_IDS,
   OGRE_UPGRADE_SKILL_POOL,
   UNIT_TEMPLATES,
   getAdvancementOptions,
+  getHybridHeroesForRace,
   type UnitTemplate,
 } from '../core/state';
 
@@ -29,13 +32,14 @@ interface UnitCodexModalProps {
   readonly onClose: () => void;
 }
 
-type CodexTab = FactionPresetId | 'creeps' | 'rules';
+type CodexTab = FactionPresetId | 'hybrids' | 'creeps' | 'rules';
 
 const DAMAGE_TYPE_LABELS: Readonly<Record<DamageType, string>> = {
   blade: '斬擊',
   pierce: '穿刺',
   impact: '打擊',
   fire: '火焰',
+  cold: '寒冰',
 };
 
 function formatResistances(tpl: UnitTemplate): string {
@@ -46,6 +50,7 @@ function formatResistances(tpl: UnitTemplate): string {
     ['刺', res.pierce],
     ['擊', res.impact],
     ['火', res.fire],
+    ['冰', res.cold],
   ];
   const nonZero = entries
     .filter(([, val]) => val !== undefined && val !== 0)
@@ -227,6 +232,27 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           );
         })()}
 
+        {/* Hybrid Heroes with Affinity to this Race */}
+        {(() => {
+          const affinityHybrids = getHybridHeroesForRace(preset.raceId);
+          if (affinityHybrids.length === 0) return null;
+          return (
+            <div className="p-3.5 rounded-xl bg-cyan-950/30 border border-cyan-500/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-bold text-cyan-200">
+                  🧬 血脈親和獨立混血英雄：
+                </span>
+                <span className="text-slate-200 ml-1">
+                  {affinityHybrids.map((h) => h.name).join('、')}
+                </span>
+              </div>
+              <span className="text-[11px] text-emerald-300 font-mono">
+                招募 -{HYBRID_AFFINITY_COST_DISCOUNT}G · 相鄰戰鬥 +15% 傷害共鳴 · 不佔種族英雄名額
+              </span>
+            </div>
+          );
+        })()}
+
         {/* Ogre-exclusive Two-Headed Ogre Evolution Showcase */}
         {factionId === 'ogre' && UNIT_TEMPLATES['two-headed-ogre'] && (
           <div className="p-4 rounded-xl bg-violet-950/30 border border-violet-500/45 space-y-2.5">
@@ -240,7 +266,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-amber-300">
-                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（另可招降相鄰野怪「森林巨魔狂戰士」）
+                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（食人魔（Ogre）另可招降相鄰野怪「森林巨魔狂戰士」）
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -393,6 +419,87 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     );
   };
 
+  const renderHybridsTab = () => (
+    <div className="space-y-4">
+      <div className="p-4 rounded-xl bg-cyan-950/35 border border-cyan-500/45 space-y-1.5 text-xs">
+        <h4 className="text-sm font-extrabold text-cyan-200">
+          🧬 獨立混血英雄與原混血種族親和規則
+        </h4>
+        <p className="text-slate-300 leading-relaxed">
+          • <strong>獨立單位定位</strong>：混血英雄不隸屬單一陣營或單一種族，所有勢力皆可在己方城堡獨立召喚，<strong>不佔用該勢力的種族英雄上限</strong>；同名混血英雄全場同時限存 1 位（陣亡可重召），保留自身獨立晝夜傾向，等級上限 <strong>Lv99</strong> 且不可轉職。
+          <br />• <strong>原混血種族親和性（4 項連動）</strong>：
+          <br />1. <strong>招募優惠</strong>：原混血親和種族招募享 <strong>-{HYBRID_AFFINITY_COST_DISCOUNT}G</strong> 折扣。
+          <br />2. <strong>血脈地形天賦</strong>：自動繼承所有原混血種族中的最優移動消耗與最高地形閃避率。
+          <br />3. <strong>相鄰共鳴光環（+15%）</strong>：與相鄰 1 格的己方原混血種族單位並肩作戰時，雙方攻防皆獲得 <strong>+15% 傷害加成</strong>。
+          <br />4. <strong>外交仇恨親和</strong>：AI 面對具血脈親和的目標時仇恨值減半；具食人魔血脈的<strong>雷克薩</strong>亦可招降相鄰野怪「森林巨魔狂戰士」。
+        </p>
+      </div>
+
+      <div className="space-y-3">
+        {HYBRID_HERO_TEMPLATE_IDS.map((id) => {
+          const hero = UNIT_TEMPLATES[id];
+          if (!hero) return null;
+          const parentNames = (hero.affinityRaces ?? [])
+            .map((r) => RACES[r]?.name ?? r)
+            .join(' × ');
+          return (
+            <div
+              key={id}
+              className="p-4 rounded-xl bg-gradient-to-r from-cyan-950/40 via-slate-900 to-amber-950/30 border border-cyan-400/55 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-extrabold text-cyan-200">
+                    🧬 {hero.name}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/50">
+                    親和血脈：{parentNames}
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 text-amber-200">
+                    原價 {hero.cost}G（親和 {hero.cost - HYBRID_AFFINITY_COST_DISCOUNT}G）
+                  </span>
+                  <span className="text-xs font-mono text-slate-200">
+                    {ALIGNMENT_LABELS[hero.alignment]} · HP {hero.maxHp} · MP {hero.maxMoves}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-300">
+                  抗性：{formatResistances(hero)}
+                </span>
+              </div>
+              {hero.specialSummary && (
+                <p className="text-xs text-cyan-100/95">{hero.specialSummary}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hero.abilities?.map((ab) => (
+                  <span
+                    key={ab}
+                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/25 text-indigo-200 border border-indigo-400/40"
+                  >
+                    ✦ {UNIT_ABILITY_LABELS[ab]}
+                  </span>
+                ))}
+                {hero.weapons.map((w) => (
+                  <span
+                    key={w.id}
+                    className="px-2.5 py-0.5 rounded bg-slate-900/90 border border-cyan-500/35 text-[11px] font-mono text-slate-100"
+                  >
+                    {w.name}（{RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type] ?? w.type}）{' '}
+                    <span className="text-amber-300 font-bold">
+                      {w.damage}×{w.strikes}
+                    </span>
+                    {w.specials?.length
+                      ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                      : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   const renderCreepsTab = () => {
     const creepIds: readonly string[] = [
       CREEP_DRAGON_HERO_TEMPLATE_ID,
@@ -409,7 +516,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-slate-300 leading-relaxed">
             • <strong>不可佔領</strong>：荒野巢穴不可通行、不可攻城亦不可佔領，每座巢穴場上最多同時存活 3 隻野怪。
             <br />• <strong>定期產怪與領域擴張</strong>：第 2 回合起首次孵化野怪，之後每 3 回合領域半徑向外擴張 +1（初始 R2 → 上限 R6）；R3 起有機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R5 或第 11 回合覺醒特殊野怪英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
-            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>巨魔族</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
+            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>食人魔（Ogre）</strong>與具食人魔血脈的<strong>雷克薩</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
           </p>
         </div>
 
@@ -494,6 +601,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
             <br />• <strong>同陣營 AI 不互攻</strong>：聯盟內種族、部落內種族 AI 嚴格不互攻，並可於陣營設定自訂跨種族仇恨值（0～100）。
             <br />• <strong>鏡頭控制</strong>：支援滑鼠滾輪縮放（80%～280%）與右鍵／中鍵／Shift＋左鍵拖曳平移。
+            <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
@@ -501,7 +609,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-slate-300 leading-relaxed">
             • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ 12G 升城鎮（2 格 +3G）→ 20G 升城堡（3 格每級 +2G，最高 Lv7 每級 +1 格）；無主建築須先攻城耗盡 HP 方可佔領。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
-            <br />• <strong>種族英雄（Lv99）</strong>：17 大種族皆可於城堡召喚 1 名專屬英雄，不可轉職、最高可升至 Lv99。
+            <br />• <strong>種族與混血英雄（Lv99）</strong>：17 大種族皆可於城堡召喚 1 名專屬英雄，另有 4 位獨立混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安，不佔種族英雄名額，與原混血種族享 -4G、最優地形、相鄰 +15% 傷害與仇恨親和），皆不可轉職、最高可升至 Lv99。
           </p>
         </div>
       </div>
@@ -571,7 +679,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <div>
             <h3 className="text-lg font-bold">📖 魔獸種族、英雄與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄聯盟／部落／中立 3 大陣營共 17 大種族（含半龍人）、12 基礎兵種、24 支 Lv5 專精、19 位 Lv99 英雄與野怪巢穴生態
+              收錄聯盟／部落／中立 3 大陣營共 17 大種族（含食人魔 Ogre 與半龍人）、12 基礎兵種、24 支 Lv5 專精、23 位 Lv99 英雄（含 4 位獨立混血英雄）與野怪巢穴生態
             </p>
           </div>
           <button
@@ -614,6 +722,17 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           })}
           <button
             type="button"
+            onClick={() => setActiveTab('hybrids')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+              activeTab === 'hybrids'
+                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            🧬 混血英雄
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('creeps')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
               activeTab === 'creeps'
@@ -640,9 +759,11 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         <div className="p-6 overflow-y-auto flex-1">
           {activeTab === 'rules'
             ? renderRulesTab()
-            : activeTab === 'creeps'
-              ? renderCreepsTab()
-              : renderFactionUnits(activeTab)}
+            : activeTab === 'hybrids'
+              ? renderHybridsTab()
+              : activeTab === 'creeps'
+                ? renderCreepsTab()
+                : renderFactionUnits(activeTab)}
         </div>
 
         {/* Footer */}

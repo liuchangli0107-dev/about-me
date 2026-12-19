@@ -77,6 +77,8 @@ export interface PathUnit {
   readonly name: string;
   readonly faction: FactionId;
   readonly race?: RaceId;
+  /** Parent races for independent Hybrid Heroes (used for combined terrain affinity). */
+  readonly affinityRaces?: readonly RaceId[];
   /** Level 0 units do NOT exert Zone of Control (Wesnoth rule). */
   readonly level: number;
   readonly position: OffsetCoord;
@@ -233,7 +235,7 @@ export function computeReachableHexes(
         continue;
       }
 
-      const terrainCost = getUnitMoveCost(map, next, unit.race);
+      const terrainCost = getUnitMoveCost(map, next, unit.race, unit.affinityRaces);
       if (!Number.isFinite(terrainCost) || current.remainingMoves < terrainCost) {
         continue;
       }

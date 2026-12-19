@@ -21,6 +21,8 @@ interface CombatModalProps {
   readonly defenderDefense?: number;
   readonly attackerLeadershipBonus?: number;
   readonly defenderLeadershipBonus?: number;
+  readonly attackerAffinityBonus?: number;
+  readonly defenderAffinityBonus?: number;
   readonly timeOfDay: TimeOfDay;
   readonly selectedWeaponId: string;
   readonly onSelectWeapon: (weaponId: string) => void;
@@ -43,6 +45,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
   defenderDefense,
   attackerLeadershipBonus = 0,
   defenderLeadershipBonus = 0,
+  attackerAffinityBonus = 0,
+  defenderAffinityBonus = 0,
   timeOfDay,
   selectedWeaponId,
   onSelectWeapon,
@@ -51,8 +55,16 @@ const CombatModal: React.FC<CombatModalProps> = ({
 }) => {
   const effectiveAtkDef = attackerDefense ?? attackerTerrain.defense;
   const effectiveDefDef = defenderDefense ?? defenderTerrain.defense;
-  const atkRaceLabel = attacker.race ? RACES[attacker.race].name : '';
-  const defRaceLabel = defender.race ? RACES[defender.race].name : '';
+  const atkRaceLabel = attacker.isHybridHero && attacker.affinityRaces?.length
+    ? `混血(${attacker.affinityRaces.map((r) => RACES[r].name).join('×')})`
+    : attacker.race
+      ? RACES[attacker.race].name
+      : '';
+  const defRaceLabel = defender.isHybridHero && defender.affinityRaces?.length
+    ? `混血(${defender.affinityRaces.map((r) => RACES[r].name).join('×')})`
+    : defender.race
+      ? RACES[defender.race].name
+      : '';
 
   const activeWeapon =
     attacker.weapons.find((w) => w.id === selectedWeaponId) ??
@@ -67,6 +79,8 @@ const CombatModal: React.FC<CombatModalProps> = ({
     timeOfDay,
     attackerLeadershipBonus,
     defenderLeadershipBonus,
+    attackerAffinityBonus,
+    defenderAffinityBonus,
   });
 
   useEffect(() => {
@@ -175,6 +189,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                       (領袖 +{prediction.attacker.leadershipBonus}%)
                     </span>
                   )}
+                  {prediction.attacker.affinityBonus > 0 && (
+                    <span className="ml-1 text-cyan-300 font-bold">
+                      (親和 +{prediction.attacker.affinityBonus}%)
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -231,6 +250,11 @@ const CombatModal: React.FC<CombatModalProps> = ({
                     {prediction.defender.leadershipBonus > 0 && (
                       <span className="ml-1 text-amber-300 font-bold">
                         (領袖 +{prediction.defender.leadershipBonus}%)
+                      </span>
+                    )}
+                    {prediction.defender.affinityBonus > 0 && (
+                      <span className="ml-1 text-cyan-300 font-bold">
+                        (親和 +{prediction.defender.affinityBonus}%)
                       </span>
                     )}
                   </span>

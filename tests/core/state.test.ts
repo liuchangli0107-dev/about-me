@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HYBRID_AFFINITY_DAMAGE_BONUS,
+  getHybridAffinityBonus,
+  predictCombat,
+} from '../../src/core/combat';
+import {
   CAMPS,
   FACTION_PRESETS,
   FACTION_PRESET_IDS,
+  RACES,
+  getEffectiveUnitHatred,
   getFactionsByCamp,
+  getRacialHatred,
   getUnitMoveCost,
   getUnitTerrainDefense,
 } from '../../src/core/factions';
@@ -26,6 +34,8 @@ import {
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
+  HYBRID_AFFINITY_COST_DISCOUNT,
+  HYBRID_HERO_TEMPLATE_IDS,
   LAIR_INITIAL_TERRITORY_RADIUS,
   LAIR_SPAWN_INTERVAL,
   LEVEL_UP_DAMAGE_BONUS,
@@ -63,6 +73,8 @@ import {
   getBuildingUpgradeInfo,
   getCastleKeepAndLevel,
   getCastleUpgradeCost,
+  getEffectiveRecruitCost,
+  getHybridHeroesForRace,
   getFactionIncome,
   getLairCoords,
   getOwnedCastleCluster,
@@ -76,6 +88,7 @@ import {
   subjugateCreep,
   undoLastAction,
   upgradeBuilding,
+  waitUnit,
   type GameState,
 } from '../../src/core/state';
 
@@ -1483,5 +1496,183 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     }
     expect(maxGnoll.level).toBe(MAX_UNIT_LEVEL);
     expect(maxDragon.level).toBe(MAX_HERO_LEVEL);
+  });
+
+  it('renames ogre to 食人魔（Ogre） and adds 4 independent hybrid heroes with parent-race affinity', () => {
+    // 1. Ogre naming update
+    expect(RACES.ogre.name).toBe('食人魔');
+    expect(FACTION_PRESETS.ogre.name).toBe('食人魔（Ogre）');
+
+    // 2. All 4 independent hybrid heroes exist with expected bloodlines, Lv99 cap, and unpromotable
+    expect(HYBRID_HERO_TEMPLATE_IDS).toEqual([
+      'hero-hybrid-rexxar',
+      'hero-hybrid-garona',
+      'hero-hybrid-arator',
+      'hero-hybrid-medan',
+    ]);
+    const rexxarTpl = UNIT_TEMPLATES['hero-hybrid-rexxar'];
+    const garonaTpl = UNIT_TEMPLATES['hero-hybrid-garona'];
+    const aratorTpl = UNIT_TEMPLATES['hero-hybrid-arator'];
+    const medanTpl = UNIT_TEMPLATES['hero-hybrid-medan'];
+    expect(rexxarTpl.name).toBe('雷克薩');
+    expect(rexxarTpl.affinityRaces).toEqual(['orc', 'ogre']);
+    expect(garonaTpl.name).toBe('迦羅娜');
+    expect(garonaTpl.affinityRaces).toEqual(['orc', 'draenei']);
+    expect(aratorTpl.name).toBe('阿拉托爾');
+    expect(aratorTpl.affinityRaces).toEqual(['human', 'blood-elf']);
+    expect(medanTpl.name).toBe('麥德安');
+    expect(medanTpl.affinityRaces).toEqual(['human', 'orc', 'draenei']);
+
+    for (const id of HYBRID_HERO_TEMPLATE_IDS) {
+      const tpl = UNIT_TEMPLATES[id];
+      expect(tpl.isHero).toBe(true);
+      expect(tpl.isHybridHero).toBe(true);
+      const u = createGameUnit(`test-${id}`, id, 'player', { col: 0, row: 0 });
+      expect(getUnitMaxLevel(u)).toBe(MAX_HERO_LEVEL);
+      expect(getUnitPromotionOptions(u)).toEqual([]);
+    }
+    expect(getHybridHeroesForRace('ogre').map((h) => h.typeId)).toEqual(['hero-hybrid-rexxar']);
+    expect(getHybridHeroesForRace('orc').map((h) => h.typeId)).toEqual([
+      'hero-hybrid-rexxar',
+      'hero-hybrid-garona',
+      'hero-hybrid-medan',
+    ]);
+
+    // 3. Independent recruitment: coexists with racial hero, globally unique while alive, -4G discount for parent races
+    expect(getEffectiveRecruitCost('hero-hybrid-rexxar', 'ogre')).toBe(
+      rexxarTpl.cost - HYBRID_AFFINITY_COST_DISCOUNT,
+    );
+    expect(getEffectiveRecruitCost('hero-hybrid-rexxar', 'human')).toBe(rexxarTpl.cost);
+
+    const castleMap = createMapFromAscii([
+      'CCCG',
+      'GGGG',
+      'GGCC',
+    ]);
+    const baseState = makeTestState({
+      map: castleMap,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'orc' },
+      castleOwners: {
+        '0,0': 'player',
+        '1,0': 'player',
+        '2,0': 'player',
+        '2,2': 'enemy',
+        '3,2': 'enemy',
+      },
+      gold: createGoldMap({ player: 120, enemy: 120 }),
+      units: [
+        createGameUnit('p-init', 'warrior', 'player', { col: 0, row: 1 }, { race: 'ogre' }),
+        createGameUnit('e-init', 'warrior', 'enemy', { col: 1, row: 2 }, { race: 'orc' }),
+      ],
+    });
+
+    // Ogre recruits its racial hero AND independent Rexxar on the same turn without conflict!
+    const recRacial = recruitUnit(baseState, 'hero-ogre', { col: 0, row: 0 });
+    expect(recRacial.recruitedUnit?.typeId).toBe('hero-ogre');
+    const recRexxar = recruitUnit(recRacial.state, 'hero-hybrid-rexxar', { col: 1, row: 0 });
+    expect(recRexxar.recruitedUnit?.typeId).toBe('hero-hybrid-rexxar');
+    expect(recRexxar.recruitedUnit?.isHybridHero).toBe(true);
+    expect(recRexxar.recruitedUnit?.affinityRaces).toEqual(['orc', 'ogre']);
+    expect(recRexxar.recruitedUnit?.alignment).toBe('neutral');
+    // Discounted cost applied (-4G)
+    expect(recRexxar.state.gold.player).toBe(
+      recRacial.state.gold.player - (rexxarTpl.cost - HYBRID_AFFINITY_COST_DISCOUNT),
+    );
+    // Global uniqueness: enemy cannot recruit a second living Rexxar
+    const enemyTurnState: GameState = { ...recRexxar.state, activeFaction: 'enemy' };
+    const dupRexxar = recruitUnit(enemyTurnState, 'hero-hybrid-rexxar', { col: 2, row: 2 });
+    expect(dupRexxar.recruitedUnit).toBeNull();
+    expect(dupRexxar.error).toContain('雷克薩');
+
+    // 4. Combined parent-race terrain affinity (Med'an inherits Human grassland 50%, Orc hills cost 1 / def 65%, Draenei river cost 2)
+    const multiTerrainMap = createMapFromAscii(['GHR']);
+    expect(getUnitTerrainDefense(multiTerrainMap, { col: 0, row: 0 }, medanTpl.race, medanTpl.affinityRaces)).toBe(50);
+    expect(getUnitMoveCost(multiTerrainMap, { col: 1, row: 0 }, medanTpl.race, medanTpl.affinityRaces)).toBe(1);
+    expect(getUnitTerrainDefense(multiTerrainMap, { col: 1, row: 0 }, medanTpl.race, medanTpl.affinityRaces)).toBe(65);
+    expect(getUnitMoveCost(multiTerrainMap, { col: 2, row: 0 }, medanTpl.race, medanTpl.affinityRaces)).toBe(2);
+
+    // 5. Adjacent +15% bloodline affinity damage resonance in combat
+    const arator = createGameUnit('p-arator', 'hero-hybrid-arator', 'player', { col: 1, row: 1 });
+    const humanAlly = createGameUnit('p-human', 'warrior', 'player', { col: 1, row: 0 }, { race: 'human' });
+    const gnomeAlly = createGameUnit('p-gnome', 'warrior', 'player', { col: 0, row: 1 }, { race: 'gnome' });
+    const enemyOrc = createGameUnit('e-orc', 'warrior', 'enemy', { col: 2, row: 1 }, { race: 'orc' });
+    const unitList = [arator, humanAlly, gnomeAlly, enemyOrc];
+
+    expect(getHybridAffinityBonus(arator, arator.position, unitList)).toBe(HYBRID_AFFINITY_DAMAGE_BONUS);
+    expect(getHybridAffinityBonus(humanAlly, humanAlly.position, unitList)).toBe(HYBRID_AFFINITY_DAMAGE_BONUS);
+    expect(getHybridAffinityBonus(gnomeAlly, gnomeAlly.position, unitList)).toBe(0);
+
+    const predNoAff = predictCombat({
+      attacker: arator,
+      defender: enemyOrc,
+      attackerWeapon: arator.weapons[0],
+      attackerDefense: 40,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerAffinityBonus: 0,
+    });
+    const predWithAff = predictCombat({
+      attacker: arator,
+      defender: enemyOrc,
+      attackerWeapon: arator.weapons[0],
+      attackerDefense: 40,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerAffinityBonus: HYBRID_AFFINITY_DAMAGE_BONUS,
+    });
+    expect(predWithAff.attacker.affinityBonus).toBe(15);
+    expect(predWithAff.attacker.damagePerStrike).toBeGreaterThan(predNoAff.attacker.damagePerStrike);
+
+    // 6. Parental hatred affinity (halved hatred) & Rexxar ogre subjugation of wild forest-troll-berserker
+    const garonaUnit = createGameUnit('p-garona', 'hero-hybrid-garona', 'player', { col: 0, row: 0 });
+    const draeneiTarget = createGameUnit('e-draenei', 'warrior', 'enemy', { col: 1, row: 0 }, { race: 'draenei' });
+    const baseHatred = getRacialHatred('orc', 'draenei');
+    expect(getEffectiveUnitHatred(garonaUnit, draeneiTarget)).toBe(Math.floor(baseHatred * 0.5));
+
+    const rexxarReady = createGameUnit('p-rex', 'hero-hybrid-rexxar', 'player', { col: 1, row: 0 });
+    const wildTroll = createGameUnit('creep-ft', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, { race: 'creep' });
+    const subState = makeTestState({
+      map: castleMap,
+      units: [rexxarReady, wildTroll, enemyOrc],
+    });
+    expect(canSubjugateCreep(subState, rexxarReady, wildTroll)).toBe(true);
+    const subRes = subjugateCreep(subState, 'p-rex', 'creep-ft');
+    expect(subRes.subjugated).toBe(true);
+    expect(subRes.state.log[0]).toContain('食人魔威壓');
+  });
+
+  it('supports waitUnit skip action with Undo and cold damage resistance calculation', () => {
+    const map = createMapFromAscii(['GGGG', 'GGGG']);
+    const unit = createGameUnit('p1', 'dragonkin-wyrmguard', 'player', { col: 0, row: 0 });
+    const coldTarget = createGameUnit('e1', 'hero-nightborne', 'enemy', { col: 1, row: 0 });
+    const baseState = makeTestState({
+      map,
+      units: [unit, coldTarget],
+    });
+
+    // Cold damage respects cold resistance (hero-nightborne has 20% cold resistance)
+    const frostBreath = unit.weapons.find((w) => w.type === 'cold')!;
+    expect(frostBreath).toBeDefined();
+    const coldPred = predictCombat({
+      attacker: unit,
+      defender: coldTarget,
+      attackerWeapon: frostBreath,
+      attackerDefense: 40,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+    });
+    expect(coldPred.attacker.targetResistance).toBe(20);
+    expect(coldPred.attacker.damagePerStrike).toBe(Math.round(frostBreath.damage * 0.8));
+
+    // waitUnit marks active unit as finished and can be undone
+    const history0 = createHistoryState(baseState);
+    const waited = waitUnit(baseState, 'p1');
+    expect(waited.units.find((u) => u.id === 'p1')?.hasAttacked).toBe(true);
+    expect(waited.units.find((u) => u.id === 'p1')?.movesLeft).toBe(0);
+
+    const history1 = commitState(history0, waited);
+    const reverted = undoLastAction(history1);
+    expect(reverted.present.units.find((u) => u.id === 'p1')?.hasAttacked).toBe(false);
+    expect(reverted.present.units.find((u) => u.id === 'p1')?.movesLeft).toBe(unit.maxMoves);
   });
 });

@@ -287,7 +287,7 @@
     "race": "ogre",
     "isHero": true,
     "unique": true,
-    "specialSummary": "巨魔族英雄（上限 Lv99・不可轉職）：雙頭狂暴巨錘與必中暮光暗影吸血",
+    "specialSummary": "食人魔（Ogre）英雄（上限 Lv99・不可轉職）：雙頭狂暴巨錘與必中暮光暗影吸血",
     "level": 1,
     "cost": 34,
     "alignment": "neutral",
@@ -355,5 +355,89 @@
       { "id": "deep-breath", "name": "毀滅深呼吸", "damage": 14, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
     ],
     "resistances": { "blade": 25, "pierce": 25, "impact": 25, "fire": 60 }
+  },
+  "hero-hybrid-rexxar": {
+    "typeId": "hero-hybrid-rexxar",
+    "name": "雷克薩",
+    "race": "orc",
+    "isHero": true,
+    "isHybridHero": true,
+    "affinityRaces": ["orc", "ogre"],
+    "unique": true,
+    "specialSummary": "獨立混血英雄・莫克納薩爾獸王（獸人×食人魔｜上限 Lv99・不可轉職）：游擊無視 ZoC、吸血雙戰斧與米莎戰熊緩速突擊；與獸人／食人魔具血脈親和，且可招降野怪「森林巨魔狂戰士」",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 36,
+    "alignment": "neutral",
+    "maxHp": 60,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "moknathal-axes", "name": "莫克納薩爾雙斧", "damage": 11, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "misha-charge", "name": "米莎戰熊突擊", "damage": 9, "strikes": 3, "range": "ranged", "type": "impact", "specials": ["slow", "marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 20 }
+  },
+  "hero-hybrid-garona": {
+    "typeId": "hero-hybrid-garona",
+    "name": "迦羅娜",
+    "race": "orc",
+    "isHero": true,
+    "isHybridHero": true,
+    "affinityRaces": ["orc", "draenei"],
+    "unique": true,
+    "specialSummary": "獨立混血英雄・半獸人刺客（獸人×德萊尼｜上限 Lv99・不可轉職）：7 MP 游擊無視 ZoC，弒君劇毒雙刃與神射暗影飛刃；與獸人／德萊尼具血脈親和",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 35,
+    "alignment": "chaotic",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "kingsbane-daggers", "name": "弒君劇毒雙刃", "damage": 10, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+      { "id": "shadow-throwing-knives", "name": "暗影飛刃", "damage": 8, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "poison"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 15 }
+  },
+  "hero-hybrid-arator": {
+    "typeId": "hero-hybrid-arator",
+    "name": "阿拉托爾",
+    "race": "human",
+    "isHero": true,
+    "isHybridHero": true,
+    "affinityRaces": ["human", "blood-elf"],
+    "unique": true,
+    "specialSummary": "獨立混血英雄・救贖者（人類×血精靈｜上限 Lv99・不可轉職）：領袖光環＋聖光淨化，聖光巨劍配必中審判風暴；與人類／血精靈具血脈親和",
+    "abilities": ["leadership", "cures"],
+    "level": 1,
+    "cost": 35,
+    "alignment": "lawful",
+    "maxHp": 56,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "redeemer-greatsword", "name": "救贖者聖光巨劍", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "divine-storm-judgment", "name": "聖光風暴審判", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 15, "impact": 20, "fire": 25 }
+  },
+  "hero-hybrid-medan": {
+    "typeId": "hero-hybrid-medan",
+    "name": "麥德安",
+    "race": "human",
+    "isHero": true,
+    "isHybridHero": true,
+    "affinityRaces": ["human", "orc", "draenei"],
+    "unique": true,
+    "specialSummary": "獨立混血英雄・新守護者（人類×獸人×德萊尼｜上限 Lv99・不可轉職）：三系共修群療 +8 HP 並解毒、埃提耶什吸血杖與必中緩速三源秘法爆；與人類／獸人／德萊尼皆具血脈親和",
+    "abilities": ["heals-8", "cures"],
+    "level": 1,
+    "cost": 38,
+    "alignment": "neutral",
+    "maxHp": 52,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "atiesh-staff", "name": "埃提耶什守護杖", "damage": 9, "strikes": 2, "range": "melee", "type": "impact", "specials": ["drain"] },
+      { "id": "trinity-arcane-bolt", "name": "三源秘法元素爆", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 35 }
   }
 }

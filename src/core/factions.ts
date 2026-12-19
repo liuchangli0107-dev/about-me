@@ -236,40 +236,123 @@ export function canAiAttackTarget(
 }
 
 /**
+ * 判斷兩個單位之間是否存在混血血脈親和關係（其中一方為混血英雄且其原混血種族包含對方種族）。
+ */
+export function hasUnitRaceAffinity(
+  unitA: { readonly race?: RaceId; readonly affinityRaces?: readonly RaceId[] },
+  unitB: { readonly race?: RaceId; readonly affinityRaces?: readonly RaceId[] },
+): boolean {
+  if (
+    unitA.affinityRaces?.length &&
+    unitB.race &&
+    unitA.affinityRaces.includes(unitB.race)
+  ) {
+    return true;
+  }
+  if (
+    unitB.affinityRaces?.length &&
+    unitA.race &&
+    unitB.affinityRaces.includes(unitA.race)
+  ) {
+    return true;
+  }
+  if (unitA.affinityRaces?.length && unitB.affinityRaces?.length) {
+    return unitA.affinityRaces.some((r) => unitB.affinityRaces?.includes(r));
+  }
+  return false;
+}
+
+/**
+ * 計算兩個具體單位間的有效仇恨值：若雙方具備混血種族親和性，仇恨值減半（體現血脈親和，不優先集火原血脈同胞）。
+ */
+export function getEffectiveUnitHatred(
+  attacker: { readonly race: RaceId; readonly affinityRaces?: readonly RaceId[] },
+  defender: { readonly race: RaceId; readonly affinityRaces?: readonly RaceId[] },
+  customHatred?: RacialHatredMap,
+): number {
+  const baseHatred = getRacialHatred(attacker.race, defender.race, customHatred);
+  if (baseHatred <= 0) {
+    return 0;
+  }
+  if (hasUnitRaceAffinity(attacker, defender)) {
+    return Math.floor(baseHatred * 0.5);
+  }
+  return baseHatred;
+}
+
+/**
  * Compute effective movement cost for entering `coord` considering racial terrain affinity.
+ * Hybrid heroes inherit the lowest (best) movement cost among their parent affinity races.
  */
 export function getUnitMoveCost(
   map: GameMap,
   coord: OffsetCoord,
   raceId?: RaceId,
+  affinityRaces?: readonly RaceId[],
 ): number {
   const terrain = getTerrainAt(map, coord);
   if (!terrain) {
     return Number.POSITIVE_INFINITY;
   }
-  if (!raceId) {
+  const racesToCheck: RaceId[] = [];
+  if (raceId) {
+    racesToCheck.push(raceId);
+  }
+  if (affinityRaces) {
+    for (const r of affinityRaces) {
+      if (!racesToCheck.includes(r)) {
+        racesToCheck.push(r);
+      }
+    }
+  }
+  if (racesToCheck.length === 0) {
     return terrain.moveCost;
   }
-  const override = RACES[raceId]?.terrainOverrides[terrain.id];
-  return override?.moveCost ?? terrain.moveCost;
+  let bestCost = terrain.moveCost;
+  for (const r of racesToCheck) {
+    const cost = RACES[r]?.terrainOverrides[terrain.id]?.moveCost ?? terrain.moveCost;
+    if (cost < bestCost) {
+      bestCost = cost;
+    }
+  }
+  return bestCost;
 }
 
 /**
  * Compute effective terrain defense (evasion %) on `coord` considering racial terrain affinity.
+ * Hybrid heroes inherit the highest (best) defense among their parent affinity races.
  * Higher defense = lower enemy hit chance (100 - defense).
  */
 export function getUnitTerrainDefense(
   map: GameMap,
   coord: OffsetCoord,
   raceId?: RaceId,
+  affinityRaces?: readonly RaceId[],
 ): number {
   const terrain = getTerrainAt(map, coord);
   if (!terrain) {
     return 0;
   }
-  if (!raceId) {
+  const racesToCheck: RaceId[] = [];
+  if (raceId) {
+    racesToCheck.push(raceId);
+  }
+  if (affinityRaces) {
+    for (const r of affinityRaces) {
+      if (!racesToCheck.includes(r)) {
+        racesToCheck.push(r);
+      }
+    }
+  }
+  if (racesToCheck.length === 0) {
     return terrain.defense;
   }
-  const override = RACES[raceId]?.terrainOverrides[terrain.id];
-  return override?.defense ?? terrain.defense;
+  let bestDef = terrain.defense;
+  for (const r of racesToCheck) {
+    const def = RACES[r]?.terrainOverrides[terrain.id]?.defense ?? terrain.defense;
+    if (def > bestDef) {
+      bestDef = def;
+    }
+  }
+  return bestDef;
 }

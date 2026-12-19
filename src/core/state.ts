@@ -12,6 +12,7 @@ import {
   TIME_OF_DAY_LABELS,
   TIME_OF_DAY_ORDER,
   calculateModifiedDamage,
+  getHybridAffinityBonus,
   getLeadershipBonus,
   resolveCombat,
   type Alignment,
@@ -26,6 +27,7 @@ import {
 import {
   CAMPS,
   FACTION_PRESETS,
+  RACES,
   getFactionPreset,
   getRaceFavoredTerrains,
   getUnitTerrainDefense,
@@ -33,6 +35,7 @@ import {
   type RaceId,
   type RacialHatredMap,
 } from './factions';
+import { buildInitialExploredHexes, refreshFogForState } from './fog';
 import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import {
   DEFAULT_MAP_PRESET_ID,
@@ -61,6 +64,8 @@ export interface GameUnit extends CombatUnit {
   readonly maxXp: number;
   readonly hasMoved: boolean;
   readonly isHero?: boolean;
+  readonly isHybridHero?: boolean;
+  readonly affinityRaces?: readonly RaceId[];
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
@@ -140,6 +145,8 @@ export interface UnitTemplate {
   readonly name: string;
   readonly race: RaceId;
   readonly isHero?: boolean;
+  readonly isHybridHero?: boolean;
+  readonly affinityRaces?: readonly RaceId[];
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -174,6 +181,9 @@ export interface FactionIncomeInfo {
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
+  readonly customMapName?: string;
+  readonly fogOfWar?: boolean;
+  readonly exploredHexes?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly activeSides?: readonly PlayableFactionId[];
   readonly units: readonly GameUnit[];
   readonly fallenUnits: readonly FallenUnitRecord[];
@@ -275,8 +285,52 @@ export const CREEP_HERO_TEMPLATE_ID = 'hero-creep-chieftain';
 export const CREEP_DRAGON_HERO_TEMPLATE_ID = 'hero-creep-dragon';
 export const SUBJUGATABLE_CREEP_TYPE_ID = 'forest-troll-berserker';
 
+export const HYBRID_HERO_TEMPLATE_IDS = [
+  'hero-hybrid-rexxar',
+  'hero-hybrid-garona',
+  'hero-hybrid-arator',
+  'hero-hybrid-medan',
+] as const;
+
+export const HYBRID_AFFINITY_COST_DISCOUNT = 4;
+
 /**
- * 判斷指定單位是否可招降相鄰的野怪（目前規則：巨魔族單位可招降相鄰的「森林巨魔狂戰士」）。
+ * 判斷指定混血英雄（模板或單位）是否與某種族具有原混血血脈親和性。
+ */
+export function hasParentRaceAffinity(
+  tplOrUnit: { readonly isHybridHero?: boolean; readonly affinityRaces?: readonly RaceId[] } | undefined,
+  raceId: RaceId,
+): boolean {
+  return Boolean(tplOrUnit?.isHybridHero && tplOrUnit.affinityRaces?.includes(raceId));
+}
+
+/**
+ * 計算指定單位對特定種族勢力的實際招募花費：
+ * 獨立混血英雄對其原混血親和種族享有 -4G 親和優惠。
+ */
+export function getEffectiveRecruitCost(
+  templateId: string,
+  factionRaceId: RaceId,
+): number {
+  const tpl = UNIT_TEMPLATES[templateId];
+  if (!tpl) return 0;
+  if (hasParentRaceAffinity(tpl, factionRaceId)) {
+    return Math.max(1, tpl.cost - HYBRID_AFFINITY_COST_DISCOUNT);
+  }
+  return tpl.cost;
+}
+
+/**
+ * 取得與指定種族具備血脈親和性的所有獨立混血英雄模板。
+ */
+export function getHybridHeroesForRace(raceId: RaceId): readonly UnitTemplate[] {
+  return HYBRID_HERO_TEMPLATE_IDS.map((id) => UNIT_TEMPLATES[id]).filter(
+    (tpl): tpl is UnitTemplate => Boolean(tpl && hasParentRaceAffinity(tpl, raceId)),
+  );
+}
+
+/**
+ * 判斷指定單位是否可招降相鄰的野怪（規則：食人魔（Ogre）單位或具食人魔血脈的混血英雄雷克薩可招降相鄰的「森林巨魔狂戰士」）。
  */
 export function canSubjugateCreep(
   state: GameState,
@@ -287,7 +341,9 @@ export function canSubjugateCreep(
   if (recruiter.faction !== state.activeFaction || recruiter.hasAttacked) {
     return false;
   }
-  if (recruiter.race !== 'ogre') return false;
+  const hasOgreBlood =
+    recruiter.race === 'ogre' || Boolean(recruiter.affinityRaces?.includes('ogre'));
+  if (!hasOgreBlood) return false;
   if (
     target.faction !== 'creep' ||
     target.typeId !== SUBJUGATABLE_CREEP_TYPE_ID ||
@@ -299,7 +355,7 @@ export function canSubjugateCreep(
 }
 
 /**
- * 巨魔族單位消耗本回合行動，招降相鄰的野怪「森林巨魔狂戰士」歸入己方陣營（下回合起可行動）。
+ * 食人魔（Ogre）單位（或具食人魔血脈之混血英雄）消耗本回合行動，招降相鄰的野怪「森林巨魔狂戰士」歸入己方陣營（下回合起可行動）。
  */
 export function subjugateCreep(
   state: GameState,
@@ -337,7 +393,7 @@ export function subjugateCreep(
     return u;
   });
 
-  const logEntry = `🤝 ${recruiter.name} 施展巨魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
+  const logEntry = `🤝 ${recruiter.name} 施展食人魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
 
   return {
     state: {
@@ -471,15 +527,17 @@ export function getRecruitableUnitIds(
   side: PlayableFactionId,
 ): readonly string[] {
   const preset = FACTION_PRESETS[state.factions[side]];
-  return preset.heroId ? [...preset.recruitIds, preset.heroId] : preset.recruitIds;
+  const base = preset.heroId ? [...preset.recruitIds, preset.heroId] : [...preset.recruitIds];
+  return [...base, ...HYBRID_HERO_TEMPLATE_IDS];
 }
 
 export function getMinRecruitCost(
   state: GameState,
   side: PlayableFactionId,
 ): number {
+  const preset = FACTION_PRESETS[state.factions[side]];
   const ids = getRecruitableUnitIds(state, side);
-  return Math.min(...ids.map((id) => UNIT_TEMPLATES[id].cost));
+  return Math.min(...ids.map((id) => getEffectiveRecruitCost(id, preset.raceId)));
 }
 
 export function createHistoryState(initial: GameState): HistoryState {
@@ -751,6 +809,8 @@ export function createGameUnit(
     faction,
     race: overrides.race ?? tpl.race,
     ...(tpl.isHero ? { isHero: true } : {}),
+    ...(tpl.isHybridHero ? { isHybridHero: true } : {}),
+    ...(tpl.affinityRaces?.length ? { affinityRaces: tpl.affinityRaces } : {}),
     unique: tpl.unique,
     abilities: tpl.abilities,
     poisoned: overrides.poisoned ?? false,
@@ -871,12 +931,18 @@ export function applyRacialCastleTerrain(
   };
 }
 
+export interface CreateSkirmishOptions {
+  readonly fogOfWar?: boolean;
+  readonly customMapName?: string;
+}
+
 export function createInitialSkirmishState(
   initialSeed = 20261218,
   mapOrPreset: GameMap | MapPresetId = DEFAULT_MAP_PRESET_ID,
   factionsInput: Readonly<Partial<Record<PlayableFactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
   playerCount: PlayerCount = 2,
   racialHatred?: RacialHatredMap,
+  options?: CreateSkirmishOptions,
 ): GameState {
   const isPreset = typeof mapOrPreset === 'string';
   const mapId: MapPresetId | undefined = isPreset ? mapOrPreset : undefined;
@@ -908,8 +974,10 @@ export function createInitialSkirmishState(
     activeSides,
   );
 
-  const cornerStarters: Partial<Record<FactionId, readonly OffsetCoord[]>> =
-    effectivePlayerCount === 2
+  // 僅內建預設地圖使用固定角落初始座標；自訂地圖一律依玩家實際城堡群組自動配置出生點！
+  const cornerStarters: Partial<Record<FactionId, readonly OffsetCoord[]>> = !isPreset
+    ? {}
+    : effectivePlayerCount === 2
       ? {
           player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
           enemy: presetDef?.southEastStarters ?? EAST_STARTER_POSITIONS,
@@ -1034,15 +1102,20 @@ export function createInitialSkirmishState(
           .join(' vs ')
       : `${activeSides.length} 大勢力全面開戰（聯盟／部落同陣營 AI 不互攻）`;
 
+  const customMapName = !isPreset ? options?.customMapName?.trim() || undefined : undefined;
+  const fogOfWar = Boolean(options?.fogOfWar);
+
   const mapTag = presetDef
     ? `【${presetDef.name} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`
-    : `【自訂戰場 ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
+    : `【${customMapName ? `自訂地圖：${customMapName}` : '自訂戰場'} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
 
   const lairTerritories = buildInitialLairTerritories(adaptedMap);
 
-  return {
+  const baseState: GameState = {
     map: adaptedMap,
     ...(mapId ? { mapId } : {}),
+    ...(customMapName ? { customMapName } : {}),
+    ...(fogOfWar ? { fogOfWar: true } : {}),
     activeSides,
     units,
     fallenUnits: [],
@@ -1061,9 +1134,36 @@ export function createInitialSkirmishState(
     winner: null,
     rngSeed: initialSeed >>> 0,
     log: [
-      `第 1 回合（黎明）${mapTag}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G。`,
+      `第 1 回合（黎明）${mapTag}${fogOfWar ? '（🌫️ 戰爭迷霧）' : ''}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G。`,
     ],
   };
+
+  return fogOfWar
+    ? {
+        ...baseState,
+        exploredHexes: buildInitialExploredHexes(baseState),
+      }
+    : baseState;
+}
+
+/**
+ * 即時切換對局中的戰爭迷霧（Fog of War）模式；開啟時若尚未建立探索紀錄則自動初始化各勢力目前視野。
+ */
+export function toggleFogOfWar(state: GameState, enabled: boolean): GameState {
+  if (Boolean(state.fogOfWar) === enabled) {
+    return state;
+  }
+  const next: GameState = {
+    ...state,
+    fogOfWar: enabled,
+    log: appendLog(
+      state.log,
+      enabled
+        ? '🌫️ 已開啟戰爭迷霧（Fog of War）：未探索區域為黑幕，視野外僅顯示已探索地形並隱藏敵軍動向。'
+        : '☀️ 已關閉戰爭迷霧：恢復全圖透明視野。',
+    ),
+  };
+  return enabled ? refreshFogForState(next) : next;
 }
 
 export function getNextTimeOfDay(current: TimeOfDay): TimeOfDay {
@@ -1257,7 +1357,7 @@ function findNextPendingAdvancement(): PendingAdvancement | null {
 }
 
 /**
- * 第 5 級（含以上）單位消耗金幣執行轉職（巨魔族則覺醒變身為雙頭食人魔並隨機疊加 3 項技能）。
+ * 第 5 級（含以上）單位消耗金幣執行轉職（食人魔（Ogre）則覺醒變身為雙頭食人魔並隨機疊加 3 項技能）。
  */
 export function advanceUnit(
   state: GameState,
@@ -1337,23 +1437,36 @@ export function recruitUnit(
     return { state, recruitedUnit: null, error: '未知的單位類型' };
   }
 
-  if (
+  if (tpl.isHybridHero) {
+    if (state.units.some((u) => u.typeId === templateId && u.hp > 0)) {
+      return {
+        state,
+        recruitedUnit: null,
+        error: `獨立混血英雄「${tpl.name}」已在戰場上（陣亡後方可重新召喚）`,
+      };
+    }
+  } else if (
     tpl.isHero &&
-    state.units.some((u) => u.faction === faction && u.isHero && u.hp > 0)
+    state.units.some(
+      (u) => u.faction === faction && u.isHero && !u.isHybridHero && u.hp > 0,
+    )
   ) {
     return {
       state,
       recruitedUnit: null,
-      error: '戰場上已有存活的己方英雄（英雄陣亡後方可重新召喚）',
+      error: '戰場上已有存活的己方種族英雄（英雄陣亡後方可重新召喚）',
     };
   }
 
+  const factionPreset = getFactionPreset(state.factions[faction]);
+  const effectiveCost = getEffectiveRecruitCost(templateId, factionPreset.raceId);
+  const hasAffinityDiscount = effectiveCost < tpl.cost;
   const currentGold = state.gold[faction];
-  if (currentGold < tpl.cost) {
+  if (currentGold < effectiveCost) {
     return {
       state,
       recruitedUnit: null,
-      error: `金幣不足（需要 ${tpl.cost}G，目前僅 ${currentGold}G）`,
+      error: `金幣不足（需要 ${effectiveCost}G，目前僅 ${currentGold}G）`,
     };
   }
 
@@ -1368,36 +1481,47 @@ export function recruitUnit(
     return { state, recruitedUnit: null, error: '該城堡格已有單位駐守' };
   }
 
-  const factionPreset = getFactionPreset(state.factions[faction]);
   const newUnit = createGameUnit(
     `${faction === 'player' ? 'p' : 'e'}-recruit-${state.nextUnitSeq}`,
     templateId,
     faction,
     castleCoord,
-    {
-      race: factionPreset.raceId,
-      alignment: factionPreset.alignment,
-      movesLeft: 0,
-      hasMoved: true,
-      hasAttacked: true,
-    },
+    tpl.isHybridHero
+      ? {
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        }
+      : {
+          race: factionPreset.raceId,
+          alignment: factionPreset.alignment,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        },
   );
 
-  const nextGold = currentGold - tpl.cost;
-  return {
-    state: {
-      ...state,
-      units: [...state.units, newUnit],
-      gold: {
-        ...state.gold,
-        [faction]: nextGold,
-      },
-      nextUnitSeq: state.nextUnitSeq + 1,
-      log: appendLog(
-        state.log,
-        `🏰 ${getSideLabel(state, faction)} 花費 ${tpl.cost}G 於城堡 (${castleCoord.col},${castleCoord.row}) 召喚「${newUnit.name}」（剩餘 ${nextGold}G）。`,
-      ),
+  const nextGold = currentGold - effectiveCost;
+  const affinityTag = hasAffinityDiscount
+    ? `（✨ ${RACES[factionPreset.raceId].name}血脈親和 -${HYBRID_AFFINITY_COST_DISCOUNT}G）`
+    : tpl.isHybridHero
+      ? '（🧬 獨立混血英雄）'
+      : '';
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, newUnit],
+    gold: {
+      ...state.gold,
+      [faction]: nextGold,
     },
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `🏰 ${getSideLabel(state, faction)} 花費 ${effectiveCost}G 於城堡 (${castleCoord.col},${castleCoord.row}) 召喚「${newUnit.name}」${affinityTag}（剩餘 ${nextGold}G）。`,
+    ),
+  });
+  return {
+    state: nextState,
     recruitedUnit: newUnit,
   };
 }
@@ -1768,7 +1892,7 @@ export function upgradeBuilding(
   const nextMap = cloneMapWithTile(state.map, info.expandCoord, 'castle');
 
   return {
-    state: {
+    state: refreshFogForState({
       ...state,
       map: nextMap,
       castleOwners: {
@@ -1788,7 +1912,7 @@ export function upgradeBuilding(
         state.log,
         `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將主堡 (${info.keepCoord.col},${info.keepCoord.row}) 升級至 Lv${info.nextLevel}，擴建城堡格 (${info.expandCoord.col},${info.expandCoord.row})（剩餘 ${nextGold}G）！`,
       ),
-    },
+    }),
     upgraded: true,
     expandedCoord: info.expandCoord,
     nextLevel: info.nextLevel,
@@ -1832,6 +1956,7 @@ export function attackBuilding(
     )[0];
 
   const leadershipBonus = getLeadershipBonus(attacker, attacker.position, state.units);
+  const affinityBonus = getHybridAffinityBonus(attacker, attacker.position, state.units);
   const dmgPerStrike = calculateModifiedDamage(
     bestWeapon.damage,
     attacker.alignment,
@@ -1839,6 +1964,7 @@ export function attackBuilding(
     0,
     leadershipBonus,
     Boolean(attacker.slowed),
+    affinityBonus,
   );
 
   const key = hexKey(targetCoord);
@@ -1903,6 +2029,31 @@ export function attackBuilding(
     damageDealt: totalDamage,
     remainingHp,
     breached,
+  };
+}
+
+export function waitUnit(state: GameState, unitId: string): GameState {
+  if (state.winner !== null) {
+    return state;
+  }
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || unit.faction !== state.activeFaction || unit.hasAttacked) {
+    return state;
+  }
+  const nextUnits = state.units.map((u) =>
+    u.id === unitId
+      ? {
+          ...u,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        }
+      : u,
+  );
+  return {
+    ...state,
+    units: nextUnits,
+    log: appendLog(state.log, `⏸ ${unit.name} 選擇原地待機結束本回合行動。`),
   };
 }
 
@@ -1980,14 +2131,14 @@ export function moveUnit(
   }
 
   return {
-    state: {
+    state: refreshFogForState({
       ...state,
       units: nextUnits,
       villageOwners: nextVillageOwners,
       castleOwners: nextCastleOwners,
       ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
       log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
-    },
+    }),
     moved: true,
     capturedVillage,
     stoppedByZoc: dest.stoppedByZoc,
@@ -2024,11 +2175,13 @@ export function attackUnit(
     state.map,
     attacker.position,
     attacker.race,
+    attacker.affinityRaces,
   );
   const defenderDefense = getUnitTerrainDefense(
     state.map,
     defender.position,
     defender.race,
+    defender.affinityRaces,
   );
 
   const attackerLeadershipBonus = getLeadershipBonus(
@@ -2037,6 +2190,16 @@ export function attackUnit(
     state.units,
   );
   const defenderLeadershipBonus = getLeadershipBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+  const attackerAffinityBonus = getHybridAffinityBonus(
+    attacker,
+    attacker.position,
+    state.units,
+  );
+  const defenderAffinityBonus = getHybridAffinityBonus(
     defender,
     defender.position,
     state.units,
@@ -2053,6 +2216,8 @@ export function attackUnit(
       timeOfDay: state.timeOfDay,
       attackerLeadershipBonus,
       defenderLeadershipBonus,
+      attackerAffinityBonus,
+      defenderAffinityBonus,
     },
     rng,
   );
@@ -2399,7 +2564,7 @@ export function endTurn(state: GameState): GameState {
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,
   );
 
-  const afterPlayerTurn: GameState = {
+  const afterPlayerTurn: GameState = refreshFogForState({
     ...state,
     units: nextUnits,
     turn: nextTurn,
@@ -2411,9 +2576,9 @@ export function endTurn(state: GameState): GameState {
       [nextFaction]: nextGoldValue,
     },
     log: appendLog(state.log, ...newLogs),
-  };
+  });
 
-  return advancesTurn ? runCreepPhase(afterPlayerTurn) : afterPlayerTurn;
+  return advancesTurn ? refreshFogForState(runCreepPhase(afterPlayerTurn)) : afterPlayerTurn;
 }
 
 /**
@@ -2624,11 +2789,17 @@ export function runCreepPhase(state: GameState): GameState {
           hasAttacked: true,
         };
         const weapon = movedCreep.weapons[0];
-        const atkDefense = getUnitTerrainDefense(state.map, bestMove, movedCreep.race);
+        const atkDefense = getUnitTerrainDefense(
+          state.map,
+          bestMove,
+          movedCreep.race,
+          movedCreep.affinityRaces,
+        );
         const defDefense = getUnitTerrainDefense(
           state.map,
           bestTarget.position,
           bestTarget.race,
+          bestTarget.affinityRaces,
         );
         const resolution = resolveCombat(
           {
@@ -2640,6 +2811,12 @@ export function runCreepPhase(state: GameState): GameState {
             timeOfDay: state.timeOfDay,
             attackerLeadershipBonus: getLeadershipBonus(movedCreep, bestMove, nextUnits),
             defenderLeadershipBonus: getLeadershipBonus(
+              bestTarget,
+              bestTarget.position,
+              nextUnits,
+            ),
+            attackerAffinityBonus: getHybridAffinityBonus(movedCreep, bestMove, nextUnits),
+            defenderAffinityBonus: getHybridAffinityBonus(
               bestTarget,
               bestTarget.position,
               nextUnits,
