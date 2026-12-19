@@ -156,7 +156,9 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
               陣亡 {fallenUnits.length}
             </span>
             <span className="text-amber-300">
-              {isFogHiddenSide ? '🌫️ 迷霧中' : `🪙 ${gold}G (+${income.totalIncome})`}
+              {isFogHiddenSide
+                ? '🌫️ 迷霧中'
+                : `🪙 ${gold}G (${income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}${income.mercUpkeep > 0 ? ` · 傭兵-${income.mercUpkeep}` : ''})`}
             </span>
             {!isFogHiddenSide && (
               <span className="text-slate-400">
@@ -307,6 +309,14 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                           <span className="ml-1 text-[10px] font-mono text-amber-300">
                             Lv{u.level}
                           </span>
+                          {u.isMercenary && (
+                            <span
+                              className="ml-1 px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-500/40 text-[9px]"
+                              title={`中立傭兵 · 每回合維持費 -${u.upkeepPerTurn ?? 0}G`}
+                            >
+                              ⛺-{u.upkeepPerTurn ?? 0}G
+                            </span>
+                          )}
                           {u.stackedSkills && u.stackedSkills.length > 0 && (
                             <span className="ml-1 px-1 py-0.2 rounded bg-violet-950 text-violet-300 border border-violet-500/40 text-[9px]">
                               +{u.stackedSkills.length}技

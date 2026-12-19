@@ -19,7 +19,8 @@ export type WeaponSpecial =
   | 'poison'
   | 'berserk'
   | 'slow'
-  | 'drain';
+  | 'drain'
+  | 'breath';
 export type UnitAbility =
   | 'heals'
   | 'heals-8'
@@ -27,7 +28,8 @@ export type UnitAbility =
   | 'heal-single-plus'
   | 'cures'
   | 'leadership'
-  | 'skirmisher';
+  | 'skirmisher'
+  | 'swarm';
 export type Alignment = 'lawful' | 'neutral' | 'chaotic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -39,7 +41,12 @@ export const UNIT_ABILITY_LABELS: Readonly<Record<UnitAbility, string>> = {
   cures: '淨化 +3',
   leadership: '領袖 +25%',
   skirmisher: '游擊(無視ZoC)',
+  swarm: '群聚(+10%/友)',
 };
+
+export const SWARM_BONUS_PER_ALLY = 10;
+export const SWARM_MAX_BONUS = 40;
+export const SHRINE_COMBAT_BONUS = 15;
 
 export interface Weapon {
   readonly id: string;
@@ -84,6 +91,10 @@ export interface CombatSidePrediction {
   readonly leadershipBonus: number;
   /** Hybrid bloodline affinity percentage bonus when fighting adjacent to a parent-race ally (0 or 15) */
   readonly affinityBonus: number;
+  /** Swarm pack percentage bonus for Murloc/Gnoll swarm units (+10% per adjacent ally, max +40%) */
+  readonly swarmBonus: number;
+  /** Ancient Shrine blessing percentage bonus when fighting on a Shrine hex (0 or 15) */
+  readonly shrineBonus: number;
   /** Target resistance percentage against this weapon's damage type */
   readonly targetResistance: number;
   /** Raw expected total damage = damagePerStrike * strikes * (hitChance / 100) */
@@ -138,6 +149,7 @@ export const WEAPON_SPECIAL_LABELS: Readonly<Record<WeaponSpecial, string>> = {
   berserk: '狂暴',
   slow: '緩速',
   drain: '吸血',
+  breath: '吐息AOE',
 };
 
 export function hasWeaponSpecial(
@@ -290,8 +302,36 @@ export function getHybridAffinityBonus(
 }
 
 /**
- * Compute modified damage per strike after Time of Day, Leadership, Hybrid Affinity, target resistance,
- * and Slowed penalty (halved damage rounded down, minimum 1).
+ * Compute swarm pack attack bonus (%) for units with the `swarm` ability (Murloc / Gnoll):
+ * Each adjacent living friendly unit grants +10% damage, up to +40%.
+ */
+export function getSwarmBonus(
+  unit: CombatUnit,
+  unitPosition: OffsetCoord,
+  allUnits: readonly CombatUnit[],
+): number {
+  if (!unit.abilities?.includes('swarm')) {
+    return 0;
+  }
+  let adjacentAllies = 0;
+  for (const other of allUnits) {
+    if (
+      other.id === unit.id ||
+      other.faction !== unit.faction ||
+      other.hp <= 0
+    ) {
+      continue;
+    }
+    if (hexDistance(other.position, unitPosition) === 1) {
+      adjacentAllies++;
+    }
+  }
+  return Math.min(SWARM_MAX_BONUS, adjacentAllies * SWARM_BONUS_PER_ALLY);
+}
+
+/**
+ * Compute modified damage per strike after Time of Day, Leadership, Hybrid Affinity, Swarm,
+ * target resistance, and Slowed penalty (halved damage rounded down, minimum 1).
  * Minimum 1 damage if baseDamage > 0.
  */
 export function calculateModifiedDamage(
@@ -302,12 +342,15 @@ export function calculateModifiedDamage(
   leadershipBonus = 0,
   isSlowed = false,
   affinityBonus = 0,
+  swarmBonus = 0,
+  shrineBonus = 0,
 ): number {
   if (baseDamage <= 0) {
     return 0;
   }
   const todBonus = getTimeOfDayBonus(alignment, timeOfDay);
-  const offenseMultiplier = (100 + todBonus + leadershipBonus + affinityBonus) / 100;
+  const offenseMultiplier =
+    (100 + todBonus + leadershipBonus + affinityBonus + swarmBonus + shrineBonus) / 100;
   const resistanceMultiplier = (100 - targetResistance) / 100;
   const scaled = Math.round(baseDamage * offenseMultiplier * resistanceMultiplier);
   const finalDamage = isSlowed ? Math.floor(scaled / 2) : scaled;
@@ -456,6 +499,10 @@ export interface PredictCombatParams {
   readonly defenderLeadershipBonus?: number;
   readonly attackerAffinityBonus?: number;
   readonly defenderAffinityBonus?: number;
+  readonly attackerSwarmBonus?: number;
+  readonly defenderSwarmBonus?: number;
+  readonly attackerShrineBonus?: number;
+  readonly defenderShrineBonus?: number;
 }
 
 /**
@@ -474,6 +521,10 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     defenderLeadershipBonus = 0,
     attackerAffinityBonus = 0,
     defenderAffinityBonus = 0,
+    attackerSwarmBonus = 0,
+    defenderSwarmBonus = 0,
+    attackerShrineBonus = 0,
+    defenderShrineBonus = 0,
   } = params;
 
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
@@ -488,6 +539,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attackerLeadershipBonus,
     Boolean(attacker.slowed),
     attackerAffinityBonus,
+    attackerSwarmBonus,
+    attackerShrineBonus,
   );
   const atkHitChance = calculateEffectiveHitChance(
     defenderDefense,
@@ -511,6 +564,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         defenderLeadershipBonus,
         Boolean(defender.slowed),
         defenderAffinityBonus,
+        defenderSwarmBonus,
+        defenderShrineBonus,
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
@@ -552,6 +607,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       timeOfDayBonus: atkTodBonus,
       leadershipBonus: attackerLeadershipBonus,
       affinityBonus: attackerAffinityBonus,
+      swarmBonus: attackerSwarmBonus,
+      shrineBonus: attackerShrineBonus,
       targetResistance: defResVsAtk,
       expectedTotalDamage: atkRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToDefender,
@@ -567,6 +624,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
       timeOfDayBonus: defTodBonus,
       leadershipBonus: defenderLeadershipBonus,
       affinityBonus: defenderAffinityBonus,
+      swarmBonus: defenderSwarmBonus,
+      shrineBonus: defenderShrineBonus,
       targetResistance: atkResVsDef,
       expectedTotalDamage: defRawExpected,
       expectedEffectiveDamage: exact.expectedEffectiveDamageToAttacker,
@@ -620,6 +679,8 @@ export function resolveCombat(
           prediction.attacker.leadershipBonus,
           true,
           prediction.attacker.affinityBonus,
+          prediction.attacker.swarmBonus,
+          prediction.attacker.shrineBonus,
         )
       : 0;
   const defDamageSlowed =
@@ -632,6 +693,8 @@ export function resolveCombat(
           prediction.defender.leadershipBonus,
           true,
           prediction.defender.affinityBonus,
+          prediction.defender.swarmBonus,
+          prediction.defender.shrineBonus,
         )
       : 0;
 

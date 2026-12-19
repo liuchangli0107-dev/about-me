@@ -70,5 +70,59 @@
     "healAmount": 0,
     "color": "#3b1f4a",
     "accentColor": "#a855f7"
+  },
+  "merc-camp": {
+    "id": "merc-camp",
+    "name": "傭兵營地",
+    "moveCost": 1,
+    "defense": 50,
+    "healAmount": 0,
+    "color": "#5c4a24",
+    "accentColor": "#f59e0b"
+  },
+  "mountain": {
+    "id": "mountain",
+    "name": "山脈",
+    "moveCost": 99,
+    "defense": 70,
+    "healAmount": 0,
+    "color": "#475569",
+    "accentColor": "#cbd5e1"
+  },
+  "bridge": {
+    "id": "bridge",
+    "name": "石橋",
+    "moveCost": 1,
+    "defense": 30,
+    "healAmount": 0,
+    "color": "#285f85",
+    "accentColor": "#d6b37a"
+  },
+  "desert": {
+    "id": "desert",
+    "name": "沙漠",
+    "moveCost": 2,
+    "defense": 35,
+    "healAmount": 0,
+    "color": "#9a7b3c",
+    "accentColor": "#e3c578"
+  },
+  "snow": {
+    "id": "snow",
+    "name": "雪原",
+    "moveCost": 2,
+    "defense": 40,
+    "healAmount": 0,
+    "color": "#647e94",
+    "accentColor": "#dbeafe"
+  },
+  "shrine": {
+    "id": "shrine",
+    "name": "遠古神殿",
+    "moveCost": 1,
+    "defense": 55,
+    "healAmount": 4,
+    "color": "#3f2e63",
+    "accentColor": "#e879f9"
   }
 }

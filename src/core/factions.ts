@@ -282,6 +282,7 @@ export function getEffectiveUnitHatred(
 
 /**
  * Compute effective movement cost for entering `coord` considering racial terrain affinity.
+ * Flying units ignore all passable terrain penalties (cost 1, including rivers/forests/hills).
  * Hybrid heroes inherit the lowest (best) movement cost among their parent affinity races.
  */
 export function getUnitMoveCost(
@@ -289,10 +290,14 @@ export function getUnitMoveCost(
   coord: OffsetCoord,
   raceId?: RaceId,
   affinityRaces?: readonly RaceId[],
+  isFlying?: boolean,
 ): number {
   const terrain = getTerrainAt(map, coord);
   if (!terrain) {
     return Number.POSITIVE_INFINITY;
+  }
+  if (isFlying && terrain.id !== 'lair') {
+    return 1;
   }
   const racesToCheck: RaceId[] = [];
   if (raceId) {

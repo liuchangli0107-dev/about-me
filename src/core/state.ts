@@ -7,13 +7,17 @@
 
 import rawAdvancements from '../data/advancements.json';
 import rawHeroes from '../data/heroes.json';
+import rawMercenaries from '../data/mercenaries.json';
 import rawUnits from '../data/units.json';
 import {
+  SHRINE_COMBAT_BONUS,
   TIME_OF_DAY_LABELS,
   TIME_OF_DAY_ORDER,
   calculateModifiedDamage,
   getHybridAffinityBonus,
   getLeadershipBonus,
+  getSwarmBonus,
+  hasWeaponSpecial,
   resolveCombat,
   type Alignment,
   type CombatResolution,
@@ -43,6 +47,7 @@ import {
   getBuildingMaxHp,
   getMapMaxPlayers,
   getMapPreset,
+  getMercCampCoords,
   getTerrainAt,
   isBuildingTerrain,
   type GameMap,
@@ -58,6 +63,24 @@ import {
 } from './pathfinding';
 import { createSeededRng, type Rng } from './rng';
 
+export type MercenaryBranchId =
+  | 'goblin'
+  | 'ethereal'
+  | 'tuskarr'
+  | 'nomad'
+  | 'furbolg'
+  | 'swarm'
+  | 'tolvir'
+  | 'insectoid'
+  | 'dragonflight';
+
+export interface MercenaryBranchDef {
+  readonly id: MercenaryBranchId;
+  readonly name: string;
+  readonly icon: string;
+  readonly summary: string;
+}
+
 export interface GameUnit extends CombatUnit {
   readonly race: RaceId;
   readonly xp: number;
@@ -66,6 +89,10 @@ export interface GameUnit extends CombatUnit {
   readonly isHero?: boolean;
   readonly isHybridHero?: boolean;
   readonly affinityRaces?: readonly RaceId[];
+  readonly isMercenary?: boolean;
+  readonly mercBranch?: MercenaryBranchId;
+  readonly upkeepPerTurn?: number;
+  readonly flying?: boolean;
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
@@ -147,6 +174,10 @@ export interface UnitTemplate {
   readonly isHero?: boolean;
   readonly isHybridHero?: boolean;
   readonly affinityRaces?: readonly RaceId[];
+  readonly isMercenary?: boolean;
+  readonly mercBranch?: MercenaryBranchId;
+  readonly upkeepPerTurn?: number;
+  readonly flying?: boolean;
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -171,11 +202,14 @@ export interface FactionIncomeInfo {
   readonly villageCount: number;
   readonly townCount: number;
   readonly castleCount: number;
+  readonly mercCount: number;
   readonly baseIncome: number;
   readonly villageIncome: number;
   readonly townIncome: number;
   readonly castleIncome: number;
+  readonly mercUpkeep: number;
   readonly totalIncome: number;
+  readonly netIncome: number;
 }
 
 export interface GameState {
@@ -212,10 +246,19 @@ export interface MoveActionResult {
   readonly stoppedByZoc: boolean;
 }
 
+export interface BreathSplashHit {
+  readonly unitId: string;
+  readonly unitName: string;
+  readonly coord: OffsetCoord;
+  readonly damage: number;
+  readonly killed: boolean;
+}
+
 export interface AttackActionResult {
   readonly state: GameState;
   readonly resolution: CombatResolution | null;
   readonly leveledUpUnitIds: readonly string[];
+  readonly splashHits?: readonly BreathSplashHit[];
 }
 
 export interface RecruitActionResult {
@@ -229,10 +272,39 @@ export interface HistoryState {
   readonly present: GameState;
 }
 
+interface RawMercenariesFile {
+  readonly branches: Record<MercenaryBranchId, MercenaryBranchDef>;
+  readonly units: Record<string, UnitTemplate>;
+}
+
+const MERCENARY_DATA = rawMercenaries as RawMercenariesFile;
+
+export const MERCENARY_BRANCHES: Readonly<Record<MercenaryBranchId, MercenaryBranchDef>> =
+  MERCENARY_DATA.branches;
+
+export const MERCENARY_BRANCH_IDS: readonly MercenaryBranchId[] = [
+  'goblin',
+  'ethereal',
+  'tuskarr',
+  'nomad',
+  'furbolg',
+  'swarm',
+  'tolvir',
+  'insectoid',
+  'dragonflight',
+] as const;
+
+export const MERCENARY_TEMPLATE_IDS: readonly string[] = Object.keys(
+  MERCENARY_DATA.units,
+);
+
+export const BREATH_SPLASH_RATIO = 0.4;
+
 export const UNIT_TEMPLATES = {
   ...(rawUnits as Record<string, UnitTemplate>),
   ...(rawAdvancements as Record<string, UnitTemplate>),
   ...(rawHeroes as Record<string, UnitTemplate>),
+  ...MERCENARY_DATA.units,
 } as Readonly<Record<string, UnitTemplate>>;
 
 export function getAdvancementOptions(typeId: string): readonly string[] {
@@ -736,15 +808,159 @@ export function getFactionIncome(
 
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
   const townIncome = townCount * GOLD_PER_TOWN;
+  let mercCount = 0;
+  let mercUpkeep = 0;
+  for (const u of state.units) {
+    if (u.faction === faction && u.hp > 0 && u.isMercenary) {
+      mercCount++;
+      mercUpkeep += Math.max(0, u.upkeepPerTurn ?? 0);
+    }
+  }
+  const totalIncome = BASE_TURN_INCOME + villageIncome + townIncome + castleIncome;
   return {
     villageCount,
     townCount,
     castleCount,
+    mercCount,
     baseIncome: BASE_TURN_INCOME,
     villageIncome,
     townIncome,
     castleIncome,
-    totalIncome: BASE_TURN_INCOME + villageIncome + townIncome + castleIncome,
+    mercUpkeep,
+    totalIncome,
+    netIncome: totalIncome - mercUpkeep,
+  };
+}
+
+export function getShrineBonus(map: GameMap, coord: OffsetCoord): number {
+  return getTerrainAt(map, coord)?.id === 'shrine' ? SHRINE_COMBAT_BONUS : 0;
+}
+
+/**
+ * 找出指定勢力目前有存活單位駐守於相鄰 1 格（或營地本格）的所有中立傭兵營地座標。
+ */
+export function getAccessibleMercCamps(
+  state: GameState,
+  faction: PlayableFactionId = state.activeFaction,
+): readonly OffsetCoord[] {
+  const camps = getMercCampCoords(state.map);
+  if (camps.length === 0) return [];
+  const factionUnits = state.units.filter(
+    (u) => u.faction === faction && u.hp > 0,
+  );
+  if (factionUnits.length === 0) return [];
+  return camps.filter((camp) =>
+    factionUnits.some((u) => hexDistance(u.position, camp) <= 1),
+  );
+}
+
+/**
+ * 取得指定中立傭兵營地周圍（含營地本格與 6 鄰格）可用來部署新傭兵的空地列表。
+ */
+export function getMercCampSpawnHexes(
+  state: GameState,
+  campCoord: OffsetCoord,
+): readonly OffsetCoord[] {
+  const occupied = new Set(state.units.map((u) => hexKey(u.position)));
+  const candidates: OffsetCoord[] = [
+    campCoord,
+    ...getNeighbors(campCoord, state.map),
+  ];
+  return candidates.filter((coord) => {
+    const key = hexKey(coord);
+    if (occupied.has(key)) return false;
+    const t = getTerrainAt(state.map, coord)?.id;
+    return Boolean(t && t !== 'lair' && t !== 'river' && t !== 'mountain');
+  });
+}
+
+/**
+ * 玩家於單位相鄰（距離 <= 1）之中立傭兵營地花費金幣僱傭特殊中立傭兵（每回合依 upkeepPerTurn 扣除維持費）。
+ */
+export function hireMercenary(
+  state: GameState,
+  templateId: string,
+  campCoord: OffsetCoord,
+  preferredSpawn?: OffsetCoord,
+): RecruitActionResult {
+  if (state.winner !== null) {
+    return { state, recruitedUnit: null, error: '對戰已結束' };
+  }
+
+  const tpl = UNIT_TEMPLATES[templateId];
+  if (!tpl || !tpl.isMercenary) {
+    return { state, recruitedUnit: null, error: '此單位非中立營地可僱傭之傭兵' };
+  }
+
+  if (getTerrainAt(state.map, campCoord)?.id !== 'merc-camp') {
+    return { state, recruitedUnit: null, error: '目標座標不是中立傭兵營地' };
+  }
+
+  const faction = state.activeFaction;
+  const hasAdjacentAlly = state.units.some(
+    (u) =>
+      u.faction === faction &&
+      u.hp > 0 &&
+      hexDistance(u.position, campCoord) <= 1,
+  );
+  if (!hasAdjacentAlly) {
+    return {
+      state,
+      recruitedUnit: null,
+      error: '需有己方單位移動至傭兵營地旁（距離 1 格內）方可僱傭',
+    };
+  }
+
+  const currentGold = state.gold[faction];
+  if (currentGold < tpl.cost) {
+    return {
+      state,
+      recruitedUnit: null,
+      error: `金幣不足（僱傭需要 ${tpl.cost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  const spawnHexes = getMercCampSpawnHexes(state, campCoord);
+  if (spawnHexes.length === 0) {
+    return { state, recruitedUnit: null, error: '傭兵營地周圍已無空位可部署新單位' };
+  }
+
+  const chosenSpawn =
+    preferredSpawn && spawnHexes.some((c) => hexEquals(c, preferredSpawn))
+      ? preferredSpawn
+      : spawnHexes[0];
+
+  const mercUnit = createGameUnit(
+    `${faction === 'player' ? 'p' : faction === 'enemy' ? 'e' : faction}-merc-${state.nextUnitSeq}`,
+    templateId,
+    faction,
+    chosenSpawn,
+    {
+      movesLeft: 0,
+      hasMoved: true,
+      hasAttacked: true,
+    },
+  );
+
+  const nextGold = currentGold - tpl.cost;
+  const upkeep = tpl.upkeepPerTurn ?? 0;
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, mercUnit],
+    gold: {
+      ...state.gold,
+      [faction]: nextGold,
+    },
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `⛺ ${getSideLabel(state, faction)} 於傭兵營地 (${campCoord.col},${campCoord.row}) 花費 ${tpl.cost}G 僱傭「${mercUnit.name}」（每回合維持 -${upkeep}G，剩餘 ${nextGold}G）！`,
+    ),
+  });
+
+  return {
+    state: nextState,
+    recruitedUnit: mercUnit,
   };
 }
 
@@ -811,6 +1027,10 @@ export function createGameUnit(
     ...(tpl.isHero ? { isHero: true } : {}),
     ...(tpl.isHybridHero ? { isHybridHero: true } : {}),
     ...(tpl.affinityRaces?.length ? { affinityRaces: tpl.affinityRaces } : {}),
+    ...(tpl.isMercenary ? { isMercenary: true } : {}),
+    ...(tpl.mercBranch ? { mercBranch: tpl.mercBranch } : {}),
+    ...(typeof tpl.upkeepPerTurn === 'number' ? { upkeepPerTurn: tpl.upkeepPerTurn } : {}),
+    ...(tpl.flying ? { flying: true } : {}),
     unique: tpl.unique,
     abilities: tpl.abilities,
     poisoned: overrides.poisoned ?? false,
@@ -901,7 +1121,15 @@ export function applyRacialCastleTerrain(
     for (let row = 0; row < map.rows; row++) {
       for (let col = 0; col < map.cols; col++) {
         const existing = tiles[row][col];
-        if (isBuildingTerrain(existing) || existing === 'river' || existing === 'lair') {
+        if (
+          isBuildingTerrain(existing) ||
+          existing === 'river' ||
+          existing === 'lair' ||
+          existing === 'merc-camp' ||
+          existing === 'mountain' ||
+          existing === 'bridge' ||
+          existing === 'shrine'
+        ) {
           continue;
         }
 
@@ -1030,6 +1258,8 @@ export function createInitialSkirmishState(
           terr &&
           terr !== 'river' &&
           terr !== 'castle' &&
+          terr !== 'mountain' &&
+          terr !== 'lair' &&
           !candidatePool.some((p) => hexEquals(p, nb))
         ) {
           candidatePool.push(nb);
@@ -1718,7 +1948,15 @@ function findCastleExpansionHex(
     }
     const terrain = getTerrainAt(state.map, c);
     if (!terrain) return false;
-    if (terrain.id === 'castle' || terrain.id === 'town' || terrain.id === 'village') {
+    if (
+      terrain.id === 'castle' ||
+      terrain.id === 'town' ||
+      terrain.id === 'village' ||
+      terrain.id === 'lair' ||
+      terrain.id === 'merc-camp' ||
+      terrain.id === 'mountain' ||
+      terrain.id === 'shrine'
+    ) {
       return false;
     }
     if (!allowRiver && terrain.id === 'river') {
@@ -1957,6 +2195,8 @@ export function attackBuilding(
 
   const leadershipBonus = getLeadershipBonus(attacker, attacker.position, state.units);
   const affinityBonus = getHybridAffinityBonus(attacker, attacker.position, state.units);
+  const swarmBonus = getSwarmBonus(attacker, attacker.position, state.units);
+  const shrineBonus = getShrineBonus(state.map, attacker.position);
   const dmgPerStrike = calculateModifiedDamage(
     bestWeapon.damage,
     attacker.alignment,
@@ -1965,6 +2205,8 @@ export function attackBuilding(
     leadershipBonus,
     Boolean(attacker.slowed),
     affinityBonus,
+    swarmBonus,
+    shrineBonus,
   );
 
   const key = hexKey(targetCoord);
@@ -2204,6 +2446,18 @@ export function attackUnit(
     defender.position,
     state.units,
   );
+  const attackerSwarmBonus = getSwarmBonus(
+    attacker,
+    attacker.position,
+    state.units,
+  );
+  const defenderSwarmBonus = getSwarmBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+  const attackerShrineBonus = getShrineBonus(state.map, attacker.position);
+  const defenderShrineBonus = getShrineBonus(state.map, defender.position);
 
   const rng = injectedRng ?? createSeededRng(state.rngSeed);
   const resolution = resolveCombat(
@@ -2218,6 +2472,10 @@ export function attackUnit(
       defenderLeadershipBonus,
       attackerAffinityBonus,
       defenderAffinityBonus,
+      attackerSwarmBonus,
+      defenderSwarmBonus,
+      attackerShrineBonus,
+      defenderShrineBonus,
     },
     rng,
   );
@@ -2336,7 +2594,65 @@ export function attackUnit(
     `[Seed ${state.rngSeed}] ${attacker.name}（${weapon.name}）vs ${defender.name}：${strikeSummary}`,
   );
 
-  const winner = checkWinner(nextUnits);
+  // 龍族吐息範圍攻擊（breath）：對與主目標相鄰的所有其他敵方單位濺射 40% 實際傷害
+  const splashHits: BreathSplashHit[] = [];
+  let finalUnits = nextUnits;
+  if (
+    hasWeaponSpecial(weapon, 'breath') &&
+    resolution.totalDamageToDefender > 0
+  ) {
+    const rawSplash = Math.max(
+      1,
+      Math.round(resolution.totalDamageToDefender * BREATH_SPLASH_RATIO),
+    );
+    const afterSplash: GameUnit[] = [];
+    for (const u of nextUnits) {
+      if (
+        u.id !== defender.id &&
+        u.faction !== attacker.faction &&
+        u.hp > 0 &&
+        hexDistance(u.position, defender.position) === 1
+      ) {
+        const resPct = u.resistances?.[weapon.type] ?? 0;
+        const splashDmg = Math.max(1, Math.round((rawSplash * (100 - resPct)) / 100));
+        const nextHp = Math.max(0, u.hp - splashDmg);
+        const killed = nextHp <= 0;
+        splashHits.push({
+          unitId: u.id,
+          unitName: u.name,
+          coord: u.position,
+          damage: u.hp - nextHp,
+          killed,
+        });
+        if (killed) {
+          newlyFallen.push({
+            id: u.id,
+            typeId: u.typeId,
+            name: u.name,
+            faction: u.faction,
+            race: u.race,
+            level: u.level,
+            unique: u.unique,
+            turnFallen: state.turn,
+            killerName: `${attacker.name}（吐息濺射）`,
+          });
+          newLogs.push(
+            `🐉 ${attacker.name} 吐息範圍濺射擊倒了鄰格的 ${u.name}（-${u.hp - nextHp}）！`,
+          );
+          continue;
+        }
+        newLogs.push(
+          `🐉 ${attacker.name} 吐息濺射波及 ${u.name}（-${u.hp - nextHp} HP，剩 ${nextHp}/${u.maxHp}）！`,
+        );
+        afterSplash.push({ ...u, hp: nextHp });
+        continue;
+      }
+      afterSplash.push(u);
+    }
+    finalUnits = afterSplash;
+  }
+
+  const winner = checkWinner(finalUnits);
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
   }
@@ -2346,7 +2662,7 @@ export function attackUnit(
   return {
     state: {
       ...state,
-      units: nextUnits,
+      units: finalUnits,
       fallenUnits:
         newlyFallen.length > 0
           ? [...newlyFallen, ...state.fallenUnits]
@@ -2358,6 +2674,7 @@ export function attackUnit(
     },
     resolution,
     leveledUpUnitIds,
+    ...(splashHits.length > 0 ? { splashHits } : {}),
   };
 }
 
@@ -2540,11 +2857,28 @@ export function endTurn(state: GameState): GameState {
 
   const nextIncomeState: GameState = {
     ...state,
+    units: nextUnits,
     villageOwners: nextVillageOwners,
   };
   const incomeInfo = getFactionIncome(nextIncomeState, nextFaction);
   const totalIncome = incomeInfo.totalIncome;
-  const nextGoldValue = state.gold[nextFaction] + totalIncome;
+  const mercUpkeep = incomeInfo.mercUpkeep;
+  const rawGoldAfterUpkeep = state.gold[nextFaction] + totalIncome - mercUpkeep;
+  const unpaidMercenaries = rawGoldAfterUpkeep < 0 && mercUpkeep > 0;
+  const nextGoldValue = Math.max(0, rawGoldAfterUpkeep);
+
+  // 若金幣不足支付傭兵維持費：不扣成負數，但欠薪傭兵本回合士氣低落（緩速）
+  const finalTurnUnits = unpaidMercenaries
+    ? nextUnits.map((u) =>
+        u.faction === nextFaction && u.isMercenary
+          ? {
+              ...u,
+              slowed: true,
+              movesLeft: Math.max(1, Math.floor(u.maxMoves / 2)),
+            }
+          : u,
+      )
+    : nextUnits;
 
   const nextSideLabel = getSideLabel(state, nextFaction);
   const parts = [`基礎 ${BASE_TURN_INCOME}`];
@@ -2557,8 +2891,17 @@ export function endTurn(state: GameState): GameState {
   if (incomeInfo.villageCount > 0 || parts.length === 1) {
     parts.push(`${incomeInfo.villageCount} 村落×${GOLD_PER_VILLAGE}`);
   }
+  if (mercUpkeep > 0) {
+    parts.push(`${incomeInfo.mercCount} 傭兵維持 -${mercUpkeep}G`);
+  }
+  if (unpaidMercenaries) {
+    newLogs.unshift(
+      `⚠️ ${nextSideLabel} 金幣不足支付傭兵維持費（缺口 ${-rawGoldAfterUpkeep}G），己方傭兵士氣低落本回合傷害與移動力減半！`,
+    );
+  }
+  const netDelta = incomeInfo.netIncome;
   newLogs.unshift(
-    `💰 ${nextSideLabel} 獲得 +${totalIncome}G（${parts.join(' + ')}，現有 ${nextGoldValue}G）。`,
+    `💰 ${nextSideLabel} 結算 ${netDelta >= 0 ? `+${netDelta}` : netDelta}G（${parts.join(' + ')}，現有 ${nextGoldValue}G）。`,
   );
   newLogs.unshift(
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,
@@ -2566,7 +2909,7 @@ export function endTurn(state: GameState): GameState {
 
   const afterPlayerTurn: GameState = refreshFogForState({
     ...state,
-    units: nextUnits,
+    units: finalTurnUnits,
     turn: nextTurn,
     activeFaction: nextFaction,
     timeOfDay: nextTimeOfDay,
@@ -2662,10 +3005,10 @@ export function runCreepPhase(state: GameState): GameState {
         continue;
       }
 
-      // 在巢穴相鄰的非河流、非巢穴空地上孵化野怪
+      // 在巢穴相鄰的非河流、非巢穴、非山脈空地上孵化野怪
       const spawnCandidates = getNeighbors(lair, state.map).filter((nb) => {
         const t = getTerrainAt(state.map, nb)?.id;
-        if (!t || t === 'river' || t === 'lair') {
+        if (!t || t === 'river' || t === 'lair' || t === 'mountain') {
           return false;
         }
         return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, nb));
@@ -2821,6 +3164,14 @@ export function runCreepPhase(state: GameState): GameState {
               bestTarget.position,
               nextUnits,
             ),
+            attackerSwarmBonus: getSwarmBonus(movedCreep, bestMove, nextUnits),
+            defenderSwarmBonus: getSwarmBonus(
+              bestTarget,
+              bestTarget.position,
+              nextUnits,
+            ),
+            attackerShrineBonus: getShrineBonus(state.map, bestMove),
+            defenderShrineBonus: getShrineBonus(state.map, bestTarget.position),
           },
           rng,
         );

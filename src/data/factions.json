@@ -45,20 +45,22 @@
       "id": "dwarf",
       "name": "矮人",
       "camp": "alliance",
-      "traitSummary": "石像形態（丘陵移動僅耗 1、丘陵閃避 70%）",
+      "traitSummary": "石像形態（丘陵／雪原消耗 1、丘陵閃避 70%）",
       "terrainOverrides": {
-        "hills": { "moveCost": 1, "defense": 70 }
+        "hills": { "moveCost": 1, "defense": 70 },
+        "snow": { "moveCost": 1, "defense": 60 }
       }
     },
     "draenei": {
       "id": "draenei",
       "name": "德萊尼",
       "camp": "alliance",
-      "traitSummary": "那魯的祝福（城堡／村莊防禦 70%、河流消耗 2）",
+      "traitSummary": "那魯的祝福（城堡／村莊防禦 70%、河流消耗 2、雪原消耗 1）",
       "terrainOverrides": {
         "castle": { "defense": 70 },
         "village": { "defense": 70 },
-        "river": { "moveCost": 2 }
+        "river": { "moveCost": 2 },
+        "snow": { "moveCost": 1, "defense": 55 }
       }
     },
     "worgen": {
@@ -158,9 +160,10 @@
       "id": "goblin",
       "name": "哥布林",
       "camp": "neutral",
-      "traitSummary": "火箭跳躍（丘陵消耗 1、河流消耗 2、村莊防禦 70%）",
+      "traitSummary": "火箭跳躍（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1 },
+        "desert": { "moveCost": 1, "defense": 55 },
         "river": { "moveCost": 2 },
         "village": { "defense": 70 }
       }
@@ -169,9 +172,10 @@
       "id": "earthen",
       "name": "土靈",
       "camp": "neutral",
-      "traitSummary": "泰坦石膚（丘陵消耗 1 且閃避 70%、城堡防禦 70%）",
+      "traitSummary": "泰坦石膚（丘陵／沙漠消耗 1、丘陵與城堡閃避 70%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1, "defense": 70 },
+        "desert": { "moveCost": 1, "defense": 55 },
         "castle": { "defense": 70 }
       }
     },
@@ -189,12 +193,18 @@
       "id": "dragonkin",
       "name": "半龍人",
       "camp": "neutral",
-      "traitSummary": "龍翼翺翔（全地形移動僅耗 1 含河流、不受日夜影響；單兵戰力極高，開局 2 精銳且招募成本 26～30G）",
+      "traitSummary": "龍翼翺翔（全地形移動僅耗 1 含河流與山脈、不受日夜影響；單兵戰力極高，開局 2 精銳且招募成本 26～30G）",
       "terrainOverrides": {
         "grassland": { "moveCost": 1, "defense": 50 },
         "forest": { "moveCost": 1, "defense": 60 },
         "hills": { "moveCost": 1, "defense": 60 },
         "river": { "moveCost": 1, "defense": 50 },
+        "mountain": { "moveCost": 1, "defense": 70 },
+        "bridge": { "moveCost": 1, "defense": 50 },
+        "desert": { "moveCost": 1, "defense": 50 },
+        "snow": { "moveCost": 1, "defense": 55 },
+        "shrine": { "moveCost": 1, "defense": 65 },
+        "merc-camp": { "moveCost": 1, "defense": 55 },
         "castle": { "moveCost": 1, "defense": 65 },
         "town": { "moveCost": 1, "defense": 65 },
         "village": { "moveCost": 1, "defense": 65 }

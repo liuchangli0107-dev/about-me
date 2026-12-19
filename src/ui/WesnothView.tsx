@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   chooseBestAdvancement,
+  stepAiHireMercenary,
   stepAiPromote,
   stepAiRecruit,
   stepAiUnit,
@@ -9,6 +10,7 @@ import {
   TIME_OF_DAY_LABELS,
   getHybridAffinityBonus,
   getLeadershipBonus,
+  getSwarmBonus,
   type Weapon,
 } from '../core/combat';
 import {
@@ -73,16 +75,20 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  getAccessibleMercCamps,
   getActiveSides,
   getBuildingHp,
   getBuildingUpgradeInfo,
   getFactionIncome,
+  getMercCampSpawnHexes,
   getMinRecruitCost,
   getPromotionCost,
   getRecruitableCastleHexes,
+  getShrineBonus,
   getSideLabel,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hireMercenary,
   isSiegeableBuilding,
   isUnownedBuilding,
   moveUnit,
@@ -127,6 +133,7 @@ import BattleStatsPanel from './BattleStatsPanel';
 import CombatModal from './CombatModal';
 import FactionSetupModal from './FactionSetupModal';
 import MapEditorModal from './MapEditorModal';
+import MercenaryCampModal from './MercenaryCampModal';
 import RecruitModal from './RecruitModal';
 import SaveLoadModal from './SaveLoadModal';
 import UnitCodexModal from './UnitCodexModal';
@@ -218,6 +225,7 @@ const WesnothView: React.FC = () => {
   const [hoveredHex, setHoveredHex] = useState<OffsetCoord | null>(null);
   const [pendingCombat, setPendingCombat] = useState<PendingCombat | null>(null);
   const [recruitCastle, setRecruitCastle] = useState<OffsetCoord | null>(null);
+  const [activeMercCamp, setActiveMercCamp] = useState<OffsetCoord | null>(null);
   const [selectedBuildingCoord, setSelectedBuildingCoord] =
     useState<OffsetCoord | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
@@ -806,6 +814,7 @@ const WesnothView: React.FC = () => {
       showFactionModal ||
       showCodexModal ||
       showMapEditorModal ||
+      activeMercCamp !== null ||
       pendingAdvancement !== null
     ) {
       return;
@@ -880,6 +889,17 @@ const WesnothView: React.FC = () => {
         }));
         setAiStepTick((t) => t + 1);
       } else {
+        const mercStep = stepAiHireMercenary(gameState);
+        if (mercStep.action?.kind === 'recruit') {
+          pushFloatingText(mercStep.action.castleCoord, '⛺ 僱傭', '#fbbf24');
+          setSelectedUnitId(mercStep.action.unitId);
+          setHistory((prev) => ({
+            past: prev.past,
+            present: mercStep.state,
+          }));
+          setAiStepTick((t) => t + 1);
+          return;
+        }
         const recruitStep = stepAiRecruit(gameState);
         if (recruitStep.action?.kind === 'recruit') {
           pushFloatingText(recruitStep.action.castleCoord, '🏰 增援', '#fde047');
@@ -916,6 +936,7 @@ const WesnothView: React.FC = () => {
     showFactionModal,
     showCodexModal,
     showMapEditorModal,
+    activeMercCamp,
     pendingAdvancement,
     gameState,
     sideControl,
@@ -956,6 +977,19 @@ const WesnothView: React.FC = () => {
     const timer = window.setTimeout(() => setSaveNotice(''), 3500);
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
+
+  const accessibleMercCamps = useMemo(
+    () =>
+      gameState.winner === null && !isAiTurn
+        ? getAccessibleMercCamps(gameState, gameState.activeFaction)
+        : [],
+    [gameState, isAiTurn],
+  );
+
+  const accessibleMercCampKeys = useMemo(
+    () => new Set(accessibleMercCamps.map((c) => hexKey(c))),
+    [accessibleMercCamps],
+  );
 
   const readyUnits = useMemo(
     () =>
@@ -1053,6 +1087,7 @@ const WesnothView: React.FC = () => {
       showSaveModal ||
       showCodexModal ||
       showMapEditorModal ||
+      activeMercCamp !== null ||
       showAdvancementModal
     ) {
       return;
@@ -1089,6 +1124,7 @@ const WesnothView: React.FC = () => {
     showSaveModal,
     showCodexModal,
     showMapEditorModal,
+    activeMercCamp,
     showAdvancementModal,
     handleUndo,
     handleSelectNextReadyUnit,
@@ -1245,6 +1281,7 @@ const WesnothView: React.FC = () => {
       lairTerritories: gameState.lairTerritories,
       siegeableBuildingKeys,
       recruitableCastleKeys,
+      accessibleMercCampKeys,
       hoveredHex,
       selectedUnitId,
       reachable: reachableResult?.reachable,
@@ -1274,6 +1311,7 @@ const WesnothView: React.FC = () => {
     gameState.buildingHp,
     gameState.lairTerritories,
     siegeableBuildingKeys,
+    accessibleMercCampKeys,
     hoveredHex,
     selectedUnitId,
     reachableResult,
@@ -1447,7 +1485,16 @@ const WesnothView: React.FC = () => {
     // 4. Clicking an empty friendly castle hex opens RecruitModal
     if (recruitableCastleKeys.has(hexKey(picked))) {
       setSelectedBuildingCoord(null);
+      setActiveMercCamp(null);
       setRecruitCastle(picked);
+      return;
+    }
+
+    // 4.5 Clicking an accessible Neutral Mercenary Camp opens MercenaryCampModal
+    if (accessibleMercCampKeys.has(hexKey(picked))) {
+      setSelectedBuildingCoord(null);
+      setRecruitCastle(null);
+      setActiveMercCamp(picked);
       return;
     }
 
@@ -1489,6 +1536,21 @@ const WesnothView: React.FC = () => {
     }
   };
 
+  const handleHireMercenary = (
+    templateId: string,
+    campCoord: OffsetCoord,
+    spawnCoord: OffsetCoord,
+  ) => {
+    const res = hireMercenary(gameState, templateId, campCoord, spawnCoord);
+    if (res.recruitedUnit) {
+      pushFloatingText(spawnCoord, `⛺ ${res.recruitedUnit.name}`, '#fbbf24');
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(res.recruitedUnit.id);
+      setActiveMercCamp(null);
+      setSaveNotice(`⛺ 已僱傭中立傭兵「${res.recruitedUnit.name}」！`);
+    }
+  };
+
   const handleConfirmCombat = (weapon: Weapon) => {
     if (!pendingCombat) {
       return;
@@ -1522,6 +1584,17 @@ const WesnothView: React.FC = () => {
         const leveled = result.state.units.find((u) => u.id === leveledId);
         if (leveled) {
           pushFloatingText(leveled.position, `★ Lv${leveled.level}!`, '#fde047', -28, 1200);
+        }
+      }
+      if (result.splashHits) {
+        for (const hit of result.splashHits) {
+          pushFloatingText(
+            hit.coord,
+            hit.killed ? `🐉💀 -${hit.damage}` : `🐉濺射 -${hit.damage}`,
+            hit.killed ? '#fb7185' : '#fb923c',
+            -12,
+            1100,
+          );
         }
       }
     }
@@ -1588,6 +1661,7 @@ const WesnothView: React.FC = () => {
           hoveredHex,
           selectedUnit?.race,
           selectedUnit?.affinityRaces,
+          selectedUnit?.flying,
         )
       : null;
   const hoveredDefense =
@@ -1851,6 +1925,19 @@ const WesnothView: React.FC = () => {
               className="px-3 py-1.5 rounded-lg text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-yellow-200 border border-yellow-500/40 transition-colors"
             >
               🏰 城堡召喚
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (accessibleMercCamps.length > 0) {
+                  setActiveMercCamp(accessibleMercCamps[0]);
+                }
+              }}
+              disabled={accessibleMercCamps.length === 0 || isAiTurn || gameState.winner !== null}
+              title="移動己方單位至地圖「⛺ 傭兵營地」旁即可僱傭 9 大中立特殊兵種"
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-500/20 hover:bg-orange-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-orange-200 border border-orange-400/50 transition-colors"
+            >
+              ⛺ 傭兵營地{accessibleMercCamps.length > 0 ? ` (${accessibleMercCamps.length})` : ''}
             </button>
             <button
               type="button"
@@ -2185,7 +2272,11 @@ const WesnothView: React.FC = () => {
               <span>
                 {t.id === 'lair'
                   ? `${t.name} 不可佔領/定期產怪`
-                  : `${t.name} 耗${t.moveCost}/防${t.defense}%${t.healAmount > 0 ? `/+${t.healAmount}HP` : ''}`}
+                  : t.id === 'mountain'
+                    ? `${t.name} 不可通行(飛行可越)/防${t.defense}%`
+                    : t.id === 'shrine'
+                      ? `${t.name} 耗${t.moveCost}/防${t.defense}%/+${t.healAmount}HP/+15%傷`
+                      : `${t.name} 耗${t.moveCost}/防${t.defense}%${t.healAmount > 0 ? `/+${t.healAmount}HP` : ''}`}
               </span>
             </span>
           ))}
@@ -2334,6 +2425,24 @@ const WesnothView: React.FC = () => {
             modalDefender.position,
             gameState.units,
           )}
+          attackerSwarmBonus={getSwarmBonus(
+            modalAttacker,
+            modalAttacker.position,
+            gameState.units,
+          )}
+          defenderSwarmBonus={getSwarmBonus(
+            modalDefender,
+            modalDefender.position,
+            gameState.units,
+          )}
+          attackerShrineBonus={getShrineBonus(
+            gameState.map,
+            modalAttacker.position,
+          )}
+          defenderShrineBonus={getShrineBonus(
+            gameState.map,
+            modalDefender.position,
+          )}
           timeOfDay={gameState.timeOfDay}
           selectedWeaponId={pendingCombat.weaponId}
           onSelectWeapon={(weaponId) =>
@@ -2436,6 +2545,18 @@ const WesnothView: React.FC = () => {
         <UnitCodexModal
           initialFaction={gameState.factions[gameState.activeFaction]}
           onClose={() => setShowCodexModal(false)}
+        />
+      )}
+      {/* Neutral Mercenary Camp Modal */}
+      {activeMercCamp && (
+        <MercenaryCampModal
+          faction={gameState.activeFaction}
+          campCoord={activeMercCamp}
+          gold={activeGold}
+          income={getFactionIncome(gameState, gameState.activeFaction)}
+          spawnHexes={getMercCampSpawnHexes(gameState, activeMercCamp)}
+          onHire={handleHireMercenary}
+          onCancel={() => setActiveMercCamp(null)}
         />
       )}
       {/* Custom Hex Map Editor Modal */}

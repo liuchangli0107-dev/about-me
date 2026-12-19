@@ -35,6 +35,7 @@ export interface HexRenderOptions {
   readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
+  readonly accessibleMercCampKeys?: ReadonlySet<string>;
   readonly hoveredHex: OffsetCoord | null;
   readonly selectedUnitId: string | null;
   readonly reachable?: ReadonlyMap<string, ReachableNode>;
@@ -280,6 +281,170 @@ function drawTerrainEmblem(
       ctx.fill();
       break;
     }
+    case 'merc-camp': {
+      // Neutral Mercenary War Pavilion / Tent with banner pole
+      ctx.fillStyle = '#b45309';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.85);
+      ctx.lineTo(cx - r * 0.85, cy + r * 0.55);
+      ctx.lineTo(cx + r * 0.85, cy + r * 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Dark tent entrance arch
+      ctx.fillStyle = '#1e1b18';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.05);
+      ctx.lineTo(cx - r * 0.34, cy + r * 0.55);
+      ctx.lineTo(cx + r * 0.34, cy + r * 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      // Golden pennant flag on tent peak
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.85);
+      ctx.lineTo(cx, cy - r * 1.25);
+      ctx.stroke();
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.25);
+      ctx.lineTo(cx + r * 0.52, cy - r * 1.08);
+      ctx.lineTo(cx, cy - r * 0.92);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'mountain': {
+      // Layered jagged mountain peaks with snow caps (impassable to ground, flying passes)
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 1.0, cy + r * 0.65);
+      ctx.lineTo(cx - r * 0.25, cy - r * 0.85);
+      ctx.lineTo(cx + r * 0.35, cy + r * 0.65);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.15, cy + r * 0.65);
+      ctx.lineTo(cx + r * 0.42, cy - r * 0.55);
+      ctx.lineTo(cx + r * 1.02, cy + r * 0.65);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Snow caps on twin peaks
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.25, cy - r * 0.85);
+      ctx.lineTo(cx - r * 0.46, cy - r * 0.42);
+      ctx.lineTo(cx - r * 0.25, cy - r * 0.5);
+      ctx.lineTo(cx - r * 0.06, cy - r * 0.42);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(cx + r * 0.42, cy - r * 0.55);
+      ctx.lineTo(cx + r * 0.25, cy - r * 0.22);
+      ctx.lineTo(cx + r * 0.42, cy - r * 0.28);
+      ctx.lineTo(cx + r * 0.58, cy - r * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'bridge': {
+      // River waves underneath a stone/wooden arch deck
+      ctx.strokeStyle = '#60a5fa';
+      ctx.lineWidth = 1.2;
+      for (const dy of [-r * 0.55, r * 0.55]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.8, cy + dy);
+        ctx.quadraticCurveTo(cx - r * 0.3, cy + dy - 2.2, cx, cy + dy);
+        ctx.quadraticCurveTo(cx + r * 0.3, cy + dy + 2.2, cx + r * 0.8, cy + dy);
+        ctx.stroke();
+      }
+      // Bridge stone/plank deck
+      ctx.fillStyle = '#92400e';
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(cx - r * 0.9, cy - r * 0.28, r * 1.8, r * 0.56);
+      ctx.strokeRect(cx - r * 0.9, cy - r * 0.28, r * 1.8, r * 0.56);
+      // Plank dividers
+      ctx.beginPath();
+      for (const px of [-r * 0.45, 0, r * 0.45]) {
+        ctx.moveTo(cx + px, cy - r * 0.28);
+        ctx.lineTo(cx + px, cy + r * 0.28);
+      }
+      ctx.stroke();
+      break;
+    }
+    case 'desert': {
+      // Warm golden sand dune arcs
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.5;
+      for (const dy of [-r * 0.22, r * 0.32]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.85, cy + dy + r * 0.12);
+        ctx.quadraticCurveTo(cx - r * 0.25, cy + dy - r * 0.32, cx + r * 0.25, cy + dy + r * 0.05);
+        ctx.quadraticCurveTo(cx + r * 0.55, cy + dy + r * 0.24, cx + r * 0.85, cy + dy - r * 0.08);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'snow': {
+      // Six-pointed crisp ice crystal / snowflake
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.3;
+      const arm = r * 0.68;
+      for (let i = 0; i < 3; i++) {
+        const angle = (Math.PI / 3) * i;
+        const dx = Math.cos(angle) * arm;
+        const dy = Math.sin(angle) * arm;
+        ctx.beginPath();
+        ctx.moveTo(cx - dx, cy - dy);
+        ctx.lineTo(cx + dx, cy + dy);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.18, 0, Math.PI * 2);
+      ctx.fillStyle = '#f0f9ff';
+      ctx.fill();
+      break;
+    }
+    case 'shrine': {
+      // Ancient arcane sanctuary rune circle & glowing diamond star (+4 HP / +15% dmg)
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#fae8ff';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.65);
+      ctx.lineTo(cx + r * 0.26, cy - r * 0.22);
+      ctx.lineTo(cx + r * 0.65, cy);
+      ctx.lineTo(cx + r * 0.26, cy + r * 0.22);
+      ctx.lineTo(cx, cy + r * 0.65);
+      ctx.lineTo(cx - r * 0.26, cy + r * 0.22);
+      ctx.lineTo(cx - r * 0.65, cy);
+      ctx.lineTo(cx - r * 0.26, cy - r * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      break;
+    }
   }
 
   ctx.restore();
@@ -462,6 +627,29 @@ function drawUnitToken(
     'restoration-druid': '恢德',
     'feral-druid': '野德',
     'two-headed-ogre': '雙頭',
+    'merc-goblin-sapper': '炸彈',
+    'merc-goblin-engineer': '工程',
+    'merc-goblin-zeppelin': '飛艇',
+    'merc-ethereal-arcanist': '虛法',
+    'merc-ethereal-stalker': '虛刺',
+    'merc-tuskarr-guard': '海象',
+    'merc-tuskarr-shaman': '冰薩',
+    'merc-centaur-raider': '人馬',
+    'merc-quilboar-geomancer': '荊德',
+    'merc-quilboar-spearman': '野豬',
+    'merc-furbolg-berserker': '熊戰',
+    'merc-furbolg-shaman': '熊祭',
+    'merc-murloc-swarm': '魚群',
+    'merc-gnoll-pack': '狼群',
+    'merc-tolvir-hoplite': '托槍',
+    'merc-tolvir-priest': '法老',
+    'merc-tolvir-sunmage': '日法',
+    'merc-mantid-flier': '螳螂',
+    'merc-nerubian-assassin': '奈幽',
+    'merc-dragon-red': '紅龍',
+    'merc-dragon-green': '綠龍',
+    'merc-dragon-bronze': '銅龍',
+    'merc-dragon-blue': '藍龍',
   };
   const shortLabel =
     UNIT_SHORT_LABELS[unit.typeId] ?? unit.name.slice(0, 2);
@@ -547,6 +735,12 @@ function drawUnitToken(
   }
   if (unit.abilities?.includes('skirmisher')) {
     leftBadges.push({ label: '游', fill: '#312e81', stroke: '#818cf8', text: '#e0e7ff' });
+  }
+  if (unit.abilities?.includes('swarm')) {
+    leftBadges.push({ label: '群', fill: '#134e4a', stroke: '#2dd4bf', text: '#ccfbf1' });
+  }
+  if (unit.flying) {
+    leftBadges.push({ label: '飛', fill: '#0c4a6e', stroke: '#38bdf8', text: '#e0f2fe' });
   }
 
   leftBadges.slice(0, 3).forEach((badge, idx) => {
@@ -664,6 +858,7 @@ export function renderHexGrid(
     lairTerritories,
     siegeableBuildingKeys,
     recruitableCastleKeys,
+    accessibleMercCampKeys,
     hoveredHex,
     selectedUnitId,
     reachable,
@@ -820,7 +1015,53 @@ export function renderHexGrid(
         ctx.restore();
       }
 
+      // Mercenary Camp pill badge
+      if (terrain.id === 'merc-camp') {
+        const isAccessibleCamp = Boolean(accessibleMercCampKeys?.has(key));
+        ctx.save();
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.22))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const pillW = hexSize * 0.92;
+        const pillH = Math.max(10, hexSize * 0.28);
+        const pillY = center.y + hexSize * 0.56;
+        ctx.fillStyle = isAccessibleCamp
+          ? 'rgba(180, 83, 9, 0.95)'
+          : 'rgba(69, 26, 3, 0.85)';
+        ctx.strokeStyle = isAccessibleCamp ? '#fde047' : 'rgba(245, 158, 11, 0.7)';
+        ctx.lineWidth = isAccessibleCamp ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isAccessibleCamp ? '#fef9c3' : '#fde68a';
+        ctx.fillText(isAccessibleCamp ? '⛺僱傭' : '⛺營地', center.x, pillY + 0.5);
+        ctx.restore();
+      }
+
+      // Ancient Shrine blessing badge (+15% combat / +4 HP)
+      if (terrain.id === 'shrine' && !unitHere) {
+        ctx.save();
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const pillW = hexSize * 0.92;
+        const pillH = Math.max(10, hexSize * 0.27);
+        const pillY = center.y + hexSize * 0.56;
+        ctx.fillStyle = 'rgba(88, 28, 135, 0.9)';
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.85)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fae8ff';
+        ctx.fillText('✦+15%', center.x, pillY + 0.5);
+        ctx.restore();
+      }
+
       const isRecruitableCastle = Boolean(recruitableCastleKeys?.has(key));
+      const isAccessibleCamp = Boolean(accessibleMercCampKeys?.has(key));
       const isSiegeable = Boolean(siegeableBuildingKeys?.has(key));
       const isBuilding = isBuildingTerrain(terrain.id);
       const isOwnedBuilding =
@@ -861,6 +1102,11 @@ export function renderHexGrid(
         traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
         ctx.lineWidth = 1.8;
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+        ctx.stroke();
+      } else if (isAccessibleCamp) {
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.2);
+        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.95)';
         ctx.stroke();
       } else {
         traceHexPath(ctx, center.x, center.y, hexSize - 0.6);

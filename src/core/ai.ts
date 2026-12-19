@@ -3,7 +3,12 @@
  * (Strictly no DOM / window / document / Canvas dependencies)
  */
 
-import { getHybridAffinityBonus, getLeadershipBonus, predictCombat } from './combat';
+import {
+  getHybridAffinityBonus,
+  getLeadershipBonus,
+  getSwarmBonus,
+  predictCombat,
+} from './combat';
 import {
   FACTION_PRESETS,
   canAiAttackTarget,
@@ -14,6 +19,7 @@ import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '
 import { TERRAINS, getTerrainAt } from './map';
 import type { Rng } from './rng';
 import {
+  MERCENARY_TEMPLATE_IDS,
   UNIT_TEMPLATES,
   advanceUnit,
   attackBuilding,
@@ -22,12 +28,17 @@ import {
   canSubjugateCreep,
   computeReachableForUnit,
   endTurn,
+  getAccessibleMercCamps,
   getBuildingHp,
   getEffectiveRecruitCost,
+  getFactionIncome,
+  getMercCampSpawnHexes,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
+  getShrineBonus,
   getUnitPromotionOptions,
   hasParentRaceAffinity,
+  hireMercenary,
   isSiegeableBuilding,
   moveUnit,
   recruitUnit,
@@ -138,6 +149,14 @@ function scoreAttackCandidate(
     defender.position,
     state.units,
   );
+  const attackerSwarmBonus = getSwarmBonus(attacker, dest, state.units);
+  const defenderSwarmBonus = getSwarmBonus(
+    defender,
+    defender.position,
+    state.units,
+  );
+  const attackerShrineBonus = getShrineBonus(state.map, dest);
+  const defenderShrineBonus = getShrineBonus(state.map, defender.position);
 
   const pred = predictCombat({
     attacker,
@@ -150,6 +169,10 @@ function scoreAttackCandidate(
     defenderLeadershipBonus,
     attackerAffinityBonus,
     defenderAffinityBonus,
+    attackerSwarmBonus,
+    defenderSwarmBonus,
+    attackerShrineBonus,
+    defenderShrineBonus,
   });
 
   const expectedDamageScore = pred.attacker.expectedEffectiveDamage * 3.0;
@@ -642,6 +665,55 @@ export function stepAiPromote(state: GameState): GameState {
   return current;
 }
 
+/**
+ * 若 AI 有單位駐守於中立傭兵營地旁、金幣充裕且淨收入足以負荷維持費，自動僱傭 1 支合適傭兵。
+ */
+export function stepAiHireMercenary(state: GameState): AiStepResult {
+  if (state.winner !== null) {
+    return { state, action: null };
+  }
+  const faction = state.activeFaction;
+  const camps = getAccessibleMercCamps(state, faction);
+  if (camps.length === 0) {
+    return { state, action: null };
+  }
+  const income = getFactionIncome(state, faction);
+  const gold = state.gold[faction];
+  if (income.netIncome < 3) {
+    return { state, action: null };
+  }
+
+  for (const camp of camps) {
+    const spawns = getMercCampSpawnHexes(state, camp);
+    if (spawns.length === 0) continue;
+
+    const candidates = MERCENARY_TEMPLATE_IDS.map((id) => UNIT_TEMPLATES[id]).filter(
+      (tpl) =>
+        Boolean(tpl) &&
+        tpl.cost <= gold &&
+        income.netIncome - (tpl.upkeepPerTurn ?? 0) >= 2,
+    );
+    if (candidates.length === 0) continue;
+
+    // Pick highest-value affordable mercenary that stays sustainably within upkeep budget
+    const chosen = [...candidates].sort((a, b) => b.cost - a.cost)[0];
+    const res = hireMercenary(state, chosen.typeId, camp, spawns[0]);
+    if (res.recruitedUnit) {
+      return {
+        state: res.state,
+        action: {
+          kind: 'recruit',
+          unitId: res.recruitedUnit.id,
+          templateId: chosen.typeId,
+          castleCoord: res.recruitedUnit.position,
+          score: 55,
+        },
+      };
+    }
+  }
+  return { state, action: null };
+}
+
 export function runAiTurn(
   state: GameState,
   injectedRng?: Rng,
@@ -670,6 +742,15 @@ export function runAiTurn(
     current = step.state;
     if (step.action) {
       actions.push(step.action);
+    }
+  }
+
+  // Hire at accessible neutral mercenary camps when economy is healthy
+  if (current.winner === null) {
+    const mercStep = stepAiHireMercenary(current);
+    if (mercStep.action) {
+      current = mercStep.state;
+      actions.push(mercStep.action);
     }
   }
 

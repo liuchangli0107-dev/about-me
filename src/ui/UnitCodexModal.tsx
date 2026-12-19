@@ -20,6 +20,9 @@ import {
   CREEP_LV1_TEMPLATE_IDS,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  MERCENARY_BRANCHES,
+  MERCENARY_BRANCH_IDS,
+  MERCENARY_TEMPLATE_IDS,
   OGRE_UPGRADE_SKILL_POOL,
   UNIT_TEMPLATES,
   getAdvancementOptions,
@@ -32,7 +35,7 @@ interface UnitCodexModalProps {
   readonly onClose: () => void;
 }
 
-type CodexTab = FactionPresetId | 'hybrids' | 'creeps' | 'rules';
+type CodexTab = FactionPresetId | 'hybrids' | 'mercenaries' | 'creeps' | 'rules';
 
 const DAMAGE_TYPE_LABELS: Readonly<Record<DamageType, string>> = {
   blade: '斬擊',
@@ -93,6 +96,11 @@ const WEAPON_SPECIAL_DOCS: ReadonlyArray<{
     name: '吸血',
     desc: '命中造成實際傷害時，攻擊者立即回復造成傷害 50% 的生命值（向下取整，不超過最大 HP）。',
   },
+  {
+    code: 'breath',
+    name: '吐息範圍攻擊（龍族專屬）',
+    desc: '命中主目標造成傷害時，同步對與目標相鄰的所有其他敵方單位濺射 40% 實際傷害（計入各目標屬性抗性）。',
+  },
 ];
 
 const UNIT_ABILITY_DOCS: ReadonlyArray<{
@@ -134,6 +142,11 @@ const UNIT_ABILITY_DOCS: ReadonlyArray<{
     code: 'skirmisher',
     name: '游擊（無視 ZoC · 進階／英雄）',
     desc: '移動時不受敵方控制區（ZoC）截停，可直接穿梭敵陣側翼切入後排。',
+  },
+  {
+    code: 'swarm',
+    name: '群聚加成（魚人／豺狼人傭兵）',
+    desc: '身旁每有 1 名相鄰己方單位，攻防傷害 +10%（最高疊加至 +40%），愈聚愈強。',
   },
 ];
 
@@ -500,6 +513,100 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     </div>
   );
 
+  const renderMercenariesTab = () => (
+    <div className="space-y-4">
+      <div className="p-4 rounded-xl bg-amber-950/35 border border-amber-500/45 space-y-1.5 text-xs">
+        <h4 className="text-sm font-extrabold text-amber-200">
+          ⛺ 中立傭兵營地（Neutral Camp）與每回合維持費規則
+        </h4>
+        <p className="text-slate-300 leading-relaxed">
+          • <strong>就近僱傭</strong>：全 11 張戰場地圖皆設有中立傭兵營地（地圖編輯器亦可自由放置）；任一勢力只要將單位移動至營地旁（距離 1 格內），點擊營地或頂部「⛺ 傭兵營地」按鈕即可僱傭 9 大中立分支共 23 支特殊兵種。
+          <br />• <strong>每回合維持費（Upkeep）</strong>：所有傭兵每回合開始自動扣除維持費（1G～6G/回合）；若該勢力金幣不足支付維持費，金幣歸零且己方傭兵該回合士氣低落（傷害與移動力減半）。
+          <br />• <strong>三大特色機制</strong>：<strong>✈️ 飛行無視地形</strong>（飛艇、螳螂人、守護巨龍全地形耗 1）、<strong>🐟 群聚加成</strong>（魚人／豺狼人每相鄰 1 友軍 +10% 傷，上限 +40%）、<strong>🐉 吐息範圍攻擊</strong>（四大守護巨龍命中時對鄰格敵軍濺射 40% 傷害）。
+        </p>
+      </div>
+
+      {MERCENARY_BRANCH_IDS.map((bId) => {
+        const branch = MERCENARY_BRANCHES[bId];
+        const units = MERCENARY_TEMPLATE_IDS.map((id) => UNIT_TEMPLATES[id]).filter(
+          (t): t is UnitTemplate => Boolean(t && t.mercBranch === bId),
+        );
+        return (
+          <div
+            key={bId}
+            className="p-4 rounded-xl bg-slate-800/55 border border-slate-700 space-y-2.5"
+          >
+            <div>
+              <h4 className="text-sm font-extrabold text-amber-200">
+                {branch.icon} {branch.name}
+              </h4>
+              <p className="text-xs text-slate-300 mt-0.5">{branch.summary}</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {units.map((tpl) => (
+                <div
+                  key={tpl.typeId}
+                  className="p-3 rounded-lg bg-slate-900/85 border border-slate-700/80 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-xs font-bold text-slate-100">
+                      {tpl.name}
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
+                        {tpl.cost}G
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200">
+                        -{tpl.upkeepPerTurn ?? 0}G/回
+                      </span>
+                      <span className="text-slate-300">
+                        HP {tpl.maxHp} · MP {tpl.maxMoves}
+                      </span>
+                    </div>
+                  </div>
+                  {tpl.specialSummary && (
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      {tpl.specialSummary}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-1">
+                    {tpl.flying && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/20 text-sky-200 border border-sky-400/35">
+                        ✈️ 飛行
+                      </span>
+                    )}
+                    {tpl.abilities?.map((ab) => (
+                      <span
+                        key={ab}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/20 text-indigo-200 border border-indigo-400/35"
+                      >
+                        ✦ {UNIT_ABILITY_LABELS[ab]}
+                      </span>
+                    ))}
+                    {tpl.weapons.map((w) => (
+                      <span
+                        key={w.id}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-200"
+                      >
+                        {w.name}({RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type]}) {w.damage}×{w.strikes}
+                        {w.specials?.length
+                          ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                          : ''}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400">
+                    抗性：{formatResistances(tpl)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   const renderCreepsTab = () => {
     const creepIds: readonly string[] = [
       CREEP_DRAGON_HERO_TEMPLATE_ID,
@@ -601,7 +708,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
             <br />• <strong>同陣營 AI 不互攻</strong>：聯盟內種族、部落內種族 AI 嚴格不互攻，並可於陣營設定自訂跨種族仇恨值（0～100）。
             <br />• <strong>鏡頭控制</strong>：支援滑鼠滾輪縮放（80%～280%）與右鍵／中鍵／Shift＋左鍵拖曳平移。
-            <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
+            <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製 14 種地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
+            <br />• <strong>🏔️ 14 種戰術地形與 11 張主題戰場</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（地精／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並支援北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 11 張地圖。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
@@ -733,6 +841,17 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('mercenaries')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+              activeTab === 'mercenaries'
+                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            ⛺ 傭兵營地
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('creeps')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
               activeTab === 'creeps'
@@ -761,9 +880,11 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             ? renderRulesTab()
             : activeTab === 'hybrids'
               ? renderHybridsTab()
-              : activeTab === 'creeps'
-                ? renderCreepsTab()
-                : renderFactionUnits(activeTab)}
+              : activeTab === 'mercenaries'
+                ? renderMercenariesTab()
+                : activeTab === 'creeps'
+                  ? renderCreepsTab()
+                  : renderFactionUnits(activeTab)}
         </div>
 
         {/* Footer */}

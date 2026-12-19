@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   HYBRID_AFFINITY_DAMAGE_BONUS,
+  SHRINE_COMBAT_BONUS,
   getHybridAffinityBonus,
   predictCombat,
 } from '../../src/core/combat';
@@ -79,6 +80,7 @@ import {
   getLairCoords,
   getOwnedCastleCluster,
   getRecruitableCastleHexes,
+  getShrineBonus,
   getUnitMaxLevel,
   getUnitPromotionOptions,
   isSiegeableBuilding,
@@ -751,7 +753,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(promoted.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
   });
 
-  it('supports all 7 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
+  it('supports all 11 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
     const expectedDims: Record<string, [number, number]> = {
       'classic-river': [26, 16],
       'bridge-crossing': [28, 18],
@@ -760,9 +762,13 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'six-kingdoms': [36, 24],
       'eight-realms': [42, 26],
       'sixteen-castles': [48, 32],
+      'northrend-tundra': [30, 20],
+      'uldum-canyon': [32, 20],
+      'maelstrom-islands': [36, 24],
+      'mercenary-citadel': [34, 22],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(7);
+    expect(MAP_PRESET_IDS).toHaveLength(11);
     for (const mapId of MAP_PRESET_IDS) {
       const state = createInitialSkirmishState(77, mapId);
       const [cols, rows] = expectedDims[mapId];
@@ -777,7 +783,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         const key = hexKey(u.position);
         expect(occupied.has(key)).toBe(false);
         occupied.add(key);
-        expect(getTerrainAt(state.map, u.position)?.id).not.toBe('river');
+        const tid = getTerrainAt(state.map, u.position)?.id;
+        expect(tid).not.toBe('river');
+        expect(tid).not.toBe('mountain');
+        expect(tid).not.toBe('lair');
+        expect(tid).not.toBe('merc-camp');
       }
 
       expect(getRecruitableCastleHexes(state, 'player').length).toBeGreaterThan(0);
@@ -852,7 +862,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(skipped.turn).toBe(2);
   });
 
-  it('enforces exact building clusters on all 4 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
+  it('enforces exact building clusters on all 11 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
     const getClusters = (
       map: GameState['map'],
       targetId: 'village' | 'town' | 'castle',
@@ -1674,5 +1684,63 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const reverted = undoLastAction(history1);
     expect(reverted.present.units.find((u) => u.id === 'p1')?.hasAttacked).toBe(false);
     expect(reverted.present.units.find((u) => u.id === 'p1')?.movesLeft).toBe(unit.maxMoves);
+  });
+
+  it('applies Ancient Shrine (+4 HP turn heal and +15% combat damage) and Desert/Snow racial terrain affinities', () => {
+    const map = createMapFromAscii([
+      'AGDS',
+      'GGGG',
+    ]);
+    const warriorOnShrine = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 }, {
+      hp: 20,
+      alignment: 'neutral',
+    });
+    const enemyOnGrass = createGameUnit('e1', 'warrior', 'enemy', { col: 1, row: 0 }, {
+      hp: 38,
+      alignment: 'neutral',
+    });
+
+    // Shrine bonus detection & combat prediction
+    expect(getShrineBonus(map, { col: 0, row: 0 })).toBe(SHRINE_COMBAT_BONUS);
+    expect(getShrineBonus(map, { col: 1, row: 0 })).toBe(0);
+
+    const predNoShrine = predictCombat({
+      attacker: warriorOnShrine,
+      defender: enemyOnGrass,
+      attackerWeapon: warriorOnShrine.weapons[0],
+      attackerDefense: 55,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerShrineBonus: 0,
+    });
+    const predOnShrine = predictCombat({
+      attacker: warriorOnShrine,
+      defender: enemyOnGrass,
+      attackerWeapon: warriorOnShrine.weapons[0],
+      attackerDefense: 55,
+      defenderDefense: 40,
+      timeOfDay: 'dawn',
+      attackerShrineBonus: getShrineBonus(map, warriorOnShrine.position),
+    });
+    expect(predOnShrine.attacker.shrineBonus).toBe(15);
+    expect(predOnShrine.attacker.damagePerStrike).toBeGreaterThan(predNoShrine.attacker.damagePerStrike);
+
+    // Shrine turn heal (+4 HP) at start of player turn
+    let state = makeTestState({
+      map,
+      units: [warriorOnShrine, enemyOnGrass],
+      activeFaction: 'enemy',
+      timeOfDay: 'dawn',
+    });
+    state = endTurn(state);
+    expect(state.units.find((u) => u.id === 'p1')?.hp).toBe(24);
+
+    // Racial affinities on Desert (D: col 2) and Snow (S: col 3)
+    expect(getUnitMoveCost(map, { col: 2, row: 0 }, 'human')).toBe(2);
+    expect(getUnitMoveCost(map, { col: 2, row: 0 }, 'goblin')).toBe(1);
+    expect(getUnitMoveCost(map, { col: 2, row: 0 }, 'earthen')).toBe(1);
+    expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'human')).toBe(2);
+    expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'dwarf')).toBe(1);
+    expect(getUnitMoveCost(map, { col: 3, row: 0 }, 'draenei')).toBe(1);
   });
 });

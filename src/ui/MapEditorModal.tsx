@@ -63,11 +63,17 @@ const TERRAIN_PALETTE_ORDER: readonly TerrainId[] = [
   'grassland',
   'forest',
   'hills',
+  'mountain',
   'river',
+  'bridge',
+  'desert',
+  'snow',
+  'shrine',
   'village',
   'town',
   'castle',
   'lair',
+  'merc-camp',
 ] as const;
 
 const SIZE_PRESETS: ReadonlyArray<{ readonly label: string; readonly cols: number; readonly rows: number }> = [
@@ -703,6 +709,7 @@ const MapEditorModal: React.FC<MapEditorModalProps> = ({
                 <span className="text-slate-300">🏘️ 城鎮 {analysis.townHexes}格</span>
                 <span className="text-slate-300">🏡 村落 {analysis.villageHexes}</span>
                 <span className="text-purple-300">🕳️ 巢穴 {analysis.lairHexes}</span>
+                <span className="text-amber-300">⛺ 營地 {analysis.mercCampHexes}</span>
               </div>
               <span className="text-sky-300">
                 {hoveredHex && hoveredTerrain

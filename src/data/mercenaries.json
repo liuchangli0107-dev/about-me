@@ -1,0 +1,519 @@
+{
+  "branches": {
+    "goblin": {
+      "id": "goblin",
+      "name": "熱砂地精商會",
+      "icon": "💣",
+      "summary": "熱砂港／藏寶海灣中立分支：炸彈兵狂暴爆破、工程師緩速支援與飛行飛艇火力壓制。"
+    },
+    "ethereal": {
+      "id": "ethereal",
+      "name": "虛靈星界行者",
+      "icon": "✨",
+      "summary": "高機動性、相位奧術護盾與必中法術／游擊刺客型中立精銳。"
+    },
+    "tuskarr": {
+      "id": "tuskarr",
+      "name": "海象人北境漁民",
+      "icon": "🧊",
+      "summary": "完全中立的北境守護者：高血量重防、捕魚網定身控場與寒冰薩滿治療支援。"
+    },
+    "nomad": {
+      "id": "nomad",
+      "name": "野豬人與半人馬",
+      "icon": "🐎",
+      "summary": "荒野遊牧部落：高機動半人馬突擊騎兵、荊棘德魯伊與低成本投矛手。"
+    },
+    "furbolg": {
+      "id": "furbolg",
+      "name": "熊怪古林守護者",
+      "icon": "🐻",
+      "summary": "古老森林守衛：高血量近戰肉盾狂戰士與進階自然群體治療者。"
+    },
+    "swarm": {
+      "id": "swarm",
+      "name": "魚人與豺狼人群潮",
+      "icon": "🐟",
+      "summary": "超低成本野外群聚生物：具備「群聚加成（swarm）」，相鄰友軍越多攻擊力越強（最高 +40%）。"
+    },
+    "tolvir": {
+      "id": "tolvir",
+      "name": "托維爾泰坦造物",
+      "icon": "☀️",
+      "summary": "奧丹姆石膚精銳：重甲領袖槍兵、法老聖療牧師與必中太陽射線法師。"
+    },
+    "insectoid": {
+      "id": "insectoid",
+      "name": "螳螂人與奈幽蟲族",
+      "icon": "🪲",
+      "summary": "高機動飛行掠空兵與地穴劇毒蛛網刺客，專精側翼切入與持續耗血。"
+    },
+    "dragonflight": {
+      "id": "dragonflight",
+      "name": "五大龍軍團守護巨龍",
+      "icon": "🐉",
+      "summary": "終極中立守護巨龍：飛行無視地形、極高移動力，具備「吐息範圍攻擊（breath）」濺射鄰格敵軍 40% 傷害！"
+    }
+  },
+  "units": {
+    "merc-goblin-sapper": {
+      "typeId": "merc-goblin-sapper",
+      "name": "熱砂炸彈兵",
+      "race": "goblin",
+      "isMercenary": true,
+      "mercBranch": "goblin",
+      "upkeepPerTurn": 2,
+      "specialSummary": "熱砂中立傭兵（維持 2G/回合）：火焰狂暴炸藥近戰爆發與投擲高爆彈",
+      "level": 1,
+      "cost": 18,
+      "alignment": "neutral",
+      "maxHp": 32,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "sapper-charge", "name": "高爆狂暴炸藥", "damage": 9, "strikes": 3, "range": "melee", "type": "fire", "specials": ["berserk"] },
+        { "id": "goblin-bomb", "name": "熱砂手雷", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+      ],
+      "resistances": { "fire": 25 }
+    },
+    "merc-goblin-engineer": {
+      "typeId": "merc-goblin-engineer",
+      "name": "藏寶海灣工程師",
+      "race": "goblin",
+      "isMercenary": true,
+      "mercBranch": "goblin",
+      "upkeepPerTurn": 2,
+      "specialSummary": "藏寶海灣傭兵（維持 2G/回合）：蒸汽護甲配遠程電網緩速控場與神射砲塔",
+      "level": 1,
+      "cost": 20,
+      "alignment": "neutral",
+      "maxHp": 36,
+      "maxMoves": 5,
+      "weapons": [
+        { "id": "wrench-slam", "name": "蒸汽扳手", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "net-launcher", "name": "高壓電網砲", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "slow"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 15 }
+    },
+    "merc-goblin-zeppelin": {
+      "typeId": "merc-goblin-zeppelin",
+      "name": "熱砂飛艇支援艦",
+      "race": "goblin",
+      "isMercenary": true,
+      "mercBranch": "goblin",
+      "upkeepPerTurn": 3,
+      "flying": true,
+      "specialSummary": "中立飛行支援艦（維持 3G/回合）：飛行無視地形（全地形耗 1）＋領袖光環＋神射高空轟炸",
+      "abilities": ["leadership", "skirmisher"],
+      "level": 2,
+      "cost": 28,
+      "alignment": "neutral",
+      "maxHp": 46,
+      "maxMoves": 7,
+      "weapons": [
+        { "id": "zeppelin-ram", "name": "鋼鐵艇身撞擊", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "aerial-bombard", "name": "高空轟炸彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 5, "impact": 15, "fire": 15 }
+    },
+    "merc-ethereal-arcanist": {
+      "typeId": "merc-ethereal-arcanist",
+      "name": "虛靈秘法師",
+      "race": "nightborne",
+      "isMercenary": true,
+      "mercBranch": "ethereal",
+      "upkeepPerTurn": 3,
+      "specialSummary": "虛靈傭兵（維持 3G/回合）：7 MP 游擊高機動、虛空護盾高抗性與必中奧術射線",
+      "abilities": ["skirmisher"],
+      "level": 2,
+      "cost": 24,
+      "alignment": "neutral",
+      "maxHp": 38,
+      "maxMoves": 7,
+      "weapons": [
+        { "id": "phase-blade", "name": "相位秘刃", "damage": 7, "strikes": 2, "range": "melee", "type": "blade" },
+        { "id": "arcane-barrage", "name": "星界奧術爆", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical"] }
+      ],
+      "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 40, "cold": 40 }
+    },
+    "merc-ethereal-stalker": {
+      "typeId": "merc-ethereal-stalker",
+      "name": "虛靈星界刺客",
+      "race": "nightborne",
+      "isMercenary": true,
+      "mercBranch": "ethereal",
+      "upkeepPerTurn": 3,
+      "specialSummary": "虛靈傭兵（維持 3G/回合）：8 MP 極速游擊＋護盾抗性，相位吸血雙刃切入後排",
+      "abilities": ["skirmisher"],
+      "level": 2,
+      "cost": 25,
+      "alignment": "neutral",
+      "maxHp": 40,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "void-edge", "name": "相位吸魂雙刃", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+        { "id": "nexus-shard", "name": "星界飛鏢", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 30, "cold": 30 }
+    },
+    "merc-tuskarr-guard": {
+      "typeId": "merc-tuskarr-guard",
+      "name": "海象人北境漁衛",
+      "race": "draenei",
+      "isMercenary": true,
+      "mercBranch": "tuskarr",
+      "upkeepPerTurn": 2,
+      "specialSummary": "海象人傭兵（維持 2G/回合）：52 HP 重防高抗、涉水靈活，捕魚網神射定身緩速控場",
+      "level": 1,
+      "cost": 20,
+      "alignment": "neutral",
+      "maxHp": 52,
+      "maxMoves": 5,
+      "weapons": [
+        { "id": "whalebone-spear", "name": "鯨骨重矛", "damage": 8, "strikes": 3, "range": "melee", "type": "pierce" },
+        { "id": "fishing-net", "name": "北境捕魚網", "damage": 6, "strikes": 2, "range": "ranged", "type": "impact", "specials": ["slow", "marksman"] }
+      ],
+      "resistances": { "blade": 20, "pierce": 15, "impact": 20, "cold": 40 }
+    },
+    "merc-tuskarr-shaman": {
+      "typeId": "merc-tuskarr-shaman",
+      "name": "海象人寒冰薩滿",
+      "race": "draenei",
+      "isMercenary": true,
+      "mercBranch": "tuskarr",
+      "upkeepPerTurn": 2,
+      "specialSummary": "海象人傭兵（維持 2G/回合）：鄰格群療 +6 HP 並解毒，必中寒冰箭緩速支援",
+      "abilities": ["heals", "cures"],
+      "level": 1,
+      "cost": 22,
+      "alignment": "neutral",
+      "maxHp": 40,
+      "maxMoves": 5,
+      "weapons": [
+        { "id": "ivory-staff", "name": "海象牙法杖", "damage": 6, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "glacial-wave", "name": "極地寒冰術", "damage": 7, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+      ],
+      "resistances": { "blade": 10, "impact": 10, "cold": 45 }
+    },
+    "merc-centaur-raider": {
+      "typeId": "merc-centaur-raider",
+      "name": "半人馬突擊騎兵",
+      "race": "tauren",
+      "isMercenary": true,
+      "mercBranch": "nomad",
+      "upkeepPerTurn": 2,
+      "specialSummary": "半人馬遊牧傭兵（維持 2G/回合）：8 MP 草原高速騎兵＋游擊無視 ZoC，衝鋒長槍突襲",
+      "abilities": ["skirmisher"],
+      "level": 2,
+      "cost": 21,
+      "alignment": "neutral",
+      "maxHp": 42,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "khan-lance", "name": "汗國衝鋒槍", "damage": 10, "strikes": 3, "range": "melee", "type": "pierce" },
+        { "id": "nomad-bow", "name": "馬背短弓", "damage": 6, "strikes": 2, "range": "ranged", "type": "pierce" }
+      ],
+      "resistances": { "blade": 10, "impact": 10 }
+    },
+    "merc-quilboar-geomancer": {
+      "typeId": "merc-quilboar-geomancer",
+      "name": "野豬人荊棘德魯伊",
+      "race": "tauren",
+      "isMercenary": true,
+      "mercBranch": "nomad",
+      "upkeepPerTurn": 2,
+      "specialSummary": "野豬人遊牧傭兵（維持 2G/回合）：鄰格群療 +6 HP、必中荊棘纏繞緩速敵軍",
+      "abilities": ["heals"],
+      "level": 1,
+      "cost": 19,
+      "alignment": "neutral",
+      "maxHp": 36,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "briar-club", "name": "荊棘木杖", "damage": 6, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "thorn-volley", "name": "荊棘纏繞術", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["magical", "slow"] }
+      ],
+      "resistances": { "blade": 10, "pierce": 10 }
+    },
+    "merc-quilboar-spearman": {
+      "typeId": "merc-quilboar-spearman",
+      "name": "野豬人荒野投矛手",
+      "race": "orc",
+      "isMercenary": true,
+      "mercBranch": "nomad",
+      "upkeepPerTurn": 1,
+      "specialSummary": "野豬人輕裝傭兵（維持 1G/回合）：低成本神射投矛手，丘陵機動靈活",
+      "level": 1,
+      "cost": 15,
+      "alignment": "neutral",
+      "maxHp": 32,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "boar-tusk", "name": "獠牙短矛", "damage": 6, "strikes": 2, "range": "melee", "type": "pierce" },
+        { "id": "barbed-javelin", "name": "倒鉤投矛", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+      ],
+      "resistances": { "pierce": 10 }
+    },
+    "merc-furbolg-berserker": {
+      "typeId": "merc-furbolg-berserker",
+      "name": "熊怪森林狂戰盾衛",
+      "race": "night-elf",
+      "isMercenary": true,
+      "mercBranch": "furbolg",
+      "upkeepPerTurn": 2,
+      "specialSummary": "熊怪傭兵（維持 2G/回合）：54 HP 森林重裝肉盾（林地耗 1／閃避 70%），近戰狂暴熊爪",
+      "level": 2,
+      "cost": 22,
+      "alignment": "neutral",
+      "maxHp": 54,
+      "maxMoves": 5,
+      "weapons": [
+        { "id": "ursa-claws", "name": "狂暴熊爪", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+        { "id": "timber-maul", "name": "古樹重擊", "damage": 11, "strikes": 2, "range": "melee", "type": "impact", "specials": ["slow"] }
+      ],
+      "resistances": { "blade": 20, "pierce": 15, "impact": 20 }
+    },
+    "merc-furbolg-shaman": {
+      "typeId": "merc-furbolg-shaman",
+      "name": "熊怪古林自然祭司",
+      "race": "night-elf",
+      "isMercenary": true,
+      "mercBranch": "furbolg",
+      "upkeepPerTurn": 2,
+      "specialSummary": "熊怪傭兵（維持 2G/回合）：森林高閃避＋進階自然群療 +8 HP 並解毒，遠程藤蔓緩速",
+      "abilities": ["heals-8", "cures"],
+      "level": 2,
+      "cost": 23,
+      "alignment": "neutral",
+      "maxHp": 44,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "elder-totem", "name": "古林圖騰杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "forest-wrath", "name": "古林自然怒火", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical", "slow"] }
+      ],
+      "resistances": { "blade": 10, "impact": 15 }
+    },
+    "merc-murloc-swarm": {
+      "typeId": "merc-murloc-swarm",
+      "name": "魚人群潮突襲者",
+      "race": "undead",
+      "isMercenary": true,
+      "mercBranch": "swarm",
+      "upkeepPerTurn": 1,
+      "specialSummary": "魚人群聚傭兵（超低價 9G／維持 1G）：群聚加成（每相鄰 1 友軍 +10% 傷，上限 +40%）＋劇毒飛沫",
+      "abilities": ["swarm"],
+      "level": 1,
+      "cost": 9,
+      "alignment": "neutral",
+      "maxHp": 24,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "murloc-shiv", "name": "潮汐骨刃", "damage": 5, "strikes": 3, "range": "melee", "type": "pierce" },
+        { "id": "swarm-spit", "name": "群潮毒液", "damage": 4, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["poison"] }
+      ],
+      "resistances": { "cold": 20 }
+    },
+    "merc-gnoll-pack": {
+      "typeId": "merc-gnoll-pack",
+      "name": "豺狼人部族群盜",
+      "race": "orc",
+      "isMercenary": true,
+      "mercBranch": "swarm",
+      "upkeepPerTurn": 1,
+      "specialSummary": "豺狼人群聚傭兵（低價 10G／維持 1G）：群聚加成（每相鄰 1 友軍 +10% 傷，上限 +40%），人海圍毆利器",
+      "abilities": ["swarm"],
+      "level": 1,
+      "cost": 10,
+      "alignment": "neutral",
+      "maxHp": 28,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "pack-cleaver", "name": "群狼柴刀", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+        { "id": "pack-rock", "name": "投石騷擾", "damage": 4, "strikes": 2, "range": "ranged", "type": "impact" }
+      ],
+      "resistances": { "impact": 10 }
+    },
+    "merc-tolvir-hoplite": {
+      "typeId": "merc-tolvir-hoplite",
+      "name": "托維爾重甲槍兵",
+      "race": "earthen",
+      "isMercenary": true,
+      "mercBranch": "tolvir",
+      "upkeepPerTurn": 3,
+      "specialSummary": "泰坦造物傭兵（維持 3G/回合）：泰坦石膚全物理抗 25%、領袖光環與重裝長槍陣",
+      "abilities": ["leadership"],
+      "level": 2,
+      "cost": 25,
+      "alignment": "lawful",
+      "maxHp": 56,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "titan-halberd", "name": "奧丹姆泰坦長槍", "damage": 11, "strikes": 3, "range": "melee", "type": "pierce" },
+        { "id": "sun-javelin", "name": "耀日標槍", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+      ],
+      "resistances": { "blade": 25, "pierce": 25, "impact": 25, "fire": 20 }
+    },
+    "merc-tolvir-priest": {
+      "typeId": "merc-tolvir-priest",
+      "name": "托維爾法老牧師",
+      "race": "earthen",
+      "isMercenary": true,
+      "mercBranch": "tolvir",
+      "upkeepPerTurn": 3,
+      "specialSummary": "泰坦造物傭兵（維持 3G/回合）：單體聖療 35%＋淨化劇毒，必中太陽神火",
+      "abilities": ["heal-single-plus", "cures"],
+      "level": 2,
+      "cost": 26,
+      "alignment": "lawful",
+      "maxHp": 44,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "pharaoh-scepter", "name": "法老權杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+        { "id": "solar-smite", "name": "法老聖火", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 30 }
+    },
+    "merc-tolvir-sunmage": {
+      "typeId": "merc-tolvir-sunmage",
+      "name": "托維爾太陽射線法師",
+      "race": "earthen",
+      "isMercenary": true,
+      "mercBranch": "tolvir",
+      "upkeepPerTurn": 3,
+      "specialSummary": "泰坦造物傭兵（維持 3G/回合）：極致必中太陽射線 11×3 熔毀重甲，抗火 40%",
+      "level": 2,
+      "cost": 27,
+      "alignment": "lawful",
+      "maxHp": 40,
+      "maxMoves": 6,
+      "weapons": [
+        { "id": "sun-blade", "name": "烈日秘杖", "damage": 6, "strikes": 2, "range": "melee", "type": "fire" },
+        { "id": "solar-beam", "name": "奧丹姆太陽射線", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+      ],
+      "resistances": { "blade": 10, "pierce": 10, "impact": 10, "fire": 40 }
+    },
+    "merc-mantid-flier": {
+      "typeId": "merc-mantid-flier",
+      "name": "螳螂人飛翼掠空者",
+      "race": "goblin",
+      "isMercenary": true,
+      "mercBranch": "insectoid",
+      "upkeepPerTurn": 3,
+      "flying": true,
+      "specialSummary": "螳螂人飛行傭兵（維持 3G/回合）：8 MP 飛行無視地形＋游擊無視 ZoC，琥珀毒刃高速奇襲",
+      "abilities": ["skirmisher"],
+      "level": 2,
+      "cost": 26,
+      "alignment": "chaotic",
+      "maxHp": 40,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "amber-scythes", "name": "琥珀劇毒鐮刀", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+        { "id": "sonic-pulse", "name": "蟲翼音波彈", "damage": 7, "strikes": 3, "range": "ranged", "type": "impact", "specials": ["marksman"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 10, "impact": 10 }
+    },
+    "merc-nerubian-assassin": {
+      "typeId": "merc-nerubian-assassin",
+      "name": "奈幽地穴劇毒刺客",
+      "race": "undead",
+      "isMercenary": true,
+      "mercBranch": "insectoid",
+      "upkeepPerTurn": 3,
+      "specialSummary": "奈幽蟲族傭兵（維持 3G/回合）：7 MP 游擊切入，劇毒顎爪配神射蛛網緩速控殺",
+      "abilities": ["skirmisher"],
+      "level": 2,
+      "cost": 25,
+      "alignment": "chaotic",
+      "maxHp": 42,
+      "maxMoves": 7,
+      "weapons": [
+        { "id": "nerubian-fangs", "name": "奈幽毒顎", "damage": 9, "strikes": 3, "range": "melee", "type": "pierce", "specials": ["poison"] },
+        { "id": "crypt-web", "name": "地穴劇毒蛛網", "damage": 7, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman", "slow"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 15, "cold": 25 }
+    },
+    "merc-dragon-red": {
+      "typeId": "merc-dragon-red",
+      "name": "紅龍・生命守護巨龍",
+      "race": "dragonkin",
+      "isMercenary": true,
+      "mercBranch": "dragonflight",
+      "upkeepPerTurn": 6,
+      "flying": true,
+      "specialSummary": "終極巨龍傭兵（維持 6G/回合）：8 MP 飛行無視地形＋群療 +8 HP；生命烈焰吐息具範圍濺射（鄰格敵軍 40% 傷）",
+      "abilities": ["heals-8"],
+      "level": 3,
+      "cost": 45,
+      "alignment": "neutral",
+      "maxHp": 72,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "red-dragon-claw", "name": "紅龍巨爪", "damage": 12, "strikes": 3, "range": "melee", "type": "blade" },
+        { "id": "red-dragon-breath", "name": "生命烈焰吐息", "damage": 12, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "breath"] }
+      ],
+      "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 60 }
+    },
+    "merc-dragon-green": {
+      "typeId": "merc-dragon-green",
+      "name": "綠龍・翡翠夢境巨龍",
+      "race": "dragonkin",
+      "isMercenary": true,
+      "mercBranch": "dragonflight",
+      "upkeepPerTurn": 5,
+      "flying": true,
+      "specialSummary": "終極巨龍傭兵（維持 5G/回合）：8 MP 飛行無視地形＋淨化劇毒；翡翠毒霧吐息具劇毒與範圍濺射 40%",
+      "abilities": ["cures", "skirmisher"],
+      "level": 3,
+      "cost": 43,
+      "alignment": "neutral",
+      "maxHp": 68,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "green-dragon-claw", "name": "翡翠龍爪", "damage": 11, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+        { "id": "emerald-breath", "name": "翡翠夢境吐息", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "poison", "breath"] }
+      ],
+      "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 40, "cold": 30 }
+    },
+    "merc-dragon-bronze": {
+      "typeId": "merc-dragon-bronze",
+      "name": "青銅龍・時光守護巨龍",
+      "race": "dragonkin",
+      "isMercenary": true,
+      "mercBranch": "dragonflight",
+      "upkeepPerTurn": 5,
+      "flying": true,
+      "specialSummary": "終極巨龍傭兵（維持 5G/回合）：8 MP 飛行無視地形＋領袖光環；時砂吐息具緩速與範圍濺射 40%",
+      "abilities": ["leadership"],
+      "level": 3,
+      "cost": 44,
+      "alignment": "neutral",
+      "maxHp": 70,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "bronze-dragon-claw", "name": "青銅龍翼擊", "damage": 11, "strikes": 3, "range": "melee", "type": "impact" },
+        { "id": "sand-time-breath", "name": "時光砂暴吐息", "damage": 11, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow", "breath"] }
+      ],
+      "resistances": { "blade": 25, "pierce": 20, "impact": 25, "fire": 40, "cold": 40 }
+    },
+    "merc-dragon-blue": {
+      "typeId": "merc-dragon-blue",
+      "name": "藍龍・奧術守護巨龍",
+      "race": "dragonkin",
+      "isMercenary": true,
+      "mercBranch": "dragonflight",
+      "upkeepPerTurn": 6,
+      "flying": true,
+      "specialSummary": "終極巨龍傭兵（維持 6G/回合）：8 MP 飛行無視地形＋50% 雙法抗；奧術冰息 13×3 必中並範圍濺射 40%",
+      "level": 3,
+      "cost": 46,
+      "alignment": "neutral",
+      "maxHp": 66,
+      "maxMoves": 8,
+      "weapons": [
+        { "id": "blue-dragon-claw", "name": "秘法龍爪", "damage": 11, "strikes": 3, "range": "melee", "type": "blade" },
+        { "id": "arcane-frost-breath", "name": "奧術極寒吐息", "damage": 13, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "breath"] }
+      ],
+      "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 50, "cold": 50 }
+    }
+  }
+}

@@ -45,6 +45,7 @@ export interface CustomMapAnalysis {
   readonly townHexes: number;
   readonly villageHexes: number;
   readonly lairHexes: number;
+  readonly mercCampHexes: number;
   readonly riverHexes: number;
   readonly forestHexes: number;
   readonly hillsHexes: number;
@@ -65,6 +66,12 @@ const TERRAIN_TO_CHAR: Readonly<Record<TerrainId, string>> = {
   town: 'T',
   village: 'V',
   lair: 'L',
+  'merc-camp': 'M',
+  mountain: 'X',
+  bridge: 'B',
+  desert: 'D',
+  snow: 'S',
+  shrine: 'A',
 };
 
 /**
@@ -289,6 +296,7 @@ export function analyzeCustomMap(map: GameMap): CustomMapAnalysis {
   let townHexes = 0;
   let villageHexes = 0;
   let lairHexes = 0;
+  let mercCampHexes = 0;
   let riverHexes = 0;
   let forestHexes = 0;
   let hillsHexes = 0;
@@ -307,6 +315,9 @@ export function analyzeCustomMap(map: GameMap): CustomMapAnalysis {
           break;
         case 'lair':
           lairHexes++;
+          break;
+        case 'merc-camp':
+          mercCampHexes++;
           break;
         case 'river':
           riverHexes++;
@@ -343,6 +354,7 @@ export function analyzeCustomMap(map: GameMap): CustomMapAnalysis {
     townHexes,
     villageHexes,
     lairHexes,
+    mercCampHexes,
     riverHexes,
     forestHexes,
     hillsHexes,

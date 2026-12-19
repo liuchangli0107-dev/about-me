@@ -23,6 +23,10 @@ interface CombatModalProps {
   readonly defenderLeadershipBonus?: number;
   readonly attackerAffinityBonus?: number;
   readonly defenderAffinityBonus?: number;
+  readonly attackerSwarmBonus?: number;
+  readonly defenderSwarmBonus?: number;
+  readonly attackerShrineBonus?: number;
+  readonly defenderShrineBonus?: number;
   readonly timeOfDay: TimeOfDay;
   readonly selectedWeaponId: string;
   readonly onSelectWeapon: (weaponId: string) => void;
@@ -47,6 +51,10 @@ const CombatModal: React.FC<CombatModalProps> = ({
   defenderLeadershipBonus = 0,
   attackerAffinityBonus = 0,
   defenderAffinityBonus = 0,
+  attackerSwarmBonus = 0,
+  defenderSwarmBonus = 0,
+  attackerShrineBonus = 0,
+  defenderShrineBonus = 0,
   timeOfDay,
   selectedWeaponId,
   onSelectWeapon,
@@ -81,6 +89,10 @@ const CombatModal: React.FC<CombatModalProps> = ({
     defenderLeadershipBonus,
     attackerAffinityBonus,
     defenderAffinityBonus,
+    attackerSwarmBonus,
+    defenderSwarmBonus,
+    attackerShrineBonus,
+    defenderShrineBonus,
   });
 
   useEffect(() => {
@@ -194,6 +206,16 @@ const CombatModal: React.FC<CombatModalProps> = ({
                       (親和 +{prediction.attacker.affinityBonus}%)
                     </span>
                   )}
+                  {prediction.attacker.swarmBonus > 0 && (
+                    <span className="ml-1 text-teal-300 font-bold">
+                      (群聚 +{prediction.attacker.swarmBonus}%)
+                    </span>
+                  )}
+                  {prediction.attacker.shrineBonus > 0 && (
+                    <span className="ml-1 text-fuchsia-300 font-bold">
+                      (神殿 +{prediction.attacker.shrineBonus}%)
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -255,6 +277,16 @@ const CombatModal: React.FC<CombatModalProps> = ({
                     {prediction.defender.affinityBonus > 0 && (
                       <span className="ml-1 text-cyan-300 font-bold">
                         (親和 +{prediction.defender.affinityBonus}%)
+                      </span>
+                    )}
+                    {prediction.defender.swarmBonus > 0 && (
+                      <span className="ml-1 text-teal-300 font-bold">
+                        (群聚 +{prediction.defender.swarmBonus}%)
+                      </span>
+                    )}
+                    {prediction.defender.shrineBonus > 0 && (
+                      <span className="ml-1 text-fuchsia-300 font-bold">
+                        (神殿 +{prediction.defender.shrineBonus}%)
                       </span>
                     )}
                   </span>

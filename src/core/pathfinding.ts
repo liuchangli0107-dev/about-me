@@ -79,6 +79,8 @@ export interface PathUnit {
   readonly race?: RaceId;
   /** Parent races for independent Hybrid Heroes (used for combined terrain affinity). */
   readonly affinityRaces?: readonly RaceId[];
+  /** Flying units ignore all passable terrain movement penalties (cost 1). */
+  readonly flying?: boolean;
   /** Level 0 units do NOT exert Zone of Control (Wesnoth rule). */
   readonly level: number;
   readonly position: OffsetCoord;
@@ -235,7 +237,13 @@ export function computeReachableHexes(
         continue;
       }
 
-      const terrainCost = getUnitMoveCost(map, next, unit.race, unit.affinityRaces);
+      const terrainCost = getUnitMoveCost(
+        map,
+        next,
+        unit.race,
+        unit.affinityRaces,
+        unit.flying,
+      );
       if (!Number.isFinite(terrainCost) || current.remainingMoves < terrainCost) {
         continue;
       }

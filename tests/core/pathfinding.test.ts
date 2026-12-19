@@ -54,7 +54,7 @@ describe('Terrain definitions and map helpers', () => {
     expect(getHitChanceFromDefense(TERRAINS.river.defense)).toBe(80);
   });
 
-  it('builds a 26x16 Stage 2 test map containing all 7 terrains', () => {
+  it('builds a 26x16 Stage 2 test map containing all 11 classic-river terrains', () => {
     const map = createStage2TestMap();
     expect(map.cols).toBe(26);
     expect(map.rows).toBe(16);
@@ -69,9 +69,45 @@ describe('Terrain definitions and map helpers', () => {
         }
       }
     }
-    expect(seen.size).toBe(8);
+    expect(seen.size).toBe(11);
     expect(getMoveCost(map, { col: -1, row: 0 })).toBe(Number.POSITIVE_INFINITY);
     expect(getTerrainDefense(map, { col: 99, row: 99 })).toBe(0);
+  });
+
+  it('blocks ground units on mountain (X) while flying and dragonkin pass at cost 1, and bridge (B) crosses rivers at cost 1', () => {
+    const map = createMapFromAscii([
+      'GXGG',
+      'GRBG',
+    ]);
+    const groundUnit = makeUnit({ position: { col: 0, row: 0 }, maxMoves: 4, movesLeft: 4 });
+    const flyingUnit = makeUnit({
+      id: 'fly1',
+      position: { col: 0, row: 0 },
+      maxMoves: 4,
+      movesLeft: 4,
+      flying: true,
+    });
+    const dragonUnit = makeUnit({
+      id: 'drg1',
+      position: { col: 0, row: 0 },
+      maxMoves: 4,
+      movesLeft: 4,
+      race: 'dragonkin',
+    });
+
+    const groundRes = computeReachableHexes(map, groundUnit, [groundUnit]);
+    expect(groundRes.reachable.has(hexKey({ col: 1, row: 0 }))).toBe(false);
+
+    const flyingRes = computeReachableHexes(map, flyingUnit, [flyingUnit]);
+    expect(flyingRes.reachable.get(hexKey({ col: 1, row: 0 }))?.costSpent).toBe(1);
+
+    const dragonRes = computeReachableHexes(map, dragonUnit, [dragonUnit]);
+    expect(dragonRes.reachable.get(hexKey({ col: 1, row: 0 }))?.costSpent).toBe(1);
+
+    // Bridge (2,1) costs 1 MP even across water
+    expect(TERRAINS.bridge.moveCost).toBe(1);
+    expect(TERRAINS.mountain.moveCost).toBe(99);
+    expect(TERRAINS.shrine.healAmount).toBe(4);
   });
 });
 
