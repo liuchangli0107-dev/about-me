@@ -33,8 +33,8 @@ class LocalDnsQuotaController extends Controller
         if (!$user || !$user->is_active) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
-        if (!$user->canAccessDns()) {
-            return response()->json(['error' => '您尚未獲得 DNS 監控與控管權限，請聯繫管理員'], 403);
+        if (!$user->canAccessQuota()) {
+            return response()->json(['error' => '您尚未獲得時間控管權限，請聯繫管理員'], 403);
         }
 
         $dbPath = $this->resolveDbPath();

@@ -13,9 +13,10 @@ import {
   type UserRole,
 } from '../utils/auth';
 import LoginCard from './LoginCard';
+import { isLocalHostEnvironment } from '../utils/localDnsQuota';
 
 interface AdminPortalProps {
-  readonly onNavigateSection?: (section: 'dns-monitor' | 'wesnoth') => void;
+  readonly onNavigateSection?: (section: 'dns-monitor' | 'local-dns-quota' | 'wesnoth') => void;
 }
 
 const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
@@ -41,6 +42,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
     password: '',
     role: 'member' as UserRole,
     can_access_dns: false,
+    can_access_quota: false,
     can_access_wesnoth: true,
   });
 
@@ -52,6 +54,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
     role: 'member' as UserRole,
     is_active: true,
     can_access_dns: false,
+    can_access_quota: false,
     can_access_wesnoth: true,
   });
 
@@ -131,7 +134,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
 
   const handleQuickToggle = async (
     target: AuthUser,
-    field: 'is_active' | 'can_access_dns' | 'can_access_wesnoth',
+    field: 'is_active' | 'can_access_dns' | 'can_access_quota' | 'can_access_wesnoth',
   ) => {
     if (!token) return;
     setAdminError('');
@@ -157,6 +160,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
         role: createForm.role,
         is_active: true,
         can_access_dns: createForm.role === 'admin' ? true : createForm.can_access_dns,
+        can_access_quota: createForm.role === 'admin' ? true : createForm.can_access_quota,
         can_access_wesnoth: createForm.role === 'admin' ? true : createForm.can_access_wesnoth,
       });
       setShowCreateModal(false);
@@ -167,6 +171,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
         password: '',
         role: 'member',
         can_access_dns: false,
+        can_access_quota: false,
         can_access_wesnoth: true,
       });
       setNotice(`已建立帳號「${created.username}」（${created.name}）`);
@@ -184,6 +189,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
       role: u.role,
       is_active: u.is_active,
       can_access_dns: u.can_access_dns,
+      can_access_quota: u.can_access_quota,
       can_access_wesnoth: u.can_access_wesnoth,
     });
   };
@@ -199,6 +205,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
         role: editForm.role,
         is_active: editForm.is_active,
         can_access_dns: editForm.role === 'admin' ? true : editForm.can_access_dns,
+        can_access_quota: editForm.role === 'admin' ? true : editForm.can_access_quota,
         can_access_wesnoth: editForm.role === 'admin' ? true : editForm.can_access_wesnoth,
       });
       setEditingUser(null);
@@ -310,6 +317,15 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                 📡 前往 DNS 狀態
               </button>
             )}
+            {isLocalHostEnvironment() && user.can_access_quota && onNavigateSection && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('local-dns-quota')}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-600/20 hover:bg-amber-600/30 text-amber-200 border border-amber-500/40 transition-colors"
+              >
+                ⏱️ 前往時間控管
+              </button>
+            )}
             {user.can_access_wesnoth && onNavigateSection && (
               <button
                 type="button"
@@ -355,12 +371,14 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-slate-900 border border-slate-700">
-                <div className="text-xs text-slate-400 mb-1">DNS 監控權限</div>
+                <div className="text-xs text-slate-400 mb-1">DNS 監控 / 時間控管</div>
                 <div className="text-2xl font-extrabold font-mono text-emerald-300">
-                  {stats ? `${stats.dns_enabled_count} 人` : '—'}
+                  {stats
+                    ? `${stats.dns_enabled_count} / ${stats.quota_enabled_count ?? 0} 人`
+                    : '—'}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-1">
-                  可檢視即時 DNS 設備狀態
+                  DNS 監控與本機時間控管權限
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-slate-900 border border-slate-700">
@@ -433,6 +451,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                       <th className="py-3 px-3">角色</th>
                       <th className="py-3 px-3 text-center">狀態</th>
                       <th className="py-3 px-3 text-center">DNS 監控</th>
+                      <th className="py-3 px-3 text-center">時間控管</th>
                       <th className="py-3 px-3 text-center">六角戰棋</th>
                       <th className="py-3 px-3">最後登入</th>
                       <th className="py-3 px-4 text-right">操作</th>
@@ -441,13 +460,13 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                   <tbody className="divide-y divide-slate-800/80">
                     {loadingAdmin && users.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-500">
+                        <td colSpan={8} className="py-8 text-center text-slate-500">
                           載入會員資料中...
                         </td>
                       </tr>
                     ) : users.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-500">
+                        <td colSpan={8} className="py-8 text-center text-slate-500">
                           查無符合條件的會員
                         </td>
                       </tr>
@@ -514,6 +533,20 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                               <button
                                 type="button"
                                 disabled={isAdminRow}
+                                onClick={() => void handleQuickToggle(u, 'can_access_quota')}
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors disabled:opacity-60 ${
+                                  u.can_access_quota
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-slate-800 text-slate-500 border-slate-700'
+                                }`}
+                              >
+                                {u.can_access_quota ? '✓ 允許' : '✕ 關閉'}
+                              </button>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <button
+                                type="button"
+                                disabled={isAdminRow}
                                 onClick={() =>
                                   void handleQuickToggle(u, 'can_access_wesnoth')
                                 }
@@ -574,7 +607,7 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
         {user.role !== 'admin' && (
           <div className="p-5 rounded-2xl bg-slate-900 border border-slate-700 space-y-3">
             <h3 className="text-sm font-bold text-slate-200">我的功能權限</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between">
                 <span>📡 DNS 設備監控</span>
                 <span
@@ -585,6 +618,18 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                   }
                 >
                   {user.can_access_dns ? '已開通' : '未開通'}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between">
+                <span>⏱️ 本機時間控管</span>
+                <span
+                  className={
+                    user.can_access_quota
+                      ? 'text-amber-300 font-bold'
+                      : 'text-slate-500'
+                  }
+                >
+                  {user.can_access_quota ? '已開通' : '未開通'}
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between">
@@ -730,6 +775,16 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
+                      checked={createForm.can_access_quota}
+                      onChange={(e) =>
+                        setCreateForm((p) => ({ ...p, can_access_quota: e.target.checked }))
+                      }
+                    />
+                    <span>開通時間控管權限</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
                       checked={createForm.can_access_wesnoth}
                       onChange={(e) =>
                         setCreateForm((p) => ({
@@ -817,6 +872,16 @@ const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigateSection }) => {
                       }
                     />
                     <span>DNS 監控權限</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editForm.can_access_quota}
+                      onChange={(e) =>
+                        setEditForm((p) => ({ ...p, can_access_quota: e.target.checked }))
+                      }
+                    />
+                    <span>時間控管權限</span>
                   </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input

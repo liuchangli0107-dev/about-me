@@ -97,7 +97,7 @@ const LocalDnsQuotaManager: React.FC = () => {
   }, [token]);
 
   useEffect(() => {
-    if (!token || !user?.can_access_dns) {
+    if (!token || !user?.can_access_quota) {
       return;
     }
     let cancelled = false;
@@ -116,7 +116,7 @@ const LocalDnsQuotaManager: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [token, user?.can_access_dns]);
+  }, [token, user?.can_access_quota]);
 
   if (authLoading) {
     return (
@@ -132,21 +132,21 @@ const LocalDnsQuotaManager: React.FC = () => {
         <div className="max-w-md mx-auto">
           <LoginCard
             title="本機域名時間控管登入"
-            subtitle="請使用具備 DNS 監控權限的會員帳號登入，以調整本機 ~/dns-monitor 配額規則。"
+            subtitle="請使用具備「時間控管」權限的會員帳號登入，以調整本機 ~/dns-monitor 配額規則。"
           />
         </div>
       </section>
     );
   }
 
-  if (!user.can_access_dns) {
+  if (!user.can_access_quota) {
     return (
       <section className="pt-28 pb-20 px-6 bg-ivory min-h-screen">
         <div className="max-w-xl mx-auto bg-slate-900 text-slate-100 rounded-3xl p-8 border border-slate-700 shadow-2xl text-center">
           <ShieldAlert className="w-12 h-12 text-amber-400 mx-auto mb-4" />
           <h2 className="text-xl font-bold mb-2">權限不足</h2>
           <p className="text-slate-400 text-sm">
-            您的帳號目前尚未開啟 DNS 監控與控管權限，請聯繫系統管理員。
+            您的帳號目前尚未開啟「時間控管」權限，請聯繫系統管理員於後台開通。
           </p>
         </div>
       </section>

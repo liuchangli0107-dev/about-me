@@ -16,6 +16,7 @@ export interface AuthUser {
   readonly role: UserRole;
   readonly is_active: boolean;
   readonly can_access_dns: boolean;
+  readonly can_access_quota: boolean;
   readonly can_access_wesnoth: boolean;
   readonly last_login_at: string | null;
   readonly created_at: string | null;
@@ -27,6 +28,7 @@ export interface AdminDashboardStats {
   readonly admin_count: number;
   readonly member_count: number;
   readonly dns_enabled_count: number;
+  readonly quota_enabled_count?: number;
   readonly wesnoth_enabled_count: number;
   readonly dns_device_count: number;
   readonly latest_dns_recorded_at: string | null;
@@ -40,6 +42,7 @@ export interface CreateUserPayload {
   readonly role: UserRole;
   readonly is_active: boolean;
   readonly can_access_dns: boolean;
+  readonly can_access_quota: boolean;
   readonly can_access_wesnoth: boolean;
 }
 
@@ -49,6 +52,7 @@ export interface UpdateUserPayload {
   readonly role?: UserRole;
   readonly is_active?: boolean;
   readonly can_access_dns?: boolean;
+  readonly can_access_quota?: boolean;
   readonly can_access_wesnoth?: boolean;
 }
 

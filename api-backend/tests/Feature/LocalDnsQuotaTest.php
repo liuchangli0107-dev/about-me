@@ -52,18 +52,36 @@ class LocalDnsQuotaTest extends TestCase
     {
         $this->getJson('/api/local/dns-quota')->assertStatus(401);
 
-        $noDnsUser = User::factory()->create([
-            'username' => 'nodns',
+        // 只有 DNS 檢視權限但沒有時間控管權限的會員也應被拒絕（403）
+        $noQuotaUser = User::factory()->create([
+            'username' => 'noquota',
             'role' => 'member',
             'is_active' => true,
-            'can_access_dns' => false,
+            'can_access_dns' => true,
+            'can_access_quota' => false,
             'can_access_wesnoth' => true,
         ]);
-        $token = $noDnsUser->createToken('test')->plainTextToken;
+        $token = $noQuotaUser->createToken('test')->plainTextToken;
 
         $this->withHeader('Authorization', 'Bearer ' . $token)
             ->getJson('/api/local/dns-quota')
             ->assertStatus(403);
+
+        // 擁有時間控管權限（即使沒有 DNS 檢視權限）的一般會員可存取
+        $quotaMember = User::factory()->create([
+            'username' => 'quotamember',
+            'role' => 'member',
+            'is_active' => true,
+            'can_access_dns' => false,
+            'can_access_quota' => true,
+            'can_access_wesnoth' => false,
+        ]);
+        $quotaToken = $quotaMember->createToken('test')->plainTextToken;
+        app('auth')->forgetGuards();
+
+        $this->withHeader('Authorization', 'Bearer ' . $quotaToken)
+            ->getJson('/api/local/dns-quota')
+            ->assertStatus(200);
     }
 
     public function test_authorized_member_can_manage_settings_groups_and_extensions(): void
@@ -73,6 +91,7 @@ class LocalDnsQuotaTest extends TestCase
             'role' => 'admin',
             'is_active' => true,
             'can_access_dns' => true,
+            'can_access_quota' => true,
             'can_access_wesnoth' => true,
         ]);
         $token = $user->createToken('test')->plainTextToken;

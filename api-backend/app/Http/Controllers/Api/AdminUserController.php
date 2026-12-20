@@ -41,6 +41,11 @@ class AdminUserController extends Controller
                 $q->where('role', 'admin')->orWhere('can_access_dns', true);
             })
             ->count();
+        $quotaEnabledCount = User::where('is_active', true)
+            ->where(function ($q) {
+                $q->where('role', 'admin')->orWhere('can_access_quota', true);
+            })
+            ->count();
         $wesnothEnabledCount = User::where('is_active', true)
             ->where(function ($q) {
                 $q->where('role', 'admin')->orWhere('can_access_wesnoth', true);
@@ -61,6 +66,7 @@ class AdminUserController extends Controller
                 'admin_count' => $adminCount,
                 'member_count' => $memberCount,
                 'dns_enabled_count' => $dnsEnabledCount,
+                'quota_enabled_count' => $quotaEnabledCount,
                 'wesnoth_enabled_count' => $wesnothEnabledCount,
                 'dns_device_count' => $dnsDeviceCount,
                 'latest_dns_recorded_at' => $latestDnsRecordedAt,
@@ -116,6 +122,7 @@ class AdminUserController extends Controller
             'role' => ['required', Rule::in(['admin', 'member'])],
             'is_active' => ['sometimes', 'boolean'],
             'can_access_dns' => ['sometimes', 'boolean'],
+            'can_access_quota' => ['sometimes', 'boolean'],
             'can_access_wesnoth' => ['sometimes', 'boolean'],
         ]);
 
@@ -132,6 +139,7 @@ class AdminUserController extends Controller
             'role' => $role,
             'is_active' => $validated['is_active'] ?? true,
             'can_access_dns' => $role === 'admin' ? true : ($validated['can_access_dns'] ?? false),
+            'can_access_quota' => $role === 'admin' ? true : ($validated['can_access_quota'] ?? false),
             'can_access_wesnoth' => $role === 'admin' ? true : ($validated['can_access_wesnoth'] ?? true),
         ]);
 
@@ -155,6 +163,7 @@ class AdminUserController extends Controller
             'role' => ['sometimes', Rule::in(['admin', 'member'])],
             'is_active' => ['sometimes', 'boolean'],
             'can_access_dns' => ['sometimes', 'boolean'],
+            'can_access_quota' => ['sometimes', 'boolean'],
             'can_access_wesnoth' => ['sometimes', 'boolean'],
         ]);
 
@@ -189,6 +198,9 @@ class AdminUserController extends Controller
             'can_access_dns' => $nextRole === 'admin'
                 ? true
                 : (array_key_exists('can_access_dns', $validated) ? (bool) $validated['can_access_dns'] : (bool) $user->can_access_dns),
+            'can_access_quota' => $nextRole === 'admin'
+                ? true
+                : (array_key_exists('can_access_quota', $validated) ? (bool) $validated['can_access_quota'] : (bool) $user->can_access_quota),
             'can_access_wesnoth' => $nextRole === 'admin'
                 ? true
                 : (array_key_exists('can_access_wesnoth', $validated) ? (bool) $validated['can_access_wesnoth'] : (bool) $user->can_access_wesnoth),

@@ -24,6 +24,7 @@ class User extends Authenticatable
         'role',
         'is_active',
         'can_access_dns',
+        'can_access_quota',
         'can_access_wesnoth',
         'last_login_at',
     ];
@@ -46,6 +47,7 @@ class User extends Authenticatable
             'password' => 'hashed',
             'is_active' => 'boolean',
             'can_access_dns' => 'boolean',
+            'can_access_quota' => 'boolean',
             'can_access_wesnoth' => 'boolean',
             'last_login_at' => 'datetime',
         ];
@@ -59,6 +61,11 @@ class User extends Authenticatable
     public function canAccessDns(): bool
     {
         return $this->is_active && ($this->isAdmin() || $this->can_access_dns);
+    }
+
+    public function canAccessQuota(): bool
+    {
+        return $this->is_active && ($this->isAdmin() || $this->can_access_quota);
     }
 
     public function canAccessWesnoth(): bool
@@ -79,6 +86,7 @@ class User extends Authenticatable
             'role' => $this->role,
             'is_active' => (bool) $this->is_active,
             'can_access_dns' => (bool) ($this->isAdmin() ? true : $this->can_access_dns),
+            'can_access_quota' => (bool) ($this->isAdmin() ? true : $this->can_access_quota),
             'can_access_wesnoth' => (bool) ($this->isAdmin() ? true : $this->can_access_wesnoth),
             'last_login_at' => $this->last_login_at?->toIso8601String(),
             'created_at' => $this->created_at?->toIso8601String(),

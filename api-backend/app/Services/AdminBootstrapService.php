@@ -42,6 +42,7 @@ class AdminBootstrapService
             'role' => 'admin',
             'is_active' => true,
             'can_access_dns' => true,
+            'can_access_quota' => true,
             'can_access_wesnoth' => true,
         ]);
     }

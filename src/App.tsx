@@ -30,6 +30,12 @@ const AppContent: React.FC = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { user } = useAuth();
   const isLocalHost = isLocalHostEnvironment();
+  const canAccessQuota = Boolean(
+    isLocalHost && user && user.is_active && (user.role === 'admin' || user.can_access_quota),
+  );
+  const canAccessWesnoth = Boolean(
+    user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),
+  );
 
   const handleTabClick = (tab: string) => {
     setActiveTab(tab);
@@ -171,9 +177,9 @@ const AppContent: React.FC = () => {
       case 'dns-monitor':
         return <DnsMonitor />;
       case 'local-dns-quota':
-        return isLocalHost ? <LocalDnsQuotaManager /> : null;
+        return canAccessQuota ? <LocalDnsQuotaManager /> : <AdminPortal onNavigateSection={(section) => handleTabClick(section)} />;
       case 'wesnoth':
-        return (
+        return canAccessWesnoth ? (
           <Suspense
             fallback={
               <section className="pt-28 pb-20 px-6 bg-ivory text-center text-slate-500">
@@ -183,6 +189,8 @@ const AppContent: React.FC = () => {
           >
             <WesnothView />
           </Suspense>
+        ) : (
+          <AdminPortal onNavigateSection={(section) => handleTabClick(section)} />
         );
       case 'admin':
         return (
@@ -211,10 +219,12 @@ const AppContent: React.FC = () => {
             <button onClick={() => handleTabClick('philosophy')} className={`hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
             <button onClick={() => handleTabClick('todo')} className={`hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
             <button onClick={() => handleTabClick('dns-monitor')} className={`hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
-            {isLocalHost && (
+            {canAccessQuota && (
               <button onClick={() => handleTabClick('local-dns-quota')} className={`hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
             )}
-            <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
+            {canAccessWesnoth && (
+              <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -249,10 +259,12 @@ const AppContent: React.FC = () => {
               <button onClick={() => handleTabClick('philosophy')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
               <button onClick={() => handleTabClick('todo')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
               <button onClick={() => handleTabClick('dns-monitor')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
-              {isLocalHost && (
+              {canAccessQuota && (
                 <button onClick={() => handleTabClick('local-dns-quota')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
               )}
-              <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
+              {canAccessWesnoth && (
+                <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
+              )}
               <button
                 type="button"
                 onClick={() => handleTabClick('admin')}
