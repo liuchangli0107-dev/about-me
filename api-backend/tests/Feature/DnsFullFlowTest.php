@@ -140,4 +140,81 @@ class DnsFullFlowTest extends TestCase
         $this->assertStringContainsString('google.com', $csvContent);
         $this->assertStringNotContainsString('khanacademy.org', $csvContent);
     }
+
+    public function test_local_dns_endpoints_read_dns_monitor_db_and_fill_missing_columns_with_dash(): void
+    {
+        $tempDb = tempnam(sys_get_temp_dir(), 'local_dns_read_') . '.sqlite';
+        $pdo = new \PDO('sqlite:' . $tempDb);
+        $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ip_address TEXT UNIQUE NOT NULL,
+                device_name TEXT NOT NULL
+            )
+        ');
+        $pdo->exec("INSERT INTO devices (ip_address, device_name) VALUES ('127.0.0.1', 'iMac-Home')");
+        $pdo->exec('
+            CREATE TABLE dns_10m_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                window_start DATETIME NOT NULL,
+                window_end DATETIME NOT NULL,
+                domain TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                is_uploaded INTEGER DEFAULT 0
+            )
+        ');
+        $pdo->exec("
+            INSERT INTO dns_10m_stats (window_start, window_end, domain, count, is_uploaded) VALUES
+            ('2026-12-20 10:00:00', '2026-12-20 10:09:59', 'youtube.com', 18, 1),
+            ('2026-12-20 10:10:00', '2026-12-20 10:19:59', 'github.com', 7, 0)
+        ");
+
+        config([
+            'services.dns_monitor_local.dir' => '',
+            'services.dns_monitor_local.db_path' => $tempDb,
+        ]);
+
+        try {
+            $admin = User::create([
+                'username' => 'local_dns_admin',
+                'name' => 'Local DNS Admin',
+                'email' => 'local-dns@test.local',
+                'password' => 'secret123',
+                'role' => 'admin',
+                'is_active' => true,
+                'can_access_dns' => true,
+                'can_access_wesnoth' => true,
+            ]);
+            $token = $admin->createToken('test')->plainTextToken;
+
+            $this->withToken($token)->getJson('/api/dns')
+                ->assertStatus(200)
+                ->assertJsonCount(1)
+                ->assertJsonPath('0.device_name', 'iMac-Home')
+                ->assertJsonPath('0.domain', 'github.com')
+                ->assertJsonPath('0.count', 7)
+                ->assertJsonPath('0.recorded_at', '2026-12-20 10:19:59')
+                ->assertJsonPath('0.created_at', '-')
+                ->assertJsonPath('0.updated_at', '-');
+
+            $this->withToken($token)->getJson('/api/dns/logs?sort=count_desc')
+                ->assertStatus(200)
+                ->assertJsonCount(2, 'data')
+                ->assertJsonPath('data.0.domain', 'youtube.com')
+                ->assertJsonPath('data.0.count', 18)
+                ->assertJsonPath('data.0.created_at', '-')
+                ->assertJsonPath('data.0.updated_at', '-')
+                ->assertJsonPath('summary.total_records', 2)
+                ->assertJsonPath('summary.total_count', 25);
+
+            $csvRes = $this->withToken($token)->get('/api/dns/logs/export?sort=count_desc');
+            $csvRes->assertStatus(200);
+            $csv = $csvRes->streamedContent();
+            $this->assertStringContainsString('youtube.com,18,"2026-12-20 10:09:59",-,-', $csv);
+        } finally {
+            config(['services.dns_monitor_local.db_path' => '']);
+            @unlink($tempDb);
+        }
+    }
 }

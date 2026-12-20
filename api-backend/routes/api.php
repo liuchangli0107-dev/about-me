@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DnsController;
+use App\Http\Controllers\Api\LocalDnsQuotaController;
 use App\Http\Controllers\Api\WesnothSaveController;
 use Illuminate\Support\Facades\Route;
 
@@ -33,6 +34,17 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/users/{user}', [AdminUserController::class, 'update']);
         Route::post('/users/{user}/reset-password', [AdminUserController::class, 'resetPassword']);
         Route::delete('/users/{user}', [AdminUserController::class, 'destroy']);
+    });
+
+    // 本機限定：~/dns-monitor 域名使用時間控管 API（需本機環境 + can_access_dns 權限）
+    Route::prefix('local/dns-quota')->group(function () {
+        Route::get('/', [LocalDnsQuotaController::class, 'index']);
+        Route::patch('/settings', [LocalDnsQuotaController::class, 'updateSettings']);
+        Route::post('/groups', [LocalDnsQuotaController::class, 'storeGroup']);
+        Route::patch('/groups/{id}', [LocalDnsQuotaController::class, 'updateGroup']);
+        Route::delete('/groups/{id}', [LocalDnsQuotaController::class, 'destroyGroup']);
+        Route::post('/groups/{id}/extend', [LocalDnsQuotaController::class, 'extendGroup']);
+        Route::post('/sync', [LocalDnsQuotaController::class, 'sync']);
     });
 });
 

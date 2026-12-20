@@ -73,7 +73,7 @@ function triggerCsvDownload(blob: Blob, filename: string): void {
 }
 
 function formatDateTime(value?: string): string {
-  if (!value) return '—';
+  if (!value || value === '-') return '-';
   const parsed = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
   if (Number.isNaN(parsed.getTime())) {
     return value;
@@ -1058,27 +1058,23 @@ const DnsMonitor: React.FC = () => {
                                   </span>
                                 </div>
 
-                                {record.created_at && (
-                                  <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/70">
-                                    <span className="text-[10px] text-slate-400 block mb-0.5">
-                                      寫入時間（created_at）
-                                    </span>
-                                    <span className="font-mono text-slate-300">
-                                      {formatDateTime(record.created_at)}
-                                    </span>
-                                  </div>
-                                )}
+                                <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/70">
+                                  <span className="text-[10px] text-slate-400 block mb-0.5">
+                                    寫入時間（created_at）
+                                  </span>
+                                  <span className="font-mono text-slate-300">
+                                    {formatDateTime(record.created_at)}
+                                  </span>
+                                </div>
 
-                                {record.updated_at && (
-                                  <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/70">
-                                    <span className="text-[10px] text-slate-400 block mb-0.5">
-                                      最後更新（updated_at）
-                                    </span>
-                                    <span className="font-mono text-slate-300">
-                                      {formatDateTime(record.updated_at)}
-                                    </span>
-                                  </div>
-                                )}
+                                <div className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/70">
+                                  <span className="text-[10px] text-slate-400 block mb-0.5">
+                                    最後更新（updated_at）
+                                  </span>
+                                  <span className="font-mono text-slate-300">
+                                    {formatDateTime(record.updated_at)}
+                                  </span>
+                                </div>
                               </div>
                             </td>
                           </tr>

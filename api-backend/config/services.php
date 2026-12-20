@@ -39,6 +39,15 @@ return [
         'view_token' => env('MONITOR_VIEW_TOKEN'),
     ],
 
+    'dns_monitor_local' => [
+        'dir' => env('DNS_MONITOR_DIR', ''),
+        'db_path' => env('DNS_MONITOR_DB_PATH', ''),
+        'enforcer_script' => env('DNS_MONITOR_ENFORCER_SCRIPT', ''),
+        'block_file' => env('DNS_MONITOR_BLOCK_FILE', ''),
+        'corefile_path' => env('DNS_MONITOR_COREFILE_PATH', ''),
+        'python_bin' => env('DNS_MONITOR_PYTHON_BIN', '/usr/bin/python3'),
+    ],
+
     'admin' => [
         'username' => env('ADMIN_USERNAME', 'admin'),
         'name' => env('ADMIN_NAME', '系統管理員'),

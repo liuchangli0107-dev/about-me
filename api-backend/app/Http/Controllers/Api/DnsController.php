@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\DnsLog;
+use App\Support\LocalDnsMonitorPath;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use PDO;
 use Throwable;
 
 class DnsController extends Controller
@@ -35,6 +37,401 @@ class DnsController extends Controller
         return null;
     }
 
+    private function shouldUseLocalDnsMonitorDb(): bool
+    {
+        if (!app()->environment(['local', 'testing'])) {
+            return false;
+        }
+        $path = LocalDnsMonitorPath::resolveDbPath();
+        return $path !== '' && is_file($path);
+    }
+
+    private function connectLocalDnsMonitorDb(): PDO
+    {
+        $pdo = new PDO('sqlite:' . LocalDnsMonitorPath::resolveDbPath(), null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        $pdo->exec('PRAGMA busy_timeout = 5000');
+        return $pdo;
+    }
+
+    private function localTableHasRows(PDO $pdo, string $table): bool
+    {
+        $stmt = $pdo->prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?");
+        $stmt->execute([$table]);
+        if (!$stmt->fetch()) {
+            return false;
+        }
+        $row = $pdo->query("SELECT 1 FROM {$table} LIMIT 1")->fetch();
+        return $row !== false;
+    }
+
+    private function resolveLocalDeviceName(PDO $pdo): string
+    {
+        $tableCheck = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'devices'")->fetch();
+        if (!$tableCheck) {
+            return '-';
+        }
+        $row = $pdo->query("
+            SELECT device_name FROM devices
+            ORDER BY CASE WHEN ip_address = '127.0.0.1' THEN 0 ELSE 1 END, id ASC
+            LIMIT 1
+        ")->fetch();
+        $name = trim((string) ($row['device_name'] ?? ''));
+        if ($name === '' || str_starts_with($name, 'YOUR_')) {
+            return '-';
+        }
+        return $name;
+    }
+
+    /**
+     * @return array{mode: 'stats'|'logs', deviceName: string, whereSql: string, params: array<int, mixed>, orderSql: string}
+     */
+    private function buildLocalDnsQueryParts(PDO $pdo, Request $request): array
+    {
+        $device = trim((string) $request->query('device', ''));
+        $search = trim((string) $request->query('search', ''));
+        $date = trim((string) $request->query('date', ''));
+        $sort = (string) $request->query('sort', 'recorded_at_desc');
+
+        $useStats = $this->localTableHasRows($pdo, 'dns_10m_stats');
+        $deviceName = $this->resolveLocalDeviceName($pdo);
+
+        $conditions = [];
+        $params = [];
+
+        if ($useStats) {
+            if ($device !== '' && $device !== $deviceName) {
+                $conditions[] = '1 = 0';
+            }
+            if ($search !== '') {
+                $like = '%' . $search . '%';
+                if (stripos($deviceName, $search) === false) {
+                    $conditions[] = 'domain LIKE ?';
+                    $params[] = $like;
+                }
+            }
+            if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
+                $conditions[] = 'COALESCE(NULLIF(window_end, ""), window_start) LIKE ?';
+                $params[] = $date . '%';
+            }
+
+            $orderSql = match ($sort) {
+                'count_desc' => 'count DESC, COALESCE(NULLIF(window_end, ""), window_start) DESC, id DESC',
+                'domain_asc' => 'domain ASC, COALESCE(NULLIF(window_end, ""), window_start) DESC, id DESC',
+                'recorded_at_asc' => 'COALESCE(NULLIF(window_end, ""), window_start) ASC, id ASC',
+                default => 'COALESCE(NULLIF(window_end, ""), window_start) DESC, id DESC',
+            };
+
+            return [
+                'mode' => 'stats',
+                'deviceName' => $deviceName,
+                'whereSql' => $conditions === [] ? '1 = 1' : implode(' AND ', $conditions),
+                'params' => $params,
+                'orderSql' => $orderSql,
+            ];
+        }
+
+        // Fallback: raw dns_logs table
+        if ($device !== '') {
+            $conditions[] = "COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') = ?";
+            $params[] = $device;
+        }
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $conditions[] = "(l.domain LIKE ? OR COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') LIKE ?)";
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
+            $conditions[] = 'l.timestamp LIKE ?';
+            $params[] = $date . '%';
+        }
+
+        $orderSql = match ($sort) {
+            'domain_asc' => 'l.domain ASC, l.timestamp DESC, l.id DESC',
+            'recorded_at_asc' => 'l.timestamp ASC, l.id ASC',
+            default => 'l.timestamp DESC, l.id DESC',
+        };
+
+        return [
+            'mode' => 'logs',
+            'deviceName' => $deviceName,
+            'whereSql' => $conditions === [] ? '1 = 1' : implode(' AND ', $conditions),
+            'params' => $params,
+            'orderSql' => $orderSql,
+        ];
+    }
+
+    private function indexFromLocalDnsMonitor(): \Illuminate\Http\JsonResponse
+    {
+        $pdo = $this->connectLocalDnsMonitorDb();
+
+        if ($this->localTableHasRows($pdo, 'dns_10m_stats')) {
+            $deviceName = $this->resolveLocalDeviceName($pdo);
+            $row = $pdo->query('
+                SELECT id, domain, count, COALESCE(NULLIF(window_end, ""), NULLIF(window_start, ""), "-") AS recorded_at
+                FROM dns_10m_stats
+                ORDER BY COALESCE(NULLIF(window_end, ""), window_start) DESC, id DESC
+                LIMIT 1
+            ')->fetch();
+
+            if (!$row) {
+                return response()->json([]);
+            }
+
+            return response()->json([[
+                'id' => (int) $row['id'],
+                'device_name' => $deviceName,
+                'domain' => trim((string) ($row['domain'] ?? '')) !== '' ? (string) $row['domain'] : '-',
+                'count' => (int) ($row['count'] ?? 0),
+                'recorded_at' => (string) ($row['recorded_at'] ?? '-'),
+                'created_at' => '-',
+                'updated_at' => '-',
+            ]]);
+        }
+
+        if ($this->localTableHasRows($pdo, 'dns_logs')) {
+            $rows = $pdo->query("
+                SELECT l.id,
+                       COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') AS device_name,
+                       COALESCE(NULLIF(l.domain, ''), '-') AS domain,
+                       1 AS count,
+                       COALESCE(NULLIF(l.timestamp, ''), '-') AS recorded_at
+                FROM dns_logs l
+                LEFT JOIN devices d ON d.ip_address = l.client_ip
+                WHERE l.id IN (SELECT MAX(id) FROM dns_logs GROUP BY client_ip)
+                ORDER BY l.timestamp DESC, l.id DESC
+            ")->fetchAll();
+
+            $formatted = array_map(fn ($r) => [
+                'id' => (int) $r['id'],
+                'device_name' => (string) $r['device_name'],
+                'domain' => (string) $r['domain'],
+                'count' => (int) $r['count'],
+                'recorded_at' => (string) $r['recorded_at'],
+                'created_at' => '-',
+                'updated_at' => '-',
+            ], $rows);
+
+            return response()->json($formatted);
+        }
+
+        return response()->json([]);
+    }
+
+    private function logsFromLocalDnsMonitor(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $pdo = $this->connectLocalDnsMonitorDb();
+        $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
+        $page = max(1, (int) $request->query('page', 1));
+        $offset = ($page - 1) * $perPage;
+
+        if (!$this->localTableHasRows($pdo, 'dns_10m_stats') && !$this->localTableHasRows($pdo, 'dns_logs')) {
+            return response()->json([
+                'data' => [],
+                'meta' => [
+                    'current_page' => 1,
+                    'last_page' => 1,
+                    'per_page' => $perPage,
+                    'total' => 0,
+                ],
+                'summary' => [
+                    'total_records' => 0,
+                    'total_count' => 0,
+                    'unique_domains' => 0,
+                    'devices' => [],
+                ],
+            ]);
+        }
+
+        $q = $this->buildLocalDnsQueryParts($pdo, $request);
+
+        if ($q['mode'] === 'stats') {
+            $summaryStmt = $pdo->prepare("
+                SELECT COUNT(*) AS total_records,
+                       COALESCE(SUM(count), 0) AS total_count,
+                       COUNT(DISTINCT domain) AS unique_domains
+                FROM dns_10m_stats
+                WHERE {$q['whereSql']}
+            ");
+            $summaryStmt->execute($q['params']);
+            $summary = $summaryStmt->fetch() ?: [];
+
+            $total = (int) ($summary['total_records'] ?? 0);
+            $lastPage = max(1, (int) ceil($total / $perPage));
+
+            $dataStmt = $pdo->prepare("
+                SELECT id, domain, count,
+                       COALESCE(NULLIF(window_end, ''), NULLIF(window_start, ''), '-') AS recorded_at
+                FROM dns_10m_stats
+                WHERE {$q['whereSql']}
+                ORDER BY {$q['orderSql']}
+                LIMIT ? OFFSET ?
+            ");
+            $dataParams = [...$q['params'], $perPage, $offset];
+            $dataStmt->execute($dataParams);
+            $rows = $dataStmt->fetchAll();
+
+            $items = array_map(fn ($r) => [
+                'id' => (int) $r['id'],
+                'device_name' => $q['deviceName'],
+                'domain' => trim((string) ($r['domain'] ?? '')) !== '' ? (string) $r['domain'] : '-',
+                'count' => (int) ($r['count'] ?? 0),
+                'recorded_at' => (string) ($r['recorded_at'] ?? '-'),
+                'created_at' => '-',
+                'updated_at' => '-',
+            ], $rows);
+
+            return response()->json([
+                'data' => $items,
+                'meta' => [
+                    'current_page' => $page,
+                    'last_page' => $lastPage,
+                    'per_page' => $perPage,
+                    'total' => $total,
+                ],
+                'summary' => [
+                    'total_records' => $total,
+                    'total_count' => (int) ($summary['total_count'] ?? 0),
+                    'unique_domains' => (int) ($summary['unique_domains'] ?? 0),
+                    'devices' => [$q['deviceName']],
+                ],
+            ]);
+        }
+
+        // Fallback: raw dns_logs
+        $summaryStmt = $pdo->prepare("
+            SELECT COUNT(*) AS total_records,
+                   COUNT(*) AS total_count,
+                   COUNT(DISTINCT l.domain) AS unique_domains
+            FROM dns_logs l
+            LEFT JOIN devices d ON d.ip_address = l.client_ip
+            WHERE {$q['whereSql']}
+        ");
+        $summaryStmt->execute($q['params']);
+        $summary = $summaryStmt->fetch() ?: [];
+
+        $devices = $pdo->query("
+            SELECT DISTINCT COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') AS device_name
+            FROM dns_logs l
+            LEFT JOIN devices d ON d.ip_address = l.client_ip
+            ORDER BY device_name ASC
+        ")->fetchAll(PDO::FETCH_COLUMN);
+
+        $total = (int) ($summary['total_records'] ?? 0);
+        $lastPage = max(1, (int) ceil($total / $perPage));
+
+        $dataStmt = $pdo->prepare("
+            SELECT l.id,
+                   COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') AS device_name,
+                   COALESCE(NULLIF(l.domain, ''), '-') AS domain,
+                   1 AS count,
+                   COALESCE(NULLIF(l.timestamp, ''), '-') AS recorded_at
+            FROM dns_logs l
+            LEFT JOIN devices d ON d.ip_address = l.client_ip
+            WHERE {$q['whereSql']}
+            ORDER BY {$q['orderSql']}
+            LIMIT ? OFFSET ?
+        ");
+        $dataStmt->execute([...$q['params'], $perPage, $offset]);
+        $rows = $dataStmt->fetchAll();
+
+        $items = array_map(fn ($r) => [
+            'id' => (int) $r['id'],
+            'device_name' => (string) $r['device_name'],
+            'domain' => (string) $r['domain'],
+            'count' => (int) $r['count'],
+            'recorded_at' => (string) $r['recorded_at'],
+            'created_at' => '-',
+            'updated_at' => '-',
+        ], $rows);
+
+        return response()->json([
+            'data' => $items,
+            'meta' => [
+                'current_page' => $page,
+                'last_page' => $lastPage,
+                'per_page' => $perPage,
+                'total' => $total,
+            ],
+            'summary' => [
+                'total_records' => $total,
+                'total_count' => (int) ($summary['total_count'] ?? 0),
+                'unique_domains' => (int) ($summary['unique_domains'] ?? 0),
+                'devices' => array_values($devices ?: []),
+            ],
+        ]);
+    }
+
+    private function exportCsvFromLocalDnsMonitor(Request $request)
+    {
+        $pdo = $this->connectLocalDnsMonitorDb();
+        $q = $this->buildLocalDnsQueryParts($pdo, $request);
+        $filename = 'dns-logs-local-' . now()->format('Ymd-His') . '.csv';
+
+        return response()->streamDownload(function () use ($pdo, $q) {
+            $handle = fopen('php://output', 'w');
+            if ($handle === false) {
+                return;
+            }
+            fwrite($handle, "\xEF\xBB\xBF");
+            fputcsv($handle, ['ID', '設備名稱', '網域', '請求次數', '記錄時間', '寫入時間', '最後更新']);
+
+            if ($q['mode'] === 'stats') {
+                $stmt = $pdo->prepare("
+                    SELECT id, domain, count,
+                           COALESCE(NULLIF(window_end, ''), NULLIF(window_start, ''), '-') AS recorded_at
+                    FROM dns_10m_stats
+                    WHERE {$q['whereSql']}
+                    ORDER BY {$q['orderSql']}
+                ");
+                $stmt->execute($q['params']);
+                while ($row = $stmt->fetch()) {
+                    fputcsv($handle, [
+                        (int) $row['id'],
+                        $this->sanitizeCsvCell($q['deviceName']),
+                        $this->sanitizeCsvCell(trim((string) ($row['domain'] ?? '')) !== '' ? (string) $row['domain'] : '-'),
+                        (int) ($row['count'] ?? 0),
+                        (string) ($row['recorded_at'] ?? '-'),
+                        '-',
+                        '-',
+                    ]);
+                }
+            } else {
+                $stmt = $pdo->prepare("
+                    SELECT l.id,
+                           COALESCE(NULLIF(d.device_name, ''), NULLIF(l.client_ip, ''), '-') AS device_name,
+                           COALESCE(NULLIF(l.domain, ''), '-') AS domain,
+                           COALESCE(NULLIF(l.timestamp, ''), '-') AS recorded_at
+                    FROM dns_logs l
+                    LEFT JOIN devices d ON d.ip_address = l.client_ip
+                    WHERE {$q['whereSql']}
+                    ORDER BY {$q['orderSql']}
+                    LIMIT 50000
+                ");
+                $stmt->execute($q['params']);
+                while ($row = $stmt->fetch()) {
+                    fputcsv($handle, [
+                        (int) $row['id'],
+                        $this->sanitizeCsvCell((string) $row['device_name']),
+                        $this->sanitizeCsvCell((string) $row['domain']),
+                        1,
+                        (string) $row['recorded_at'],
+                        '-',
+                        '-',
+                    ]);
+                }
+            }
+
+            fclose($handle);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
     public function index(Request $request)
     {
         $this->ensureSqliteDatabaseExists();
@@ -45,6 +442,10 @@ class DnsController extends Controller
         }
 
         try {
+            if ($this->shouldUseLocalDnsMonitorDb()) {
+                return $this->indexFromLocalDnsMonitor();
+            }
+
             // --- 從 SQLite 讀取 ---
             $latestLogs = DnsLog::whereIn('id', function ($query) {
                 $query->selectRaw('MAX(id)')
@@ -110,6 +511,9 @@ class DnsController extends Controller
 
     private function sanitizeCsvCell(string $value): string
     {
+        if ($value === '-') {
+            return '-';
+        }
         if ($value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
             return "'" . $value;
         }
@@ -128,6 +532,10 @@ class DnsController extends Controller
         }
 
         try {
+            if ($this->shouldUseLocalDnsMonitorDb()) {
+                return $this->logsFromLocalDnsMonitor($request);
+            }
+
             $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
             [$query, $sort] = $this->buildFilteredLogsQuery($request);
 
@@ -182,6 +590,10 @@ class DnsController extends Controller
         }
 
         try {
+            if ($this->shouldUseLocalDnsMonitorDb()) {
+                return $this->exportCsvFromLocalDnsMonitor($request);
+            }
+
             [$query, $sort] = $this->buildFilteredLogsQuery($request);
             $this->applyLogsSort($query, $sort);
 

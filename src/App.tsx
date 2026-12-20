@@ -17,9 +17,11 @@ import { experiences, education, philosophies, frameworks } from './data';
 import ExperienceCard from './components/ExperienceCard';
 import TodoList from './components/TodoList';
 import DnsMonitor from './components/DnsMonitor';
+import LocalDnsQuotaManager from './components/LocalDnsQuotaManager';
 import AdminPortal from './components/AdminPortal';
 import Icon from './components/Icon';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { isLocalHostEnvironment } from './utils/localDnsQuota';
 
 const WesnothView = lazy(() => import('./ui/WesnothView'));
 
@@ -27,6 +29,7 @@ const AppContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState('about');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { user } = useAuth();
+  const isLocalHost = isLocalHostEnvironment();
 
   const handleTabClick = (tab: string) => {
     setActiveTab(tab);
@@ -167,6 +170,8 @@ const AppContent: React.FC = () => {
         return <TodoList />;
       case 'dns-monitor':
         return <DnsMonitor />;
+      case 'local-dns-quota':
+        return isLocalHost ? <LocalDnsQuotaManager /> : null;
       case 'wesnoth':
         return (
           <Suspense
@@ -206,6 +211,9 @@ const AppContent: React.FC = () => {
             <button onClick={() => handleTabClick('philosophy')} className={`hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
             <button onClick={() => handleTabClick('todo')} className={`hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
             <button onClick={() => handleTabClick('dns-monitor')} className={`hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
+            {isLocalHost && (
+              <button onClick={() => handleTabClick('local-dns-quota')} className={`hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
+            )}
             <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
           </div>
           <div className="flex items-center gap-2">
@@ -241,6 +249,9 @@ const AppContent: React.FC = () => {
               <button onClick={() => handleTabClick('philosophy')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
               <button onClick={() => handleTabClick('todo')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
               <button onClick={() => handleTabClick('dns-monitor')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
+              {isLocalHost && (
+                <button onClick={() => handleTabClick('local-dns-quota')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
+              )}
               <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
               <button
                 type="button"
