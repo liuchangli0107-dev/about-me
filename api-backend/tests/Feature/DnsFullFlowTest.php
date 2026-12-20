@@ -51,6 +51,7 @@ class DnsFullFlowTest extends TestCase
     public function test_index_rejects_unauthenticated_and_unauthorized_members(): void
     {
         $this->getJson('/api/dns')->assertStatus(401);
+        $this->getJson('/api/dns/logs')->assertStatus(401);
 
         $memberWithoutDns = User::create([
             'username' => 'gamer01',
@@ -65,5 +66,67 @@ class DnsFullFlowTest extends TestCase
         $token = $memberWithoutDns->createToken('test')->plainTextToken;
 
         $this->withToken($token)->getJson('/api/dns')->assertStatus(403);
+        $this->withToken($token)->getJson('/api/dns/logs')->assertStatus(403);
+    }
+
+    public function test_logs_endpoint_supports_filtering_sorting_summary_and_pagination(): void
+    {
+        $admin = User::create([
+            'username' => 'dns_viewer',
+            'name' => 'DNS Viewer',
+            'email' => 'dns@test.local',
+            'password' => 'secret123',
+            'role' => 'member',
+            'is_active' => true,
+            'can_access_dns' => true,
+            'can_access_wesnoth' => false,
+        ]);
+        $token = $admin->createToken('test')->plainTextToken;
+
+        $this->postJson('/api/dns', [
+            'device_id' => 'iMac-Home',
+            'report_type' => 'daily_report',
+            'recorded_at' => '2026-12-19 10:00:00',
+            'data' => [
+                ['domain' => 'google.com', 'count' => 15],
+                ['domain' => 'youtube.com', 'count' => 40],
+            ],
+        ])->assertStatus(200);
+
+        $this->postJson('/api/dns', [
+            'device_id' => 'Olivia-iPad',
+            'report_type' => 'daily_report',
+            'recorded_at' => '2026-12-20 08:30:00',
+            'data' => [
+                ['domain' => 'khanacademy.org', 'count' => 25],
+                ['domain' => 'google.com', 'count' => 5],
+            ],
+        ])->assertStatus(200);
+
+        // Unfiltered query sorted by count_desc
+        $allRes = $this->withToken($token)->getJson('/api/dns/logs?sort=count_desc');
+        $allRes->assertStatus(200)
+            ->assertJsonCount(4, 'data')
+            ->assertJsonPath('data.0.domain', 'youtube.com')
+            ->assertJsonPath('data.0.count', 40)
+            ->assertJsonPath('summary.total_records', 4)
+            ->assertJsonPath('summary.total_count', 85)
+            ->assertJsonPath('summary.unique_domains', 3)
+            ->assertJsonPath('meta.total', 4);
+
+        // Filter by device + search keyword
+        $filteredRes = $this->withToken($token)->getJson('/api/dns/logs?device=Olivia-iPad&search=khan');
+        $filteredRes->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.device_name', 'Olivia-iPad')
+            ->assertJsonPath('data.0.domain', 'khanacademy.org')
+            ->assertJsonPath('summary.total_records', 1)
+            ->assertJsonPath('summary.total_count', 25);
+
+        // Filter by date
+        $dateRes = $this->withToken($token)->getJson('/api/dns/logs?date=2026-12-19');
+        $dateRes->assertStatus(200)
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('summary.total_count', 55);
     }
 }

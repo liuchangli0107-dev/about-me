@@ -38,5 +38,6 @@ Route::middleware('auth:sanctum')->group(function () {
 
 // DNS 監控查詢（改由 Sanctum 會員 Token + can_access_dns 權限控制）
 Route::get('/dns', [DnsController::class, 'index']);
+Route::get('/dns/logs', [DnsController::class, 'logs']);
 // 遠端設備 RSA 加密上傳（維持設備端免登入直傳）
 Route::post('/dns', [DnsController::class, 'store']);

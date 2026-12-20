@@ -10,7 +10,7 @@ use Throwable;
 
 class DnsController extends Controller
 {
-    public function index(Request $request)
+    private function ensureSqliteDatabaseExists(): void
     {
         $dbPath = config('database.connections.sqlite.database');
         if (is_string($dbPath) && $dbPath !== '' && $dbPath !== ':memory:' && !file_exists($dbPath)) {
@@ -21,14 +21,27 @@ class DnsController extends Controller
             touch($dbPath);
             chmod($dbPath, 0666); // 確保 PHP 程序有讀寫權限
         }
+    }
 
-        // 1. 會員 Sanctum Bearer Token + DNS 監控權限驗證（取代舊版暗號）
+    private function authorizeDnsViewer(Request $request)
+    {
         $user = $request->user('sanctum');
         if (!$user || !$user->is_active) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
         if (!$user->canAccessDns()) {
             return response()->json(['error' => '您尚未獲得 DNS 監控檢視權限，請聯繫管理員'], 403);
+        }
+        return null;
+    }
+
+    public function index(Request $request)
+    {
+        $this->ensureSqliteDatabaseExists();
+
+        // 1. 會員 Sanctum Bearer Token + DNS 監控權限驗證（取代舊版暗號）
+        if ($errorResponse = $this->authorizeDnsViewer($request)) {
+            return $errorResponse;
         }
 
         try {
@@ -46,6 +59,94 @@ class DnsController extends Controller
             return response()->json([
                 'error' => '讀取資料失敗',
                 'details' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * 查詢詳細 DNS 統計紀錄列表（支援設備、網域搜尋、日期篩選、排序與分頁）。
+     */
+    public function logs(Request $request)
+    {
+        $this->ensureSqliteDatabaseExists();
+
+        if ($errorResponse = $this->authorizeDnsViewer($request)) {
+            return $errorResponse;
+        }
+
+        try {
+            $device = trim((string) $request->query('device', ''));
+            $search = trim((string) $request->query('search', ''));
+            $date = trim((string) $request->query('date', ''));
+            $sort = (string) $request->query('sort', 'recorded_at_desc');
+            $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
+
+            $query = DnsLog::query();
+
+            if ($device !== '') {
+                $query->where('device_name', $device);
+            }
+            if ($search !== '') {
+                $like = '%' . $search . '%';
+                $query->where(function ($sub) use ($like) {
+                    $sub->where('domain', 'like', $like)
+                        ->orWhere('device_name', 'like', $like);
+                });
+            }
+            if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
+                $query->where('recorded_at', 'like', $date . '%');
+            }
+
+            // 聚合統計（依目前篩選條件）
+            $summaryRow = (clone $query)
+                ->selectRaw('COUNT(*) as total_records, COALESCE(SUM(count), 0) as total_count, COUNT(DISTINCT domain) as unique_domains')
+                ->first();
+
+            $devices = DnsLog::query()
+                ->select('device_name')
+                ->distinct()
+                ->orderBy('device_name')
+                ->pluck('device_name')
+                ->values();
+
+            switch ($sort) {
+                case 'count_desc':
+                    $query->orderBy('count', 'desc')->orderBy('recorded_at', 'desc');
+                    break;
+                case 'domain_asc':
+                    $query->orderBy('domain', 'asc')->orderBy('recorded_at', 'desc');
+                    break;
+                case 'recorded_at_asc':
+                    $query->orderBy('recorded_at', 'asc')->orderBy('id', 'asc');
+                    break;
+                case 'recorded_at_desc':
+                default:
+                    $query->orderBy('recorded_at', 'desc')->orderBy('id', 'desc');
+                    break;
+            }
+
+            $paginator = $query->paginate($perPage);
+
+            return response()->json([
+                'data' => $paginator->items(),
+                'meta' => [
+                    'current_page' => $paginator->currentPage(),
+                    'last_page' => $paginator->lastPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
+                ],
+                'summary' => [
+                    'total_records' => (int) ($summaryRow->total_records ?? 0),
+                    'total_count' => (int) ($summaryRow->total_count ?? 0),
+                    'unique_domains' => (int) ($summaryRow->unique_domains ?? 0),
+                    'devices' => $devices,
+                ],
+            ]);
+        } catch (\Exception $e) {
+            \Log::error('Logs Index Error: ' . $e->getMessage());
+            return response()->json([
+                'error' => '讀取詳細紀錄失敗',
+                'details' => $e->getMessage(),
             ], 500);
         }
     }
