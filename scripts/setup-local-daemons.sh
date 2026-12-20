@@ -26,8 +26,12 @@ mkdir -p "${LAUNCH_AGENTS_DIR}"
 
 API_LABEL="com.charlie.about-me-api"
 WEB_LABEL="com.charlie.about-me-web"
+QUOTA_LABEL="com.charlie.dns-quota-enforcer"
 API_PLIST="${LAUNCH_AGENTS_DIR}/${API_LABEL}.plist"
 WEB_PLIST="${LAUNCH_AGENTS_DIR}/${WEB_LABEL}.plist"
+QUOTA_PLIST="${LAUNCH_AGENTS_DIR}/${QUOTA_LABEL}.plist"
+DNS_MONITOR_DIR="${HOME}/dns-monitor"
+QUOTA_SCRIPT="${DNS_MONITOR_DIR}/quota_enforcer.py"
 
 cat > "${API_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -103,14 +107,80 @@ cat > "${WEB_PLIST}" <<EOF
 </plist>
 EOF
 
-# 重新載入服務
-launchctl bootout "gui/${UID_NUM}/${API_LABEL}" 2>/dev/null || true
-launchctl bootout "gui/${UID_NUM}/${WEB_LABEL}" 2>/dev/null || true
+reload_agent() {
+  local label="$1"
+  local plist="$2"
+  if launchctl print "gui/${UID_NUM}/${label}" >/dev/null 2>&1; then
+    launchctl bootout "gui/${UID_NUM}/${label}" 2>/dev/null || true
+    # 等待 launchd 完成非同步卸載，避免立即 bootstrap 回傳 EIO (5)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if ! launchctl print "gui/${UID_NUM}/${label}" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.2
+    done
+  fi
+  launchctl bootstrap "gui/${UID_NUM}" "${plist}"
+}
 
-launchctl bootstrap "gui/${UID_NUM}" "${API_PLIST}"
-launchctl bootstrap "gui/${UID_NUM}" "${WEB_PLIST}"
+# 重新載入服務
+reload_agent "${API_LABEL}" "${API_PLIST}"
+reload_agent "${WEB_LABEL}" "${WEB_PLIST}"
+
+QUOTA_REGISTERED="0"
+if [[ -f "${QUOTA_SCRIPT}" ]]; then
+  if [[ -x "${DNS_MONITOR_DIR}/venv/bin/python" ]]; then
+    PYTHON_BIN="${DNS_MONITOR_DIR}/venv/bin/python"
+  else
+    PYTHON_BIN="$(command -v python3 || true)"
+  fi
+
+  if [[ -n "${PYTHON_BIN}" ]]; then
+    cat > "${QUOTA_PLIST}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${QUOTA_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${PYTHON_BIN}</string>
+        <string>-W</string>
+        <string>ignore</string>
+        <string>${QUOTA_SCRIPT}</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>${DNS_MONITOR_DIR}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/dns-quota-enforcer.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/dns-quota-enforcer.err.log</string>
+</dict>
+</plist>
+EOF
+    reload_agent "${QUOTA_LABEL}" "${QUOTA_PLIST}"
+    QUOTA_REGISTERED="1"
+  fi
+fi
 
 echo "✅ 已註冊並啟動常駐服務："
 echo "   - 後端 API (Laravel :8000): ${API_PLIST}"
 echo "   - 前端 Web (Vite    :5173): ${WEB_PLIST}"
-echo "   - Log: /tmp/about-me-api.log, /tmp/about-me-web.log"
+if [[ "${QUOTA_REGISTERED}" == "1" ]]; then
+  echo "   - 域名時間控管排程 (每 60 秒): ${QUOTA_PLIST}"
+  echo "   - Log: /tmp/about-me-api.log, /tmp/about-me-web.log, /tmp/dns-quota-enforcer.log"
+else
+  echo "   - Log: /tmp/about-me-api.log, /tmp/about-me-web.log"
+fi
