@@ -29,7 +29,7 @@ for arg in "$@"; do
   esac
 done
 
-export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+export PATH="/opt/homebrew/opt/php@8.3/bin:/usr/local/opt/php@8.3/bin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 
 echo "============================================================"
 echo "🚀 開始同步本機節點：$(hostname) ($(uname -m))"
@@ -77,7 +77,25 @@ sync_git_repo "${DNS_MONITOR_DIR}" "dns-monitor"
 echo ""
 echo "【步驟 2/6】檢查執行環境與相依套件"
 
-PHP_BIN="$(command -v php || true)"
+# 優先選擇 Laravel 11 相容的 PHP 8.3（避免誤抓 Homebrew 預設 PHP 8.5/8.6）
+resolve_php_bin() {
+  local candidates=(
+    "/opt/homebrew/opt/php@8.3/bin/php"
+    "/usr/local/opt/php@8.3/bin/php"
+    "${HOME}/.local/bin/php"
+    "/opt/homebrew/opt/php@8.4/bin/php"
+    "/usr/local/opt/php@8.4/bin/php"
+  )
+  for c in "${candidates[@]}"; do
+    if [[ -x "${c}" ]]; then
+      echo "${c}"
+      return 0
+    fi
+  done
+  command -v php || true
+}
+
+PHP_BIN="$(resolve_php_bin)"
 NODE_BIN="$(command -v node || true)"
 NPM_BIN="$(command -v npm || true)"
 

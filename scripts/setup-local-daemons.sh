@@ -6,16 +6,34 @@ API_DIR="${PROJECT_DIR}/api-backend"
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 UID_NUM="$(id -u)"
 
-# 動態偵測 php / npm 執行檔路徑（相容 ~/.local/bin、Homebrew、系統預設）
-export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH}"
+# 動態偵測 php / npm 執行檔路徑（優先鎖定 Laravel 11 相容之 PHP 8.3，避免誤抓 Homebrew PHP 8.5/8.6）
+export PATH="/opt/homebrew/opt/php@8.3/bin:/usr/local/opt/php@8.3/bin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH}"
 
-PHP_BIN="$(command -v php || true)"
+resolve_php_bin() {
+  local candidates=(
+    "/opt/homebrew/opt/php@8.3/bin/php"
+    "/usr/local/opt/php@8.3/bin/php"
+    "${HOME}/.local/bin/php"
+    "/opt/homebrew/opt/php@8.4/bin/php"
+    "/usr/local/opt/php@8.4/bin/php"
+  )
+  for c in "${candidates[@]}"; do
+    if [[ -x "${c}" ]]; then
+      echo "${c}"
+      return 0
+    fi
+  done
+  command -v php || true
+}
+
+PHP_BIN="$(resolve_php_bin)"
 NPM_BIN="$(command -v npm || true)"
 
 if [[ -z "${PHP_BIN}" ]]; then
   echo "❌ 找不到 php 執行檔，請確認 PATH 或安裝 PHP 8.3+" >&2
   exit 1
 fi
+PHP_BIN_DIR="$(dirname "${PHP_BIN}")"
 
 if [[ -z "${NPM_BIN}" ]]; then
   echo "❌ 找不到 npm 執行檔，請確認 PATH 或安裝 Node.js 22+" >&2
@@ -55,7 +73,7 @@ cat > "${API_PLIST}" <<EOF
         <key>HOME</key>
         <string>${HOME}</string>
         <key>PATH</key>
-        <string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>${PHP_BIN_DIR}:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -93,7 +111,7 @@ cat > "${WEB_PLIST}" <<EOF
         <key>HOME</key>
         <string>${HOME}</string>
         <key>PATH</key>
-        <string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>${PHP_BIN_DIR}:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
