@@ -46,6 +46,32 @@ type SortOption =
   | 'domain_asc'
   | 'recorded_at_asc';
 
+type PerPageOption = 25 | 50 | 100;
+const PER_PAGE_OPTIONS: readonly PerPageOption[] = [25, 50, 100];
+
+function escapeCsvCell(raw: string | number | undefined): string {
+  const str = raw === undefined ? '' : String(raw);
+  const safe =
+    str.length > 0 && ['=', '+', '-', '@', '\t', '\r'].includes(str[0])
+      ? `'${str}`
+      : str;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function triggerCsvDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
 function formatDateTime(value?: string): string {
   if (!value) return '—';
   const parsed = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
@@ -93,8 +119,10 @@ const DnsMonitor: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortOption>('recorded_at_desc');
+  const [perPage, setPerPage] = useState<PerPageOption>(25);
   const [page, setPage] = useState<number>(1);
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
+  const [isExportingCsv, setIsExportingCsv] = useState<boolean>(false);
 
   // Expanded row detail & copy feedback
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
@@ -216,7 +244,7 @@ const DnsMonitor: React.FC = () => {
 
       const params = new URLSearchParams();
       params.set('page', String(page));
-      params.set('per_page', '25');
+      params.set('per_page', String(perPage));
       params.set('sort', sortBy);
       if (selectedDevice) params.set('device', selectedDevice);
       if (debouncedSearch) params.set('search', debouncedSearch);
@@ -307,6 +335,7 @@ const DnsMonitor: React.FC = () => {
     debouncedSearch,
     dateFilter,
     sortBy,
+    perPage,
     page,
     refreshNonce,
   ]);
@@ -362,14 +391,16 @@ const DnsMonitor: React.FC = () => {
     };
   }, [statuses, selectedDevice, dateFilter, debouncedSearch, sortBy]);
 
-  const displayedLogs = isFallbackMode ? fallbackDerived.records : logs;
+  const displayedLogs = isFallbackMode
+    ? fallbackDerived.records.slice((page - 1) * perPage, page * perPage)
+    : logs;
   const displayedSummary = isFallbackMode ? fallbackDerived.summary : logsSummary;
   const displayedMeta: DnsLogsMeta = isFallbackMode
     ? {
-        current_page: 1,
-        last_page: 1,
-        per_page: displayedLogs.length || 25,
-        total: displayedLogs.length,
+        current_page: page,
+        last_page: Math.max(1, Math.ceil(fallbackDerived.records.length / perPage)),
+        per_page: perPage,
+        total: fallbackDerived.records.length,
       }
     : logsMeta;
 
@@ -417,6 +448,99 @@ const DnsMonitor: React.FC = () => {
       // Ignore clipboard failures in restricted contexts
     }
   }, []);
+
+  const handleExportCsv = useCallback(async () => {
+    if (!token || isExportingCsv) return;
+    setIsExportingCsv(true);
+    setLogsError('');
+
+    const timestampTag = new Date()
+      .toISOString()
+      .replace(/[-:T]/g, '')
+      .slice(0, 14);
+    const defaultFilename = `dns-logs-${timestampTag}.csv`;
+
+    const exportClientSide = (records: DnsLogRecord[]) => {
+      const header = ['ID', '設備名稱', '網域', '請求次數', '記錄時間', '寫入時間', '最後更新'];
+      const lines = [
+        header.join(','),
+        ...records.map((r) =>
+          [
+            escapeCsvCell(r.id),
+            escapeCsvCell(r.device_name),
+            escapeCsvCell(r.domain),
+            escapeCsvCell(r.count),
+            escapeCsvCell(r.recorded_at),
+            escapeCsvCell(r.created_at ?? ''),
+            escapeCsvCell(r.updated_at ?? ''),
+          ].join(','),
+        ),
+      ];
+      const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], {
+        type: 'text/csv;charset=utf-8',
+      });
+      triggerCsvDownload(blob, defaultFilename);
+    };
+
+    try {
+      if (isFallbackMode) {
+        exportClientSide(fallbackDerived.records);
+        return;
+      }
+
+      const params = new URLSearchParams();
+      params.set('sort', sortBy);
+      if (selectedDevice) params.set('device', selectedDevice);
+      if (debouncedSearch) params.set('search', debouncedSearch);
+      if (dateFilter) params.set('date', dateFilter);
+
+      const response = await fetch(
+        getApiEndpoint(`/api/dns/logs/export?${params.toString()}`),
+        {
+          cache: 'no-store',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'text/csv, application/json',
+          },
+        },
+      );
+
+      if (response.status === 401) {
+        await logout();
+        return;
+      }
+
+      if (response.status === 404) {
+        exportClientSide(displayedLogs);
+        return;
+      }
+
+      if (!response.ok) {
+        setLogsError(`匯出 CSV 失敗（HTTP ${response.status}）`);
+        return;
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get('content-disposition') ?? '';
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      triggerCsvDownload(blob, match?.[1] ?? defaultFilename);
+    } catch {
+      setLogsError('匯出 CSV 時發生網路錯誤，請稍後再試');
+    } finally {
+      setIsExportingCsv(false);
+    }
+  }, [
+    token,
+    isExportingCsv,
+    isFallbackMode,
+    fallbackDerived.records,
+    sortBy,
+    selectedDevice,
+    debouncedSearch,
+    dateFilter,
+    logout,
+    displayedLogs,
+  ]);
 
   if (isBootstrapping) {
     return (
@@ -614,7 +738,7 @@ const DnsMonitor: React.FC = () => {
               </p>
             </div>
 
-            {/* Summary KPIs */}
+            {/* Summary KPIs & CSV Export */}
             <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
               <div className="px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700">
                 <span className="text-slate-400 mr-1.5">紀錄筆數</span>
@@ -634,6 +758,15 @@ const DnsMonitor: React.FC = () => {
                   {displayedSummary.unique_domains.toLocaleString()}
                 </span>
               </div>
+              <button
+                type="button"
+                disabled={isExportingCsv || displayedMeta.total === 0}
+                onClick={() => void handleExportCsv()}
+                title="依目前篩選與排序條件匯出全部符合紀錄為 Excel 相容 UTF-8 CSV"
+                className="px-3 py-1.5 rounded-lg font-sans font-semibold bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-200 border border-emerald-500/45 transition-colors"
+              >
+                {isExportingCsv ? '⏳ 匯出中...' : '📥 匯出 CSV'}
+              </button>
             </div>
           </div>
 
@@ -958,11 +1091,35 @@ const DnsMonitor: React.FC = () => {
             </table>
           </div>
 
-          {/* Pagination Footer */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-            <span className="font-mono">
-              顯示第 {pageStart}–{pageEnd} 筆，共 {displayedMeta.total.toLocaleString()} 筆
-            </span>
+          {/* Pagination & Per-Page Switcher Footer */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-mono">
+                顯示第 {pageStart}–{pageEnd} 筆，共 {displayedMeta.total.toLocaleString()} 筆
+              </span>
+              <div className="inline-flex items-center gap-1">
+                <span className="text-slate-400">每頁：</span>
+                {PER_PAGE_OPTIONS.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => {
+                      setPerPage(size);
+                      setPage(1);
+                      setExpandedRowKey(null);
+                    }}
+                    className={`px-2 py-0.5 rounded font-mono border transition-colors ${
+                      perPage === size
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-200 font-bold'
+                        : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {size}
+                  </button>
+                ))}
+                <span className="text-slate-400">筆</span>
+              </div>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"

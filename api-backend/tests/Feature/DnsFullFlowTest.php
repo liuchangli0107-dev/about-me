@@ -52,6 +52,7 @@ class DnsFullFlowTest extends TestCase
     {
         $this->getJson('/api/dns')->assertStatus(401);
         $this->getJson('/api/dns/logs')->assertStatus(401);
+        $this->getJson('/api/dns/logs/export')->assertStatus(401);
 
         $memberWithoutDns = User::create([
             'username' => 'gamer01',
@@ -67,6 +68,7 @@ class DnsFullFlowTest extends TestCase
 
         $this->withToken($token)->getJson('/api/dns')->assertStatus(403);
         $this->withToken($token)->getJson('/api/dns/logs')->assertStatus(403);
+        $this->withToken($token)->getJson('/api/dns/logs/export')->assertStatus(403);
     }
 
     public function test_logs_endpoint_supports_filtering_sorting_summary_and_pagination(): void
@@ -128,5 +130,14 @@ class DnsFullFlowTest extends TestCase
         $dateRes->assertStatus(200)
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('summary.total_count', 55);
+
+        // Export CSV with device filter (UTF-8 BOM + matching rows only)
+        $csvRes = $this->withToken($token)->get('/api/dns/logs/export?device=iMac-Home&sort=count_desc');
+        $csvRes->assertStatus(200);
+        $csvContent = $csvRes->streamedContent();
+        $this->assertStringStartsWith("\xEF\xBB\xBF", $csvContent);
+        $this->assertStringContainsString('youtube.com', $csvContent);
+        $this->assertStringContainsString('google.com', $csvContent);
+        $this->assertStringNotContainsString('khanacademy.org', $csvContent);
     }
 }

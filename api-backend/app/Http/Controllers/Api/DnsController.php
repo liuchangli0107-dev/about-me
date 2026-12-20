@@ -63,6 +63,59 @@ class DnsController extends Controller
         }
     }
 
+    private function buildFilteredLogsQuery(Request $request)
+    {
+        $device = trim((string) $request->query('device', ''));
+        $search = trim((string) $request->query('search', ''));
+        $date = trim((string) $request->query('date', ''));
+        $sort = (string) $request->query('sort', 'recorded_at_desc');
+
+        $query = DnsLog::query();
+
+        if ($device !== '') {
+            $query->where('device_name', $device);
+        }
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $query->where(function ($sub) use ($like) {
+                $sub->where('domain', 'like', $like)
+                    ->orWhere('device_name', 'like', $like);
+            });
+        }
+        if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
+            $query->where('recorded_at', 'like', $date . '%');
+        }
+
+        return [$query, $sort];
+    }
+
+    private function applyLogsSort($query, string $sort): void
+    {
+        switch ($sort) {
+            case 'count_desc':
+                $query->orderBy('count', 'desc')->orderBy('recorded_at', 'desc');
+                break;
+            case 'domain_asc':
+                $query->orderBy('domain', 'asc')->orderBy('recorded_at', 'desc');
+                break;
+            case 'recorded_at_asc':
+                $query->orderBy('recorded_at', 'asc')->orderBy('id', 'asc');
+                break;
+            case 'recorded_at_desc':
+            default:
+                $query->orderBy('recorded_at', 'desc')->orderBy('id', 'desc');
+                break;
+        }
+    }
+
+    private function sanitizeCsvCell(string $value): string
+    {
+        if ($value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'" . $value;
+        }
+        return $value;
+    }
+
     /**
      * 查詢詳細 DNS 統計紀錄列表（支援設備、網域搜尋、日期篩選、排序與分頁）。
      */
@@ -75,27 +128,8 @@ class DnsController extends Controller
         }
 
         try {
-            $device = trim((string) $request->query('device', ''));
-            $search = trim((string) $request->query('search', ''));
-            $date = trim((string) $request->query('date', ''));
-            $sort = (string) $request->query('sort', 'recorded_at_desc');
             $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
-
-            $query = DnsLog::query();
-
-            if ($device !== '') {
-                $query->where('device_name', $device);
-            }
-            if ($search !== '') {
-                $like = '%' . $search . '%';
-                $query->where(function ($sub) use ($like) {
-                    $sub->where('domain', 'like', $like)
-                        ->orWhere('device_name', 'like', $like);
-                });
-            }
-            if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
-                $query->where('recorded_at', 'like', $date . '%');
-            }
+            [$query, $sort] = $this->buildFilteredLogsQuery($request);
 
             // 聚合統計（依目前篩選條件）
             $summaryRow = (clone $query)
@@ -109,22 +143,7 @@ class DnsController extends Controller
                 ->pluck('device_name')
                 ->values();
 
-            switch ($sort) {
-                case 'count_desc':
-                    $query->orderBy('count', 'desc')->orderBy('recorded_at', 'desc');
-                    break;
-                case 'domain_asc':
-                    $query->orderBy('domain', 'asc')->orderBy('recorded_at', 'desc');
-                    break;
-                case 'recorded_at_asc':
-                    $query->orderBy('recorded_at', 'asc')->orderBy('id', 'asc');
-                    break;
-                case 'recorded_at_desc':
-                default:
-                    $query->orderBy('recorded_at', 'desc')->orderBy('id', 'desc');
-                    break;
-            }
-
+            $this->applyLogsSort($query, $sort);
             $paginator = $query->paginate($perPage);
 
             return response()->json([
@@ -146,6 +165,58 @@ class DnsController extends Controller
             \Log::error('Logs Index Error: ' . $e->getMessage());
             return response()->json([
                 'error' => '讀取詳細紀錄失敗',
+                'details' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * 依目前篩選與排序條件匯出所有符合條件之 DNS 歷史紀錄為 UTF-8 BOM CSV。
+     */
+    public function exportCsv(Request $request)
+    {
+        $this->ensureSqliteDatabaseExists();
+
+        if ($errorResponse = $this->authorizeDnsViewer($request)) {
+            return $errorResponse;
+        }
+
+        try {
+            [$query, $sort] = $this->buildFilteredLogsQuery($request);
+            $this->applyLogsSort($query, $sort);
+
+            $filename = 'dns-logs-' . now()->format('Ymd-His') . '.csv';
+
+            return response()->streamDownload(function () use ($query) {
+                $handle = fopen('php://output', 'w');
+                if ($handle === false) {
+                    return;
+                }
+                // UTF-8 BOM 確保 Excel 開啟中文欄位不亂碼
+                fwrite($handle, "\xEF\xBB\xBF");
+                fputcsv($handle, ['ID', '設備名稱', '網域', '請求次數', '記錄時間', '寫入時間', '最後更新']);
+
+                foreach ($query->cursor() as $row) {
+                    fputcsv($handle, [
+                        $row->id,
+                        $this->sanitizeCsvCell((string) $row->device_name),
+                        $this->sanitizeCsvCell((string) $row->domain),
+                        (int) $row->count,
+                        (string) $row->recorded_at,
+                        $row->created_at ? $row->created_at->toDateTimeString() : '',
+                        $row->updated_at ? $row->updated_at->toDateTimeString() : '',
+                    ]);
+                }
+
+                fclose($handle);
+            }, $filename, [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        } catch (\Exception $e) {
+            \Log::error('Logs Export Error: ' . $e->getMessage());
+            return response()->json([
+                'error' => '匯出 CSV 失敗',
                 'details' => $e->getMessage(),
             ], 500);
         }
