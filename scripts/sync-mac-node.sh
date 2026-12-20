@@ -203,6 +203,13 @@ if changed:
     conn.commit()
 conn.close()
 PY
+
+    # 新增常用網站預設群組（TikTok / Facebook / X / Netflix / Roblox / Discord / Twitch / Bilibili）
+    # 冪等：只新增缺少的群組、不覆蓋既有設定；僅首次種入，刪除後不會被加回
+    SEED_SCRIPT="${PROJECT_DIR}/scripts/seed-quota-presets.py"
+    if [[ -f "${SEED_SCRIPT}" ]]; then
+      "${PYTHON_BIN}" -W ignore "${SEED_SCRIPT}" "${DNS_DB}"
+    fi
   fi
 
   # 再次執行確保 active_block.conf 與 active_block.hosts 反映最新規則
