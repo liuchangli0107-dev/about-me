@@ -107,6 +107,7 @@ export interface GameUnit extends CombatUnit {
   readonly slowed?: boolean;
   readonly stackedSkills?: readonly string[];
   readonly homeLair?: OffsetCoord;
+  readonly homeMercCamp?: OffsetCoord;
 }
 
 export interface OgreUpgradeSkillDef {
@@ -250,6 +251,7 @@ export interface GameState {
   readonly villageOwners: Readonly<Record<string, PlayableFactionId>>;
   readonly castleOwners: Readonly<Record<string, PlayableFactionId>>;
   readonly mercCampOwners?: Readonly<Record<string, PlayableFactionId>>;
+  readonly mercCampBranches?: Readonly<Record<string, MercenaryBranchId>>;
   readonly mercHatred?: Readonly<Partial<Record<PlayableFactionId, number>>>;
   readonly mediationPacts?: readonly MediationPact[];
   readonly buildingHp?: Readonly<Record<string, number>>;
@@ -901,6 +903,10 @@ export function getShrineBonus(map: GameMap, coord: OffsetCoord): number {
 }
 
 export const MERC_CAMP_OWNED_DISCOUNT_RATE = 0.25;
+export const MERC_CAMP_PATROL_RADIUS = 2;
+export const MERC_CAMP_SPAWN_INTERVAL = 4;
+export const MAX_GUARDS_PER_MERC_CAMP = 2;
+export const MAX_GUARDS_PER_DRAGON_CAMP = 1;
 export const MAX_MERC_HATRED = 100;
 export const MERC_HATRED_PER_CAMP_SIEGE = 12;
 export const MERC_HATRED_PER_CAMP_BREACH = 8;
@@ -908,6 +914,147 @@ export const MERC_HATRED_PER_CAMP_CAPTURE = 10;
 export const MERC_HATRED_PER_UNIT_ATTACK = 8;
 export const MERC_HATRED_PER_UNIT_KILL = 7;
 export const MERC_HATRED_PER_SPLASH_HIT = 4;
+
+export const MERC_BRANCH_SHORT_LABELS: Readonly<Record<MercenaryBranchId, string>> = {
+  ethereal: '虛靈',
+  tuskarr: '海象',
+  nomad: '遊牧',
+  furbolg: '熊怪',
+  swarm: '群潮',
+  tolvir: '托維',
+  insectoid: '蟲族',
+  dragonflight: '龍族',
+};
+
+const MERC_BRANCH_GUARD_TEMPLATES: Readonly<Record<MercenaryBranchId, readonly string[]>> = {
+  ethereal: ['merc-ethereal-stalker', 'merc-ethereal-arcanist'],
+  tuskarr: ['merc-tuskarr-guard', 'merc-tuskarr-shaman'],
+  nomad: ['merc-quilboar-spearman', 'merc-centaur-raider', 'merc-quilboar-geomancer'],
+  furbolg: ['merc-furbolg-berserker', 'merc-furbolg-shaman'],
+  swarm: ['merc-gnoll-pack', 'merc-murloc-swarm'],
+  tolvir: ['merc-tolvir-hoplite', 'merc-tolvir-sunmage', 'merc-tolvir-priest'],
+  insectoid: ['merc-nerubian-assassin', 'merc-mantid-flier'],
+  dragonflight: ['merc-dragon-green', 'merc-dragon-bronze', 'merc-dragon-red', 'merc-dragon-blue'],
+};
+
+function scoreBranchForCampBiome(
+  map: GameMap,
+  camp: OffsetCoord,
+  branch: MercenaryBranchId,
+): number {
+  let snow = 0;
+  let desert = 0;
+  let forest = 0;
+  let river = 0;
+  let hills = 0;
+  let mountain = 0;
+  let shrine = 0;
+  let grassland = 0;
+
+  for (let col = Math.max(0, camp.col - 2); col <= Math.min(map.cols - 1, camp.col + 2); col++) {
+    for (let row = Math.max(0, camp.row - 2); row <= Math.min(map.rows - 1, camp.row + 2); row++) {
+      const c = { col, row };
+      const dist = hexDistance(camp, c);
+      if (dist === 0 || dist > 2) continue;
+      const weight = dist === 1 ? 2 : 1;
+      const tid = getTerrainAt(map, c)?.id;
+      if (tid === 'snow') snow += weight;
+      else if (tid === 'desert') desert += weight;
+      else if (tid === 'forest') forest += weight;
+      else if (tid === 'river') river += weight;
+      else if (tid === 'hills') hills += weight;
+      else if (tid === 'mountain') mountain += weight;
+      else if (tid === 'shrine') shrine += weight;
+      else if (tid === 'grassland') grassland += weight;
+    }
+  }
+
+  switch (branch) {
+    case 'tuskarr':
+      return snow * 6 + river * 3 + hills;
+    case 'tolvir':
+      return desert * 6 + hills * 2 + mountain * 2;
+    case 'furbolg':
+      return forest * 6 + hills;
+    case 'swarm':
+      return river * 5 + grassland * 2 + forest;
+    case 'nomad':
+      return hills * 4 + grassland * 3 + desert * 2;
+    case 'insectoid':
+      return mountain * 3 + forest * 3 + snow * 2 + hills;
+    case 'ethereal':
+      return shrine * 5 + desert * 3 + hills * 2 + grassland;
+    case 'dragonflight':
+      return mountain * 5 + shrine * 4 + snow * 2 + hills * 2;
+  }
+}
+
+/**
+ * 依地圖周邊地形生態與多樣性輪替，為每一座中立傭兵營地指派專屬傭兵種族分支。
+ * 確保同張地圖在營地數 ≤ 8 時各營地種族皆不重複，營地數 ≥ 8 時涵蓋全 8 大傭兵種族。
+ */
+export function buildInitialMercCampBranches(
+  map: GameMap,
+): Record<string, MercenaryBranchId> {
+  const camps = [...getMercCampCoords(map)].sort((a, b) =>
+    a.row !== b.row ? a.row - b.row : a.col - b.col,
+  );
+  const usedCount: Record<MercenaryBranchId, number> = {
+    ethereal: 0,
+    tuskarr: 0,
+    nomad: 0,
+    furbolg: 0,
+    swarm: 0,
+    tolvir: 0,
+    insectoid: 0,
+    dragonflight: 0,
+  };
+  const result: Record<string, MercenaryBranchId> = {};
+
+  camps.forEach((camp, idx) => {
+    let bestBranch: MercenaryBranchId = MERCENARY_BRANCH_IDS[idx % MERCENARY_BRANCH_IDS.length];
+    let bestScore = Number.NEGATIVE_INFINITY;
+    MERCENARY_BRANCH_IDS.forEach((branch, bIdx) => {
+      const biomeScore = scoreBranchForCampBiome(map, camp, branch);
+      const varietyPenalty = usedCount[branch] * 500;
+      const tieBreaker = ((camp.col * 7 + camp.row * 13 + bIdx * 5) % 11) * 0.01;
+      const score = biomeScore - varietyPenalty + tieBreaker;
+      if (score > bestScore) {
+        bestScore = score;
+        bestBranch = branch;
+      }
+    });
+    usedCount[bestBranch] += 1;
+    result[hexKey(camp)] = bestBranch;
+  });
+
+  return result;
+}
+
+export function getMercCampBranch(
+  state: Pick<GameState, 'map' | 'mercCampBranches'>,
+  coord: OffsetCoord,
+): MercenaryBranchId {
+  const key = hexKey(coord);
+  const explicit = state.mercCampBranches?.[key];
+  if (explicit && MERCENARY_BRANCHES[explicit]) {
+    return explicit;
+  }
+  const derived = buildInitialMercCampBranches(state.map);
+  return derived[key] ?? MERCENARY_BRANCH_IDS[0];
+}
+
+export function getMercCampHireableTemplateIds(
+  state: Pick<GameState, 'map' | 'mercCampBranches'>,
+  coord: OffsetCoord,
+): readonly string[] {
+  const branch = getMercCampBranch(state, coord);
+  return MERCENARY_TEMPLATE_IDS.filter((id) => UNIT_TEMPLATES[id]?.mercBranch === branch);
+}
+
+export function getMaxGuardsForMercCamp(branch: MercenaryBranchId): number {
+  return branch === 'dragonflight' ? MAX_GUARDS_PER_DRAGON_CAMP : MAX_GUARDS_PER_MERC_CAMP;
+}
 
 export function getMercCampOwner(
   state: Pick<GameState, 'mercCampOwners'>,
@@ -1075,6 +1222,16 @@ export function hireMercenary(
     }
   }
 
+  const campBranch = getMercCampBranch(state, campCoord);
+  if (tpl.mercBranch !== campBranch) {
+    const branchDef = MERCENARY_BRANCHES[campBranch];
+    return {
+      state,
+      recruitedUnit: null,
+      error: `此營地為「${branchDef.icon} ${branchDef.name}」專屬營地，無法僱傭其他種族傭兵`,
+    };
+  }
+
   const hatred = getMercHatred(state, faction);
   const effectiveCost = getEffectiveMercenaryCost(templateId, isOwned, hatred);
   const currentGold = state.gold[faction];
@@ -1125,7 +1282,7 @@ export function hireMercenary(
     nextUnitSeq: state.nextUnitSeq + 1,
     log: appendLog(
       state.log,
-      `⛺ ${getSideLabel(state, faction)} 於傭兵營地 (${campCoord.col},${campCoord.row}) 花費 ${effectiveCost}G${priceTag} 僱傭「${mercUnit.name}」（每回合維持 -${upkeep}G，剩餘 ${nextGold}G）！`,
+      `⛺ ${getSideLabel(state, faction)} 於「${MERCENARY_BRANCHES[campBranch].name}」營地 (${campCoord.col},${campCoord.row}) 花費 ${effectiveCost}G${priceTag} 僱傭「${mercUnit.name}」（每回合維持 -${upkeep}G，剩餘 ${nextGold}G）！`,
     ),
   });
 
@@ -1181,6 +1338,7 @@ export function createGameUnit(
       | 'poisoned'
       | 'slowed'
       | 'homeLair'
+      | 'homeMercCamp'
     >
   > = {},
 ): GameUnit {
@@ -1227,6 +1385,7 @@ export function createGameUnit(
     weapons: tpl.weapons,
     resistances: tpl.resistances,
     ...(overrides.homeLair ? { homeLair: overrides.homeLair } : {}),
+    ...(overrides.homeMercCamp ? { homeMercCamp: overrides.homeMercCamp } : {}),
   };
 }
 
@@ -1518,6 +1677,58 @@ export function createInitialSkirmishState(
     : `【${customMapName ? `自訂地圖：${customMapName}` : '自訂戰場'} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
 
   const lairTerritories = buildInitialLairTerritories(adaptedMap);
+  const mercCampBranches = buildInitialMercCampBranches(adaptedMap);
+
+  // 為每座中立傭兵營地外配置 1 名所屬種族之駐守傭兵，負責巡邏與攻擊入侵者
+  let initialUnitSeq = 1;
+  const mercCampCoords = getMercCampCoords(adaptedMap);
+  for (const camp of mercCampCoords) {
+    const campKey = hexKey(camp);
+    const branch = mercCampBranches[campKey] ?? MERCENARY_BRANCH_IDS[0];
+    const guardTplId = MERC_BRANCH_GUARD_TEMPLATES[branch][0];
+    const guardTpl = UNIT_TEMPLATES[guardTplId];
+    if (!guardTpl) continue;
+
+    const candidates = getNeighbors(camp, adaptedMap).filter((nb) => {
+      if (occupiedKeys.has(hexKey(nb))) return false;
+      const tid = getTerrainAt(adaptedMap, nb)?.id;
+      if (!tid || tid === 'lair' || tid === 'merc-camp' || tid === 'castle') {
+        return false;
+      }
+      if (!guardTpl.flying && (tid === 'river' || tid === 'mountain')) {
+        return false;
+      }
+      return true;
+    });
+    if (candidates.length === 0) continue;
+
+    // 優先選擇距離玩家初始單位較遠且具較佳地形防禦的營地外格，避免第 1 回合開局即卡住主城出口
+    const bestSpawn = [...candidates].sort((a, b) => {
+      const minDistA = units.reduce(
+        (m, u) => Math.min(m, hexDistance(a, u.position)),
+        Number.POSITIVE_INFINITY,
+      );
+      const minDistB = units.reduce(
+        (m, u) => Math.min(m, hexDistance(b, u.position)),
+        Number.POSITIVE_INFINITY,
+      );
+      if (minDistB !== minDistA) return minDistB - minDistA;
+      const defA = getUnitTerrainDefense(adaptedMap, a, guardTpl.race);
+      const defB = getUnitTerrainDefense(adaptedMap, b, guardTpl.race);
+      return defB - defA;
+    })[0];
+
+    occupiedKeys.add(hexKey(bestSpawn));
+    units.push(
+      createGameUnit(
+        `merc-guard-${initialUnitSeq++}`,
+        guardTplId,
+        'creep',
+        bestSpawn,
+        { homeMercCamp: camp },
+      ),
+    );
+  }
 
   const baseState: GameState = {
     map: adaptedMap,
@@ -1535,12 +1746,13 @@ export function createInitialSkirmishState(
     villageOwners: {},
     castleOwners,
     mercCampOwners: {},
+    ...(Object.keys(mercCampBranches).length > 0 ? { mercCampBranches } : {}),
     mercHatred: {},
     buildingHp: buildInitialBuildingHp(adaptedMap),
     ...(Object.keys(lairTerritories).length > 0 ? { lairTerritories } : {}),
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
-    nextUnitSeq: 1,
+    nextUnitSeq: initialUnitSeq,
     winner: null,
     rngSeed: initialSeed >>> 0,
     log: [
@@ -4014,8 +4226,9 @@ export function runCreepPhase(state: GameState): GameState {
   }
 
   const lairCoords = getLairCoords(state.map);
+  const mercCampCoords = getMercCampCoords(state.map);
   const hasCreeps = state.units.some((u) => u.faction === 'creep' && u.hp > 0);
-  if (lairCoords.length === 0 && !hasCreeps) {
+  if (lairCoords.length === 0 && mercCampCoords.length === 0 && !hasCreeps) {
     return state;
   }
 
@@ -4027,10 +4240,11 @@ export function runCreepPhase(state: GameState): GameState {
     if (u.faction !== 'creep') {
       return u;
     }
-    // 巢穴旁野怪於回合初回復 +4 HP 並解除中毒
+    // 巢穴／傭兵營地旁守軍於回合初回復 +4 HP 並解除中毒
     let hp = u.hp;
     let poisoned = Boolean(u.poisoned);
-    const nearHome = u.homeLair ? hexDistance(u.position, u.homeLair) <= 1 : false;
+    const homeAnchor = u.homeMercCamp ?? u.homeLair;
+    const nearHome = homeAnchor ? hexDistance(u.position, homeAnchor) <= 1 : false;
     if (nearHome) {
       poisoned = false;
       hp = Math.min(u.maxHp, hp + 4);
@@ -4147,7 +4361,63 @@ export function runCreepPhase(state: GameState): GameState {
     }
   }
 
-  // 2. 野怪領域性行動：鎖定踏入所屬巢穴領域半徑內的入侵者，否則朝領域外緣巡邏擴張
+  // 1.5 未佔領之中立傭兵營地定期補充外圍駐守傭兵（每 4 回合補充至多 2 名，龍族營地至多 1 名）
+  const isMercGuardSpawnTurn =
+    state.turn >= 1 + MERC_CAMP_SPAWN_INTERVAL &&
+    (state.turn - 1) % MERC_CAMP_SPAWN_INTERVAL === 0;
+
+  if (isMercGuardSpawnTurn && mercCampCoords.length > 0) {
+    for (const camp of mercCampCoords) {
+      if (getMercCampOwner(state, camp) !== undefined) {
+        continue;
+      }
+      const branch = getMercCampBranch(state, camp);
+      const maxGuards = getMaxGuardsForMercCamp(branch);
+      const livingGuards = nextUnits.filter(
+        (u) =>
+          u.faction === 'creep' &&
+          u.hp > 0 &&
+          u.homeMercCamp &&
+          hexEquals(u.homeMercCamp, camp),
+      ).length;
+      if (livingGuards >= maxGuards) {
+        continue;
+      }
+
+      const pool = MERC_BRANCH_GUARD_TEMPLATES[branch];
+      const tplId = pool[Math.floor(rng.next() * pool.length)];
+      const tpl = UNIT_TEMPLATES[tplId];
+      if (!tpl) continue;
+
+      const spawnCandidates = getNeighbors(camp, state.map).filter((nb) => {
+        const t = getTerrainAt(state.map, nb)?.id;
+        if (!t || t === 'lair' || t === 'merc-camp' || t === 'castle') {
+          return false;
+        }
+        if (!tpl.flying && (t === 'river' || t === 'mountain')) {
+          return false;
+        }
+        return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, nb));
+      });
+      if (spawnCandidates.length === 0) {
+        continue;
+      }
+      const spawnPos = spawnCandidates[Math.floor(rng.next() * spawnCandidates.length)];
+      const guard = createGameUnit(
+        `merc-guard-${nextUnitSeq++}`,
+        tplId,
+        'creep',
+        spawnPos,
+        { homeMercCamp: camp },
+      );
+      nextUnits.push(guard);
+      creepLogs.push(
+        `⛺ 「${MERCENARY_BRANCHES[branch].name}」營地 (${camp.col},${camp.row}) 增派駐守傭兵「${guard.name}」於外圍巡邏警戒！`,
+      );
+    }
+  }
+
+  // 2. 野怪與營地駐守傭兵行動：鎖定踏入所屬領域／警戒半徑內的入侵者，否則於外圍巡邏
   const creepIds = nextUnits
     .filter((u) => u.faction === 'creep' && u.hp > 0)
     .map((u) => u.id);
@@ -4156,8 +4426,11 @@ export function runCreepPhase(state: GameState): GameState {
     const creep = nextUnits.find((u) => u.id === creepId && u.hp > 0);
     if (!creep) continue;
 
-    const homeLair = creep.homeLair ?? creep.position;
-    const radius = nextTerritories[hexKey(homeLair)] ?? LAIR_INITIAL_TERRITORY_RADIUS;
+    const isMercGuard = Boolean(creep.homeMercCamp);
+    const homeAnchor = creep.homeMercCamp ?? creep.homeLair ?? creep.position;
+    const radius = isMercGuard
+      ? MERC_CAMP_PATROL_RADIUS
+      : (nextTerritories[hexKey(homeAnchor)] ?? LAIR_INITIAL_TERRITORY_RADIUS);
 
     const workingState: GameState = {
       ...state,
@@ -4169,24 +4442,28 @@ export function runCreepPhase(state: GameState): GameState {
       creep.position,
       ...Array.from(reach.reachable.values())
         .map((n) => n.coord)
-        .filter(
-          (coord) =>
-            hexDistance(coord, homeLair) <= radius &&
-            getTerrainAt(state.map, coord)?.id !== 'lair',
-        ),
+        .filter((coord) => {
+          const dist = hexDistance(coord, homeAnchor);
+          const tid = getTerrainAt(state.map, coord)?.id;
+          if (tid === 'lair') return false;
+          if (isMercGuard && (tid === 'merc-camp' || dist < 1)) return false;
+          return dist <= radius;
+        }),
     ];
 
-    const isDragonCreep = creep.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID;
+    const isDragonCreep =
+      creep.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID ||
+      (isMercGuard && creep.mercBranch === 'dragonflight');
     const intruders = nextUnits.filter(
       (u) =>
         u.faction !== 'creep' &&
         u.hp > 0 &&
-        !(isDragonCreep && u.race === 'dragonkin') &&
-        hexDistance(u.position, homeLair) <= radius,
+        !(isDragonCreep && u.race === 'dragonkin' && getMercHatred(state, u.faction) < 20) &&
+        hexDistance(u.position, homeAnchor) <= radius,
     );
 
     if (intruders.length > 0) {
-      // 嘗試找一個領域內可達格直接攻擊入侵者
+      // 嘗試找一個領域內可達格直接攻擊入侵者（營地傭兵優先鎖定高傭兵仇恨目標）
       let bestMove: OffsetCoord | null = null;
       let bestTarget: GameUnit | null = null;
       let bestScore = Number.NEGATIVE_INFINITY;
@@ -4194,7 +4471,8 @@ export function runCreepPhase(state: GameState): GameState {
       for (const pos of legalPositions) {
         for (const intruder of intruders) {
           if (hexDistance(pos, intruder.position) !== 1) continue;
-          const score = 100 - intruder.hp + (intruder.maxHp - intruder.hp);
+          const hatredPriority = isMercGuard ? getMercHatred(state, intruder.faction) * 0.5 : 0;
+          const score = 100 - intruder.hp + (intruder.maxHp - intruder.hp) + hatredPriority;
           if (score > bestScore) {
             bestScore = score;
             bestMove = pos;
@@ -4252,6 +4530,16 @@ export function runCreepPhase(state: GameState): GameState {
             ),
             attackerShrineBonus: getShrineBonus(state.map, bestMove),
             defenderShrineBonus: getShrineBonus(state.map, bestTarget.position),
+            attackerMercHatredBonus: getMercenaryUnitCombatHatredBonus(
+              state,
+              movedCreep,
+              bestTarget,
+            ),
+            defenderMercHatredBonus: getMercenaryUnitCombatHatredBonus(
+              state,
+              bestTarget,
+              movedCreep,
+            ),
           },
           rng,
         );
@@ -4336,7 +4624,9 @@ export function runCreepPhase(state: GameState): GameState {
         }
         const dealtToDefender = Math.max(0, bestTarget.hp - resolution.defenderHpAfter);
         creepLogs.push(
-          `🐾 野怪「${updatedCreep.name}」襲擊入侵領域的 ${bestTarget.name}（造成 ${dealtToDefender} 傷害${resolution.defenderKilled ? '，已擊倒！' : ''}）。`,
+          isMercGuard
+            ? `⛺ 營地駐守傭兵「${updatedCreep.name}」攻擊入侵警戒區的 ${bestTarget.name}（造成 ${dealtToDefender} 傷害${resolution.defenderKilled ? '，已擊倒！' : ''}）。`
+            : `🐾 野怪「${updatedCreep.name}」襲擊入侵領域的 ${bestTarget.name}（造成 ${dealtToDefender} 傷害${resolution.defenderKilled ? '，已擊倒！' : ''}）。`,
         );
         continue;
       }
@@ -4361,13 +4651,13 @@ export function runCreepPhase(state: GameState): GameState {
         );
       }
     } else {
-      // 領域內無入侵者：朝領域外緣擴張巡邏（停留在 radius 邊界內）
+      // 領域內無入侵者：野怪朝領域外緣擴張巡邏，營地駐守傭兵於營地外圍（1～2 格）持續巡邏
       let bestPatrolPos = creep.position;
       let bestPatrolScore = Number.NEGATIVE_INFINITY;
       for (const pos of legalPositions) {
-        const distFromLair = hexDistance(pos, homeLair);
+        const distFromHome = hexDistance(pos, homeAnchor);
         const terrDef = getUnitTerrainDefense(state.map, pos, creep.race);
-        // 偏好向外推移至領域外緣，並分散站位避免全擠在巢穴口
+        // 偏好分散站位避免全擠在一起
         const crowdingPenalty = nextUnits
           .filter(
             (u) =>
@@ -4376,7 +4666,14 @@ export function runCreepPhase(state: GameState): GameState {
               hexDistance(u.position, pos) <= 1,
           )
           .length * 6;
-        const score = distFromLair * 10 + terrDef * 0.15 - crowdingPenalty;
+        const patrolMoveBonus =
+          isMercGuard && !hexEquals(pos, creep.position)
+            ? 8 + rng.next() * 6
+            : 0;
+        const ringPref = isMercGuard
+          ? (distFromHome === 1 ? 12 : 8)
+          : distFromHome * 10;
+        const score = ringPref + terrDef * 0.15 + patrolMoveBonus - crowdingPenalty;
         if (score > bestPatrolScore) {
           bestPatrolScore = score;
           bestPatrolPos = pos;

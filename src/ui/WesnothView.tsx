@@ -47,6 +47,7 @@ import {
   getMapMaxPlayers,
   getTerrainAt,
   isBuildingTerrain,
+  isInspectableBuildingTerrain,
   type GameMap,
   type MapPresetId,
 } from '../core/map';
@@ -68,6 +69,7 @@ import {
   FACTION_SHORT_LABELS,
   MAX_UNIT_LEVEL,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
+  MERCENARY_BRANCHES,
   PROMOTION_LEVEL,
   advanceUnit,
   attackBuilding,
@@ -87,6 +89,7 @@ import {
   getBuildingUpgradeInfo,
   getCaravanTradeOptions,
   getFactionIncome,
+  getMercCampBranch,
   getMercCampOwner,
   getMercCampSpawnHexes,
   getMercHatred,
@@ -151,6 +154,7 @@ import AdvancementModal from './AdvancementModal';
 import BattleStatsPanel from './BattleStatsPanel';
 import CombatModal from './CombatModal';
 import FactionSetupModal from './FactionSetupModal';
+import InspectInfoCard, { type InspectedTarget } from './InspectInfoCard';
 import MapEditorModal from './MapEditorModal';
 import MercenaryCampModal from './MercenaryCampModal';
 import RecruitModal from './RecruitModal';
@@ -250,6 +254,8 @@ const WesnothView: React.FC = () => {
   const [activeMercCamp, setActiveMercCamp] = useState<OffsetCoord | null>(null);
   const [selectedBuildingCoord, setSelectedBuildingCoord] =
     useState<OffsetCoord | null>(null);
+  const [inspectedTarget, setInspectedTarget] =
+    useState<InspectedTarget | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 1120,
     height: 700,
@@ -356,6 +362,8 @@ const WesnothView: React.FC = () => {
     setHoveredHex(null);
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
     setShowFactionModal(false);
     setShowSaveModal(false);
     setShowCodexModal(false);
@@ -414,6 +422,8 @@ const WesnothView: React.FC = () => {
     );
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
   };
 
   const handleToggleFogOfWar = () => {
@@ -454,6 +464,8 @@ const WesnothView: React.FC = () => {
     );
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
     setShowMapEditorModal(false);
     setSaveNotice(`🛠️ 已套用自訂地圖「${customMapName}」開始對戰！`);
   };
@@ -482,6 +494,8 @@ const WesnothView: React.FC = () => {
     );
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
   };
 
   const handleQuickSwitchPlayerCount = (nextCount: PlayerCount) => {
@@ -507,6 +521,8 @@ const WesnothView: React.FC = () => {
     );
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
   };
 
   const handleApplyFactions = () => {
@@ -526,6 +542,8 @@ const WesnothView: React.FC = () => {
     );
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
     setShowFactionModal(false);
   };
 
@@ -621,6 +639,8 @@ const WesnothView: React.FC = () => {
     setRacialHatredDraft({ ...(payload.state.racialHatred ?? {}) });
     setPendingCombat(null);
     setRecruitCastle(null);
+    setSelectedBuildingCoord(null);
+    setInspectedTarget(null);
     setShowSaveModal(false);
     const firstActive = payload.state.units.find(
       (u) => u.faction === payload.state.activeFaction,
@@ -1100,6 +1120,7 @@ const WesnothView: React.FC = () => {
     if (nextUnit) {
       setSelectedBuildingCoord(null);
       setSelectedUnitId(nextUnit.id);
+      setInspectedTarget({ kind: 'unit', unitId: nextUnit.id });
       centerCameraOnCoord(nextUnit.position);
     }
   }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId, centerCameraOnCoord]);
@@ -1160,6 +1181,8 @@ const WesnothView: React.FC = () => {
       } else if (e.code === 'Space') {
         e.preventDefault();
         handleWaitSelectedUnit();
+      } else if (e.key === 'Escape') {
+        setInspectedTarget((prev) => (prev ? null : prev));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1326,6 +1349,7 @@ const WesnothView: React.FC = () => {
       villageOwners: gameState.villageOwners,
       castleOwners: gameState.castleOwners,
       mercCampOwners: gameState.mercCampOwners,
+      mercCampBranches: gameState.mercCampBranches,
       castleLevels: gameState.castleLevels,
       buildingHp: gameState.buildingHp,
       lairTerritories: gameState.lairTerritories,
@@ -1451,9 +1475,6 @@ const WesnothView: React.FC = () => {
       panDragRef.current.moved = false;
       return;
     }
-    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
-      return;
-    }
     const canvas = canvasRef.current;
     const camera = cameraRef.current;
     if (!canvas || !camera) {
@@ -1471,9 +1492,29 @@ const WesnothView: React.FC = () => {
       return;
     }
 
+    const pickedVisibility = getHexVisibility(fogView, picked);
+    const pickedTerrain =
+      pickedVisibility !== 'unexplored'
+        ? getTerrainAt(gameState.map, picked)
+        : undefined;
     const clickedUnit = gameState.units.find(
       (u) => hexEquals(u.position, picked) && isUnitVisibleUnderFog(fogView, u),
     );
+
+    // During AI turns, game over, or advancement prompt: still allow read-only click inspection
+    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
+      if (clickedUnit) {
+        playSoundEffect('select', soundEnabled);
+        setInspectedTarget({ kind: 'unit', unitId: clickedUnit.id });
+      } else if (isInspectableBuildingTerrain(pickedTerrain?.id)) {
+        playSoundEffect('select', soundEnabled);
+        setInspectedTarget({ kind: 'building', coord: picked });
+      } else {
+        setInspectedTarget(null);
+      }
+      return;
+    }
+
     if (clickedUnit) {
       // 1. Clicking an adjacent opponent opens CombatModal
       if (
@@ -1483,6 +1524,7 @@ const WesnothView: React.FC = () => {
         clickedUnit.faction !== selectedUnit.faction &&
         hexDistance(selectedUnit.position, clickedUnit.position) === 1
       ) {
+        setInspectedTarget({ kind: 'unit', unitId: clickedUnit.id });
         setPendingCombat({
           attackerId: selectedUnit.id,
           defenderId: clickedUnit.id,
@@ -1491,13 +1533,22 @@ const WesnothView: React.FC = () => {
         return;
       }
 
-      // 2. Clicking an active-faction unit selects/toggles it
+      // 2. Clicking an active-faction unit selects/toggles it and displays its info card
       if (clickedUnit.faction === gameState.activeFaction) {
         playSoundEffect('select', soundEnabled);
-        setSelectedUnitId((prev) => (prev === clickedUnit.id ? null : clickedUnit.id));
+        setSelectedBuildingCoord(null);
+        const willSelect = selectedUnitId !== clickedUnit.id;
+        setSelectedUnitId(willSelect ? clickedUnit.id : null);
+        setInspectedTarget(
+          willSelect ? { kind: 'unit', unitId: clickedUnit.id } : null,
+        );
         return;
       }
 
+      // 2.2 Clicking any other visible unit (enemy, ally, or wild creep) inspects it
+      playSoundEffect('select', soundEnabled);
+      setSelectedBuildingCoord(null);
+      setInspectedTarget({ kind: 'unit', unitId: clickedUnit.id });
       return;
     }
 
@@ -1518,6 +1569,7 @@ const WesnothView: React.FC = () => {
           siegeRes.breached ? '#fde047' : '#fdba74',
         );
         setHistory((prev) => commitState(prev, siegeRes.state));
+        setInspectedTarget({ kind: 'building', coord: picked });
         return;
       }
     }
@@ -1538,6 +1590,7 @@ const WesnothView: React.FC = () => {
           pushFloatingText(picked, '⛺ 佔領75折!', '#34d399', -8, 1100);
         }
         setHistory((prev) => commitState(prev, result.state));
+        setInspectedTarget({ kind: 'unit', unitId: selectedUnit.id });
         return;
       }
     }
@@ -1546,6 +1599,7 @@ const WesnothView: React.FC = () => {
     if (recruitableCastleKeys.has(hexKey(picked))) {
       setSelectedBuildingCoord(null);
       setActiveMercCamp(null);
+      setInspectedTarget({ kind: 'building', coord: picked });
       setRecruitCastle(picked);
       return;
     }
@@ -1554,30 +1608,44 @@ const WesnothView: React.FC = () => {
     if (accessibleMercCampKeys.has(hexKey(picked))) {
       setSelectedBuildingCoord(null);
       setRecruitCastle(null);
+      setInspectedTarget({ kind: 'building', coord: picked });
       setActiveMercCamp(picked);
       return;
     }
 
-    // 4.6 Horde player clicking an adjacent Goblin castle directly commissions a Kodo Caravan
+    // 4.6 Horde/Peaceful player clicking an adjacent Goblin castle directly commissions a Kodo Caravan
     if (goblinCaravanCastleKeys.has(hexKey(picked))) {
+      setInspectedTarget({ kind: 'building', coord: picked });
       handleHordeRecruitGoblinCaravan(picked);
       return;
     }
 
-    // 5. Clicking an owned village/town/castle selects it for gold upgrade
+    // 5. Clicking an owned village/town/castle selects it for gold upgrade & shows info
     const upgradeInfo = getBuildingUpgradeInfo(
       gameState,
       picked,
       gameState.activeFaction,
     );
     if (upgradeInfo) {
+      playSoundEffect('select', soundEnabled);
       setSelectedUnitId(null);
       setSelectedBuildingCoord(picked);
+      setInspectedTarget({ kind: 'building', coord: picked });
+      return;
+    }
+
+    // 6. Clicking any other visible building/landmark (unowned, enemy, merc-camp, lair, shrine) shows info
+    if (isInspectableBuildingTerrain(pickedTerrain?.id)) {
+      playSoundEffect('select', soundEnabled);
+      setSelectedUnitId(null);
+      setSelectedBuildingCoord(null);
+      setInspectedTarget({ kind: 'building', coord: picked });
       return;
     }
 
     setSelectedBuildingCoord(null);
     setSelectedUnitId(null);
+    setInspectedTarget(null);
   };
 
   const handleUpgradeBuilding = (coord: OffsetCoord) => {
@@ -1904,9 +1972,14 @@ const WesnothView: React.FC = () => {
                     }`,
                 )
                 .join(' · ')}
-              {gameState.units.some((u) => u.faction === 'creep') && (
+              {gameState.units.some((u) => u.faction === 'creep' && !u.homeMercCamp) && (
                 <span className="ml-2 text-purple-300">
-                  · 🐾野怪 {gameState.units.filter((u) => u.faction === 'creep').length}
+                  · 🐾野怪 {gameState.units.filter((u) => u.faction === 'creep' && !u.homeMercCamp).length}
+                </span>
+              )}
+              {gameState.units.some((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)) && (
+                <span className="ml-2 text-amber-300">
+                  · ⛺營地守衛 {gameState.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)).length}
                 </span>
               )}
             </span>
@@ -2574,7 +2647,11 @@ const WesnothView: React.FC = () => {
                 ? hoveredVisibility === 'unexplored'
                   ? `🌫️ 未探索區域 (${hoveredHex.col},${hoveredHex.row})`
                   : hoveredTerrain
-                    ? `${hoveredTerrain.name} (${hoveredHex.col},${hoveredHex.row})${
+                    ? `${
+                        hoveredTerrain.id === 'merc-camp'
+                          ? `${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].icon} ${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].name}營地`
+                          : hoveredTerrain.name
+                      } (${hoveredHex.col},${hoveredHex.row})${
                         hoveredVisibility === 'shroud' ? ' · 迷霧' : ''
                       }${
                         isBuildingTerrain(hoveredTerrain.id)
@@ -2730,6 +2807,43 @@ const WesnothView: React.FC = () => {
             className="block cursor-pointer select-none"
             aria-label="魔獸六角戰棋戰場地圖"
           />
+          {inspectedTarget &&
+            (inspectedTarget.kind === 'unit'
+              ? (() => {
+                  const u = gameState.units.find(
+                    (unit) => unit.id === inspectedTarget.unitId,
+                  );
+                  return Boolean(u && isUnitVisibleUnderFog(fogView, u));
+                })()
+              : getHexVisibility(fogView, inspectedTarget.coord) !==
+                'unexplored') && (
+              <InspectInfoCard
+                state={gameState}
+                target={inspectedTarget}
+                isAiTurn={isAiTurn}
+                canRecruitAtCoord={
+                  inspectedTarget.kind === 'building' &&
+                  recruitableCastleKeys.has(hexKey(inspectedTarget.coord))
+                }
+                canOpenMercCamp={
+                  inspectedTarget.kind === 'building' &&
+                  accessibleMercCampKeys.has(hexKey(inspectedTarget.coord))
+                }
+                onCenterCoord={centerCameraOnCoord}
+                onOpenRecruit={(coord) => {
+                  setSelectedBuildingCoord(null);
+                  setActiveMercCamp(null);
+                  setRecruitCastle(coord);
+                }}
+                onOpenMercCamp={(coord) => {
+                  setSelectedBuildingCoord(null);
+                  setRecruitCastle(null);
+                  setActiveMercCamp(coord);
+                }}
+                onUpgradeBuilding={handleUpgradeBuilding}
+                onClose={() => setInspectedTarget(null)}
+              />
+            )}
         </div>
 
         {/* Buildings, Alive & Fallen Unit Statistics Panel */}
@@ -2738,12 +2852,15 @@ const WesnothView: React.FC = () => {
           selectedUnitId={selectedUnitId}
           isAiTurn={isAiTurn}
           fogView={fogView}
-          onSelectUnit={(unitId) =>
-            setSelectedUnitId((prev) => (prev === unitId ? null : unitId))
-          }
+          onSelectUnit={(unitId) => {
+            const willSelect = selectedUnitId !== unitId;
+            setSelectedUnitId(willSelect ? unitId : null);
+            setInspectedTarget(willSelect ? { kind: 'unit', unitId } : null);
+          }}
           onSelectBuilding={(coord) => {
             setSelectedUnitId(null);
             setSelectedBuildingCoord(coord);
+            setInspectedTarget({ kind: 'building', coord });
           }}
         />
 
@@ -2947,6 +3064,7 @@ const WesnothView: React.FC = () => {
         <MercenaryCampModal
           faction={gameState.activeFaction}
           campCoord={activeMercCamp}
+          campBranch={getMercCampBranch(gameState, activeMercCamp)}
           campOwner={getMercCampOwner(gameState, activeMercCamp)}
           mercHatred={getMercHatred(gameState, gameState.activeFaction)}
           gold={activeGold}

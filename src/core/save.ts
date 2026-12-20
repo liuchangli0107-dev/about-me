@@ -17,6 +17,7 @@ import {
   type FallenUnitRecord,
   type GameState,
   type GameUnit,
+  type MercenaryBranchId,
   type PendingAdvancement,
 } from './state';
 
@@ -396,6 +397,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     castleOwners: normalizeRecord<PlayableFactionId>(state.castleOwners),
     ...(state.mercCampOwners !== undefined
       ? { mercCampOwners: normalizeRecord<PlayableFactionId>(state.mercCampOwners) }
+      : {}),
+    ...(state.mercCampBranches !== undefined
+      ? { mercCampBranches: normalizeRecord<MercenaryBranchId>(state.mercCampBranches) }
       : {}),
     ...(state.mercHatred !== undefined
       ? { mercHatred: normalizeRecord<number>(state.mercHatred) as Readonly<Partial<Record<PlayableFactionId, number>>> }

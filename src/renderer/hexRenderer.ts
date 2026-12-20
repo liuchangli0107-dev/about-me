@@ -15,7 +15,12 @@ import {
   type TerrainId,
 } from '../core/map';
 import type { FactionId, ReachableNode } from '../core/pathfinding';
-import type { GameUnit } from '../core/state';
+import {
+  MERCENARY_BRANCHES,
+  MERC_BRANCH_SHORT_LABELS,
+  type GameUnit,
+  type MercenaryBranchId,
+} from '../core/state';
 import {
   getAnimatedUnitCenter,
   type BattleAnimationSnapshot,
@@ -31,6 +36,7 @@ export interface HexRenderOptions {
   readonly villageOwners: Readonly<Record<string, FactionId>>;
   readonly castleOwners?: Readonly<Record<string, FactionId>>;
   readonly mercCampOwners?: Readonly<Record<string, FactionId>>;
+  readonly mercCampBranches?: Readonly<Record<string, MercenaryBranchId>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
@@ -491,7 +497,10 @@ function drawUnitToken(
   isPromotable: boolean,
 ): void {
   const radius = size * 0.44;
-  const sideColor = FACTION_COLORS[unit.faction];
+  const isMercGuard = unit.faction === 'creep' && Boolean(unit.homeMercCamp);
+  const sideColor = isMercGuard
+    ? { flag: '#f59e0b', fill: '#92400e', stroke: '#fde68a' }
+    : FACTION_COLORS[unit.faction];
   const isTurnOwner = unit.faction === activeFaction;
   const isExhausted = isTurnOwner && unit.hasAttacked;
 
@@ -525,6 +534,17 @@ function drawUnitToken(
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+
+  // Mercenary camp guard outer amber-dashed ring so camp guards are visually distinct from wild lair creeps
+  if (isMercGuard && !unit.isHero) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 2.6, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // Selection or attackable halo
@@ -870,6 +890,7 @@ export function renderHexGrid(
     villageOwners,
     castleOwners,
     mercCampOwners,
+    mercCampBranches,
     castleLevels,
     buildingHp,
     lairTerritories,
@@ -1035,19 +1056,22 @@ export function renderHexGrid(
         ctx.restore();
       }
 
-      // Mercenary Camp pill badge (shows 75折 when owned by active faction, 敵營 when enemy-owned, 僱傭/營地 when neutral)
+      // Mercenary Camp pill badge (shows race icon + short name, 75折 when owned, 敵營 when enemy-owned)
       if (terrain.id === 'merc-camp') {
         const campOwner = mercCampOwners?.[key];
+        const campBranch = mercCampBranches?.[key];
+        const branchIcon = campBranch ? MERCENARY_BRANCHES[campBranch].icon : '⛺';
+        const branchShort = campBranch ? MERC_BRANCH_SHORT_LABELS[campBranch] : '營地';
         const isOwnedByActive = campOwner === activeFaction;
         const isOwnedByOther = Boolean(campOwner && campOwner !== activeFaction);
         const isAccessibleCamp = Boolean(accessibleMercCampKeys?.has(key));
         const hasUnownedHpBar =
           !campOwner && typeof buildingHp?.[key] === 'number' && buildingHp[key] > 0;
         ctx.save();
-        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.2))}px ui-monospace, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const pillW = hexSize * 0.94;
+        const pillW = hexSize * 1.04;
         const pillH = Math.max(10, hexSize * 0.27);
         const pillY = hasUnownedHpBar
           ? center.y + hexSize * 0.68
@@ -1058,14 +1082,14 @@ export function renderHexGrid(
             ? 'rgba(136, 19, 55, 0.9)'
             : isAccessibleCamp
               ? 'rgba(180, 83, 9, 0.95)'
-              : 'rgba(69, 26, 3, 0.85)';
+              : 'rgba(69, 26, 3, 0.88)';
         ctx.strokeStyle = isOwnedByActive
           ? '#34d399'
           : isOwnedByOther
             ? '#fb7185'
             : isAccessibleCamp
               ? '#fde047'
-              : 'rgba(245, 158, 11, 0.7)';
+              : 'rgba(245, 158, 11, 0.75)';
         ctx.lineWidth = isOwnedByActive || isAccessibleCamp ? 1.5 : 1;
         ctx.beginPath();
         ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
@@ -1079,12 +1103,10 @@ export function renderHexGrid(
               ? '#fef9c3'
               : '#fde68a';
         const pillLabel = isOwnedByActive
-          ? '⛺75折'
+          ? `${branchIcon}75折`
           : isOwnedByOther
-            ? '⛺敵營'
-            : isAccessibleCamp
-              ? '⛺僱傭'
-              : '⛺營地';
+            ? `${branchIcon}敵營`
+            : `${branchIcon}${branchShort}`;
         ctx.fillText(pillLabel, center.x, pillY + 0.5);
         ctx.restore();
       }

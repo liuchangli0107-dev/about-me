@@ -11,7 +11,6 @@ import {
   FACTION_LABELS,
   MAX_MERC_HATRED,
   MERCENARY_BRANCHES,
-  MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
   UNIT_TEMPLATES,
   getEffectiveMercenaryCost,
@@ -23,6 +22,7 @@ import {
 interface MercenaryCampModalProps {
   readonly faction: PlayableFactionId;
   readonly campCoord: OffsetCoord;
+  readonly campBranch: MercenaryBranchId;
   readonly campOwner?: PlayableFactionId;
   readonly mercHatred: number;
   readonly gold: number;
@@ -32,11 +32,10 @@ interface MercenaryCampModalProps {
   readonly onCancel: () => void;
 }
 
-type BranchFilter = 'all' | MercenaryBranchId;
-
 const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
   faction,
   campCoord,
+  campBranch,
   campOwner,
   mercHatred,
   gold,
@@ -45,10 +44,10 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
   onHire,
   onCancel,
 }) => {
+  const branchInfo = MERCENARY_BRANCHES[campBranch];
   const isCampOwned = campOwner === faction;
   const hatredStatus = getMercHatredStatusLabel(mercHatred);
   const hatredSurchargePct = Math.round(mercHatred * 0.5);
-  const [branchFilter, setBranchFilter] = useState<BranchFilter>('all');
   const [selectedSpawn, setSelectedSpawn] = useState<OffsetCoord>(
     () => spawnHexes[0] ?? campCoord,
   );
@@ -65,8 +64,7 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
 
   const filteredIds = MERCENARY_TEMPLATE_IDS.filter((id) => {
     const tpl = UNIT_TEMPLATES[id];
-    if (!tpl) return false;
-    return branchFilter === 'all' || tpl.mercBranch === branchFilter;
+    return Boolean(tpl && tpl.mercBranch === campBranch);
   });
 
   return (
@@ -81,7 +79,7 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
         <div className="px-6 py-4 bg-gradient-to-r from-amber-950/70 via-slate-800 to-slate-800 border-b border-amber-500/30 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold text-amber-200">
-              ⛺ 中立傭兵營地 ({campCoord.col},{campCoord.row}) — {FACTION_LABELS[faction]}僱傭
+              {branchInfo.icon} {branchInfo.name}營地 ({campCoord.col},{campCoord.row}) — {FACTION_LABELS[faction]}僱傭
             </h3>
             <p className="text-xs text-slate-300 mt-0.5">
               目前金幣 <span className="text-amber-300 font-mono font-bold">{gold}G</span>
@@ -167,49 +165,18 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
           </span>
         </div>
 
-        {/* Branch Filter Tabs */}
-        <div className="px-6 pt-3 pb-2 bg-slate-900 border-b border-slate-800 flex flex-wrap gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setBranchFilter('all')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
-              branchFilter === 'all'
-                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            全部 ({MERCENARY_TEMPLATE_IDS.length})
-          </button>
-          {MERCENARY_BRANCH_IDS.map((bId) => {
-            const branch = MERCENARY_BRANCHES[bId];
-            const active = branchFilter === bId;
-            return (
-              <button
-                key={bId}
-                type="button"
-                onClick={() => setBranchFilter(bId)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                  active
-                    ? bId === 'dragonflight'
-                      ? 'bg-rose-500/25 border-rose-400 text-rose-200'
-                      : 'bg-amber-500/25 border-amber-400 text-amber-200'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {branch.icon} {branch.name}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Branch Summary Banner */}
-        {branchFilter !== 'all' && (
-          <div className="px-6 py-2 bg-amber-950/25 border-b border-amber-500/20 text-xs text-amber-200 shrink-0">
-            {MERCENARY_BRANCHES[branchFilter].icon}{' '}
-            <strong>{MERCENARY_BRANCHES[branchFilter].name}</strong>：
-            {MERCENARY_BRANCHES[branchFilter].summary}
+        {/* Camp-Specific Mercenary Race Banner */}
+        <div className="px-6 py-2.5 bg-amber-950/30 border-b border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100 shrink-0">
+          <div>
+            <span className="font-bold text-amber-300">
+              {branchInfo.icon} 本營地專屬種族：{branchInfo.name}（{filteredIds.length} 兵種）
+            </span>
+            <span className="text-slate-300 ml-2">{branchInfo.summary}</span>
           </div>
-        )}
+          <span className="text-[11px] text-slate-400">
+            前往其他種族營地可解鎖不同中立兵種
+          </span>
+        </div>
 
         {/* Mercenary Unit Cards */}
         <div className="p-5 space-y-2.5 overflow-y-auto flex-1">

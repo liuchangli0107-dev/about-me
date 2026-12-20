@@ -6,6 +6,7 @@ import {
   predictCombat,
 } from '../../src/core/combat';
 import { getUnitMoveCost } from '../../src/core/factions';
+import { hexDistance, hexEquals, hexKey } from '../../src/core/hex';
 import {
   MAP_PRESET_IDS,
   createMapFromAscii,
@@ -24,6 +25,7 @@ import {
   DEFAULT_FACTION_MATCHUP,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
+  MERC_CAMP_PATROL_RADIUS,
   MERC_HATRED_PER_CAMP_BREACH,
   MERC_HATRED_PER_CAMP_CAPTURE,
   MERC_HATRED_PER_CAMP_SIEGE,
@@ -35,11 +37,14 @@ import {
   buildInitialBuildingHp,
   createGameUnit,
   createGoldMap,
+  createInitialSkirmishState,
   endTurn,
   getAccessibleMercCamps,
   getBuildingHp,
   getEffectiveMercenaryCost,
   getFactionIncome,
+  getMercCampBranch,
+  getMercCampHireableTemplateIds,
   getMercCampOwner,
   getMercCampSpawnHexes,
   getMercHatred,
@@ -47,6 +52,7 @@ import {
   hireMercenary,
   isSiegeableBuilding,
   moveUnit,
+  runCreepPhase,
   type GameState,
 } from '../../src/core/state';
 import { loadSoundEnabled } from '../../src/utils/soundEffects';
@@ -139,9 +145,10 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     expect(blocked.recruitedUnit).toBeNull();
     expect(blocked.error).toContain('傭兵營地旁');
 
-    // Adjacent unit can access camp and hire a mercenary
+    // Adjacent unit can access camp and hire a mercenary matching that camp's branch
     const nearState = makeMercState({
       map,
+      mercCampBranches: { [hexKey(camp)]: 'dragonflight' },
       units: [
         createGameUnit('p1', 'warrior', 'player', { col: 1, row: 1 }),
         createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 2 }),
@@ -151,6 +158,11 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     expect(getAccessibleMercCamps(nearState, 'player')).toEqual([camp]);
     const spawns = getMercCampSpawnHexes(nearState, camp);
     expect(spawns.length).toBeGreaterThan(0);
+
+    // Hiring a mercenary from a DIFFERENT race/branch is rejected
+    const wrongBranch = hireMercenary(nearState, 'merc-furbolg-berserker', camp, spawns[0]);
+    expect(wrongBranch.recruitedUnit).toBeNull();
+    expect(wrongBranch.error).toContain('專屬營地');
 
     const hired = hireMercenary(nearState, 'merc-dragon-red', camp, spawns[0]);
     expect(hired.recruitedUnit?.typeId).toBe('merc-dragon-red');
@@ -313,6 +325,7 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       units: [warrior, enemy],
       buildingHp: buildInitialBuildingHp(map),
       mercCampOwners: {},
+      mercCampBranches: { [hexKey(camp1)]: 'dragonflight', [hexKey(camp2)]: 'furbolg' },
       mercHatred: {},
       gold: createGoldMap({ player: 100, enemy: 100 }),
     });
@@ -419,5 +432,101 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       60 + MERC_HATRED_PER_UNIT_ATTACK + MERC_HATRED_PER_UNIT_KILL,
     );
     expect(getMercCampOwner(killMercRes.state, camp2)).toBeUndefined();
+  });
+
+  it('assigns distinct mercenary races per camp, spawns garrison guards outside camps, and patrols/attacks intruders', () => {
+    // 1. All 8 camps on mercenary-citadel cover all 8 distinct mercenary branches,
+    //    and each camp spawns a Turn-1 garrison guard of its own branch right outside the camp
+    const citadel = createInitialSkirmishState(42, 'mercenary-citadel', undefined, 2);
+    const camps = getMercCampCoords(citadel.map);
+    expect(camps).toHaveLength(8);
+    const assignedBranches = new Set(camps.map((c) => getMercCampBranch(citadel, c)));
+    expect(assignedBranches.size).toBe(8);
+
+    const guards = citadel.units.filter(
+      (u) => u.faction === 'creep' && Boolean(u.homeMercCamp),
+    );
+    expect(guards).toHaveLength(camps.length);
+    for (const guard of guards) {
+      const camp = guard.homeMercCamp!;
+      const campBranch = getMercCampBranch(citadel, camp);
+      expect(guard.isMercenary).toBe(true);
+      expect(guard.mercBranch).toBe(campBranch);
+      expect(hexDistance(guard.position, camp)).toBe(1);
+      const hireables = getMercCampHireableTemplateIds(citadel, camp);
+      expect(hireables.every((id) => UNIT_TEMPLATES[id].mercBranch === campBranch)).toBe(true);
+    }
+
+    // Save/Load preserves mercCampBranches & guard homeMercCamp
+    const saved = parseGameSave(serializeGameSave(citadel, true));
+    expect(saved.ok).toBe(true);
+    if (saved.ok) {
+      expect(saved.payload.state.mercCampBranches).toEqual(citadel.mercCampBranches);
+      const restoredGuard = saved.payload.state.units.find(
+        (u) => u.faction === 'creep' && Boolean(u.homeMercCamp),
+      );
+      expect(restoredGuard?.homeMercCamp).toBeDefined();
+    }
+
+    // 2. Camp guard patrols outside the camp when no intruders are nearby
+    const patrolMap = createMapFromAscii([
+      'GGGGGGG',
+      'GGGGGGG',
+      'GGGMGGG',
+      'GGGGGGG',
+      'GGGGGGG',
+    ]);
+    const campCoord = { col: 3, row: 2 };
+    const guardStart = { col: 2, row: 2 };
+    const furbolgGuard = createGameUnit('g1', 'merc-furbolg-berserker', 'creep', guardStart, {
+      homeMercCamp: campCoord,
+    });
+    const farPlayer = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 });
+    const farEnemy = createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 4 });
+    const patrolState = makeMercState({
+      map: patrolMap,
+      mercCampBranches: { [hexKey(campCoord)]: 'furbolg' },
+      units: [furbolgGuard, farPlayer, farEnemy],
+    });
+
+    const afterPatrol = runCreepPhase(patrolState);
+    const movedGuard = afterPatrol.units.find((u) => u.id === 'g1')!;
+    expect(movedGuard).toBeDefined();
+    expect(hexEquals(movedGuard.position, guardStart)).toBe(false);
+    expect(hexDistance(movedGuard.position, campCoord)).toBeGreaterThanOrEqual(1);
+    expect(hexDistance(movedGuard.position, campCoord)).toBeLessThanOrEqual(MERC_CAMP_PATROL_RADIUS);
+
+    // 3. Camp guard attacks an intruder stepping inside its guard radius (<= 2)
+    const intruder = createGameUnit('p-intruder', 'warrior', 'player', { col: 4, row: 2 }, {
+      hp: 38,
+    });
+    const intruderState = makeMercState({
+      map: patrolMap,
+      mercCampBranches: { [hexKey(campCoord)]: 'furbolg' },
+      units: [furbolgGuard, intruder, farEnemy],
+    });
+    const afterAttack = runCreepPhase(intruderState);
+    expect(afterAttack.log.some((l) => l.includes('營地駐守傭兵') && l.includes('入侵警戒區'))).toBe(true);
+    const survivingIntruder = afterAttack.units.find((u) => u.id === 'p-intruder');
+    expect(!survivingIntruder || survivingIntruder.hp < 38).toBe(true);
+
+    // 4. Attacking a camp guard raises Mercenary Guild Hatred!
+    const adjacentPlayer = createGameUnit('p-atk', 'warrior', 'player', { col: 1, row: 2 });
+    const atkGuardState = makeMercState({
+      map: patrolMap,
+      mercCampBranches: { [hexKey(campCoord)]: 'furbolg' },
+      units: [furbolgGuard, adjacentPlayer, farEnemy],
+      mercHatred: {},
+    });
+    const atkRes = attackUnit(
+      atkGuardState,
+      'p-atk',
+      'g1',
+      adjacentPlayer.weapons[0].id,
+      createFixedRng([0.05]),
+    );
+    expect(getMercHatred(atkRes.state, 'player')).toBeGreaterThanOrEqual(
+      MERC_HATRED_PER_UNIT_ATTACK,
+    );
   });
 });

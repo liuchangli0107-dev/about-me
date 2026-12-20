@@ -804,7 +804,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(state.mapId).toBe(mapId);
       expect(state.map.cols).toBe(cols);
       expect(state.map.rows).toBe(rows);
-      expect(state.units).toHaveLength(6);
+      expect(state.units.filter((u) => u.faction !== 'creep')).toHaveLength(6);
+      expect(state.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)).length).toBeGreaterThanOrEqual(2);
 
       const occupied = new Set<string>();
       for (const u of state.units) {
@@ -851,7 +852,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       4,
     );
     expect(state4.activeSides).toEqual(['player', 'enemy', 'side3', 'side4']);
-    expect(state4.units).toHaveLength(12); // 3 units * 4 players
+    expect(state4.units.filter((u) => u.faction !== 'creep')).toHaveLength(12); // 3 units * 4 players
     expect(getRecruitableCastleHexes(state4, 'player').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state4, 'enemy').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state4, 'side3').length).toBeGreaterThan(0);
@@ -879,7 +880,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       3,
     );
     expect(state3.activeSides).toEqual(['player', 'enemy', 'side3']);
-    expect(state3.units).toHaveLength(9);
+    expect(state3.units.filter((u) => u.faction !== 'creep')).toHaveLength(9);
 
     const withoutSide3: GameState = {
       ...state3,
@@ -902,7 +903,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       0,
     );
     expect(expectedStarterCount).toBe(62); // 20 races * 3 starters + Dragonkin * 2 elite starters
-    expect(state21.units).toHaveLength(expectedStarterCount);
+    expect(state21.units.filter((u) => u.faction !== 'creep')).toHaveLength(expectedStarterCount);
+    expect(state21.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp))).toHaveLength(12);
 
     // All 21 playable races are uniquely represented
     const activeRaces = new Set(state21.activeSides!.map((side) => state21.factions[side]));
@@ -1215,7 +1217,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     // 16P: all 16 players start with 1 distinct castle (48 owned hexes), 48 non-overlapping units, and full 16-player turn cycle
     const state16p = createInitialSkirmishState(507, 'sixteen-castles', undefined, 16);
     expect(state16p.activeSides).toHaveLength(16);
-    expect(state16p.units).toHaveLength(48);
+    expect(state16p.units.filter((u) => u.faction !== 'creep')).toHaveLength(48);
     expect(Object.keys(state16p.castleOwners)).toHaveLength(48);
 
     const occupied16 = new Set<string>();
@@ -1239,16 +1241,16 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     // Clamping rule: requesting 16 players on a 2-castle map clamps strictly to 2, and on a 4-castle map clamps to 4
     const clamped2 = createInitialSkirmishState(508, 'classic-river', undefined, 16);
     expect(clamped2.activeSides).toHaveLength(2);
-    expect(clamped2.units).toHaveLength(6);
+    expect(clamped2.units.filter((u) => u.faction !== 'creep')).toHaveLength(6);
 
     const clamped4 = createInitialSkirmishState(509, 'twin-castles', undefined, 16);
     expect(clamped4.activeSides).toHaveLength(4);
-    expect(clamped4.units).toHaveLength(12);
+    expect(clamped4.units.filter((u) => u.faction !== 'creep')).toHaveLength(12);
 
     // 6-player and 8-player maps support up to 6 and 8 players respectively (and clamp excess)
     const state6p = createInitialSkirmishState(510, 'six-kingdoms', undefined, 16);
     expect(state6p.activeSides).toHaveLength(6);
-    expect(state6p.units).toHaveLength(18);
+    expect(state6p.units.filter((u) => u.faction !== 'creep')).toHaveLength(18);
     expect(Object.keys(state6p.castleOwners)).toHaveLength(18);
     for (const side of state6p.activeSides!) {
       expect(getFactionIncome(state6p, side).castleCount).toBe(1);
@@ -1257,7 +1259,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
     const state8p = createInitialSkirmishState(511, 'eight-realms', undefined, 16);
     expect(state8p.activeSides).toHaveLength(8);
-    expect(state8p.units).toHaveLength(24);
+    expect(state8p.units.filter((u) => u.faction !== 'creep')).toHaveLength(24);
     expect(Object.keys(state8p.castleOwners)).toHaveLength(24);
     for (const side of state8p.activeSides!) {
       expect(getFactionIncome(state8p, side).castleCount).toBe(1);

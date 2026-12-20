@@ -19,7 +19,6 @@ import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '
 import { TERRAINS, getTerrainAt } from './map';
 import type { Rng } from './rng';
 import {
-  MERCENARY_TEMPLATE_IDS,
   UNIT_TEMPLATES,
   advanceUnit,
   attackBuilding,
@@ -35,6 +34,7 @@ import {
   getEffectiveMercenaryCost,
   getEffectiveRecruitCost,
   getFactionIncome,
+  getMercCampHireableTemplateIds,
   getMercCampOwner,
   getMercCampSpawnHexes,
   getMercHatred,
@@ -761,7 +761,8 @@ export function stepAiHireMercenary(state: GameState): AiStepResult {
     if (spawns.length === 0) continue;
     const isOwned = getMercCampOwner(state, camp) === faction;
 
-    const candidates = MERCENARY_TEMPLATE_IDS.map((id) => UNIT_TEMPLATES[id]).filter(
+    const campHireableIds = getMercCampHireableTemplateIds(state, camp);
+    const candidates = campHireableIds.map((id) => UNIT_TEMPLATES[id]).filter(
       (tpl) =>
         Boolean(tpl) &&
         getEffectiveMercenaryCost(tpl.typeId, isOwned, hatred) <= gold &&

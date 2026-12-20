@@ -1,0 +1,894 @@
+import React from 'react';
+import {
+  ALIGNMENT_LABELS,
+  RANGE_LABELS,
+  SHRINE_COMBAT_BONUS,
+  UNIT_ABILITY_LABELS,
+  WEAPON_SPECIAL_LABELS,
+  type DamageType,
+} from '../core/combat';
+import {
+  CAMPS,
+  FACTION_PRESETS,
+  IRRECONCILABLE_FEUD,
+  RACES,
+  getFriendlinessStatusLabel,
+  getRacialFriendliness,
+  getUnitTerrainDefense,
+} from '../core/factions';
+import { hexKey, type OffsetCoord } from '../core/hex';
+import {
+  getBuildingMaxHp,
+  getHitChanceFromDefense,
+  getTerrainAt,
+  isBuildingTerrain,
+  isInspectableBuildingTerrain,
+  type TerrainId,
+} from '../core/map';
+import {
+  CARAVAN_MEDIATION_COST,
+  CREEP_ELITE_TEMPLATE_ID,
+  CREEP_OGRE_ELITE_TEMPLATE_ID,
+  GOBLIN_CASTLE_CARAVAN_COMMISSION,
+  GOLD_PER_CASTLE_LEVEL,
+  GOLD_PER_TOWN,
+  GOLD_PER_VILLAGE,
+  HORDE_GOBLIN_CASTLE_CARAVAN_COST,
+  LAIR_INITIAL_TERRITORY_RADIUS,
+  LAIR_MAX_TERRITORY_RADIUS,
+  LAIR_SPAWN_INTERVAL,
+  MAX_CASTLE_LEVEL,
+  MAX_CREEPS_PER_LAIR,
+  MERCENARY_BRANCHES,
+  MERC_CAMP_PATROL_RADIUS,
+  MERC_CAMP_SPAWN_INTERVAL,
+  TOWN_TO_CASTLE_COST,
+  UNIT_TEMPLATES,
+  VILLAGE_TO_TOWN_COST,
+  getBuildingHp,
+  getBuildingUpgradeInfo,
+  getCastleKeepAndLevel,
+  getMaxGuardsForMercCamp,
+  getMercCampBranch,
+  getMercCampHireableTemplateIds,
+  getMercCampOwner,
+  getMercHatred,
+  getMercHatredStatusLabel,
+  getMercenaryUnitCombatHatredBonus,
+  getShrineBonus,
+  getSideLabel,
+  getUnitMaxLevel,
+  isGoblinEnterpriseRace,
+  isUnownedBuilding,
+  type GameState,
+  type GameUnit,
+} from '../core/state';
+
+export type InspectedTarget =
+  | { readonly kind: 'unit'; readonly unitId: string }
+  | { readonly kind: 'building'; readonly coord: OffsetCoord };
+
+interface InspectInfoCardProps {
+  readonly state: GameState;
+  readonly target: InspectedTarget;
+  readonly isAiTurn: boolean;
+  readonly canRecruitAtCoord?: boolean;
+  readonly canOpenMercCamp?: boolean;
+  readonly onCenterCoord: (coord: OffsetCoord) => void;
+  readonly onOpenRecruit?: (coord: OffsetCoord) => void;
+  readonly onOpenMercCamp?: (coord: OffsetCoord) => void;
+  readonly onUpgradeBuilding?: (coord: OffsetCoord) => void;
+  readonly onClose: () => void;
+}
+
+const DAMAGE_TYPE_LABELS: Readonly<Record<DamageType, string>> = {
+  blade: '斬擊',
+  pierce: '穿刺',
+  impact: '打擊',
+  fire: '火焰',
+  cold: '寒冰',
+};
+
+const BUILDING_ICONS: Readonly<Partial<Record<TerrainId, string>>> = {
+  castle: '🏰',
+  town: '🏘️',
+  village: '🏡',
+  'merc-camp': '⛺',
+  lair: '🐾',
+  shrine: '⛩️',
+};
+
+function formatResistances(unit: GameUnit): string | null {
+  const res = unit.resistances;
+  if (!res) return null;
+  const entries: Array<[string, number | undefined]> = [
+    ['斬', res.blade],
+    ['刺', res.pierce],
+    ['擊', res.impact],
+    ['火', res.fire],
+    ['冰', res.cold],
+  ];
+  const nonZero = entries
+    .filter(([, val]) => val !== undefined && val !== 0)
+    .map(([label, val]) => `${label}${(val ?? 0) > 0 ? `+${val}` : val}%`);
+  return nonZero.length > 0 ? nonZero.join(' · ') : null;
+}
+
+const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
+  state,
+  target,
+  isAiTurn,
+  canRecruitAtCoord = false,
+  canOpenMercCamp = false,
+  onCenterCoord,
+  onOpenRecruit,
+  onOpenMercCamp,
+  onUpgradeBuilding,
+  onClose,
+}) => {
+  const activeFaction = state.activeFaction;
+  const activeRace = state.factions[activeFaction];
+  const activeGold = state.gold[activeFaction] ?? 0;
+
+  if (target.kind === 'unit') {
+    const unit = state.units.find((u) => u.id === target.unitId);
+    if (!unit) return null;
+
+    const terrain = getTerrainAt(state.map, unit.position);
+    const defense = getUnitTerrainDefense(
+      state.map,
+      unit.position,
+      unit.race,
+      unit.affinityRaces,
+    );
+    const hitChance = getHitChanceFromDefense(defense);
+    const maxLevel = getUnitMaxLevel(unit);
+    const hpPercent = Math.max(0, Math.min(100, Math.round((unit.hp / unit.maxHp) * 100)));
+    const hpBarColor =
+      hpPercent > 60
+        ? 'bg-emerald-500'
+        : hpPercent > 30
+          ? 'bg-amber-400'
+          : 'bg-rose-500';
+    const isOwn = unit.faction === activeFaction;
+    const isCreep = unit.faction === 'creep';
+    const isMercGuard = isCreep && Boolean(unit.homeMercCamp);
+    const guardBranch =
+      isMercGuard && unit.homeMercCamp
+        ? MERCENARY_BRANCHES[getMercCampBranch(state, unit.homeMercCamp)]
+        : null;
+    const sideLabel = isMercGuard
+      ? `⛺ 營地駐守傭兵${guardBranch ? `·${guardBranch.name}` : ''}`
+      : isCreep
+        ? '🐾 荒野中立野怪'
+        : getSideLabel(state, unit.faction);
+    const campBadge = !isCreep
+      ? CAMPS[FACTION_PRESETS[state.factions[unit.faction]].camp].name
+      : null;
+
+    const raceDisplay =
+      unit.isHybridHero && unit.affinityRaces && unit.affinityRaces.length > 0
+        ? unit.affinityRaces.map((r) => RACES[r].name).join('×')
+        : RACES[unit.race].name;
+
+    const shrineBonus = getShrineBonus(state.map, unit.position);
+    const resText = formatResistances(unit);
+
+    // Diplomacy info when inspecting another playable faction's unit
+    const friendliness =
+      !isOwn && !isCreep
+        ? getRacialFriendliness(
+            activeRace,
+            state.factions[unit.faction],
+            state.racialHatred,
+          )
+        : null;
+
+    // Mercenary vengeance info if inspecting a mercenary
+    const activeSideMercHatred = getMercHatred(state, activeFaction);
+    const mercVengeanceBonus =
+      !isOwn && unit.isMercenary
+        ? getMercenaryUnitCombatHatredBonus(state, unit, {
+            ...unit,
+            faction: activeFaction,
+            race: activeRace,
+          })
+        : 0;
+
+    const actionStatus = isMercGuard
+      ? `營地警戒巡邏（半徑 R${MERC_CAMP_PATROL_RADIUS}）`
+      : isCreep
+        ? '荒野巡邏／領地警戒'
+        : unit.hasAttacked
+          ? '已結束行動'
+          : unit.hasMoved
+            ? '已移動（可攻擊／待機）'
+            : '待命中';
+
+    const borderTone = isOwn
+      ? 'border-sky-400/60'
+      : isMercGuard
+        ? 'border-amber-400/70'
+        : isCreep
+          ? 'border-purple-400/60'
+          : friendliness !== null && friendliness >= 0
+            ? 'border-emerald-400/60'
+            : 'border-rose-400/60';
+
+    return (
+      <div
+        role="region"
+        aria-label="單位詳細訊息"
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-xl bg-slate-900/94 backdrop-blur-md border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 mb-1">
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                  isOwn
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                    : isCreep
+                      ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                      : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                }`}
+              >
+                {sideLabel}
+                {campBadge ? ` · ${campBadge}` : ''}
+              </span>
+              {unit.isHybridHero && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
+                  🧬 混血英雄
+                </span>
+              )}
+              {unit.isHero && !unit.isHybridHero && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                  👑 英雄
+                </span>
+              )}
+              {unit.isMercenary && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-600/25 text-amber-200 border border-amber-500/40">
+                  ⛺ 傭兵
+                </span>
+              )}
+              {unit.isCaravan && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-500/20 text-orange-200 border border-orange-400/40">
+                  🐪 商隊
+                </span>
+              )}
+              {unit.flying && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
+                  🦅 飛行
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-baseline gap-1.5">
+              <h4 className="text-sm font-extrabold text-white truncate">
+                {unit.name}
+              </h4>
+              <span className="text-[11px] font-mono text-amber-300 font-bold">
+                Lv{unit.level}/{maxLevel}
+              </span>
+              <span className="text-[11px] text-slate-400">
+                {raceDisplay} · {ALIGNMENT_LABELS[unit.alignment]}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onCenterCoord(unit.position)}
+              title="鏡頭置中於此單位"
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-sky-300"
+            >
+              🎯
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="關閉單位訊息"
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-slate-300"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* HP Bar + Core Metrics */}
+        <div className="mt-2.5 space-y-2">
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-mono mb-1">
+              <span className="text-slate-300 font-semibold">
+                ❤️ HP {unit.hp} / {unit.maxHp}
+              </span>
+              <span className="text-slate-400">
+                座標 ({unit.position.col},{unit.position.row}) · {actionStatus}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
+              <div
+                className={`h-full ${hpBarColor} transition-all`}
+                style={{ width: `${hpPercent}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+            <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+              <span className="text-slate-400 block text-[10px]">移動力</span>
+              <span className="text-sky-300 font-bold">
+                {unit.movesLeft}/{unit.maxMoves} MP
+              </span>
+            </div>
+            <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+              <span className="text-slate-400 block text-[10px]">經驗值</span>
+              <span className="text-amber-300 font-bold">
+                {unit.level >= maxLevel ? 'MAX' : `${unit.xp}/${unit.maxXp}`}
+              </span>
+            </div>
+            <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+              <span className="text-slate-400 block text-[10px]">所在地形</span>
+              <span className="text-emerald-300 font-bold">
+                {terrain?.name ?? '—'} {defense}%
+              </span>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-400">
+              目前閃避 <strong className="text-emerald-300">{defense}%</strong>（受擊 {hitChance}%）
+            </span>
+            {shrineBonus > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-400/40 text-[10px] font-semibold">
+                ⛩️ 神殿祝福 +{shrineBonus}% 傷害
+              </span>
+            )}
+            {unit.poisoned && (
+              <span className="px-1.5 py-0.5 rounded bg-lime-500/20 text-lime-300 border border-lime-400/40 text-[10px] font-semibold">
+                ☠️ 中毒（-8HP/回合）
+              </span>
+            )}
+            {unit.slowed && (
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 text-[10px] font-semibold">
+                ❄️ 緩速（傷/移減半）
+              </span>
+            )}
+            {(unit.upkeepPerTurn ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[10px] font-mono">
+                💰 維持費 {unit.upkeepPerTurn}G/回合
+              </span>
+            )}
+            {unit.isCaravan && (
+              <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-200 border border-orange-500/30 text-[10px] font-mono">
+                🐪 已跑商 {unit.caravanTradesCompleted ?? 0} 趟
+              </span>
+            )}
+          </div>
+
+          {/* Diplomacy / Creep / Mercenary Notes */}
+          {friendliness !== null && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] flex flex-wrap items-center justify-between gap-1">
+              <span className="text-slate-300">
+                外交友好度（與我方 {RACES[activeRace].name}）：
+              </span>
+              <span
+                className={`font-mono font-bold ${
+                  friendliness <= IRRECONCILABLE_FEUD
+                    ? 'text-rose-400'
+                    : friendliness < 0
+                      ? 'text-orange-300'
+                      : 'text-emerald-300'
+                }`}
+              >
+                {friendliness > 0 ? `+${friendliness}` : friendliness}（
+                {getFriendlinessStatusLabel(friendliness)}）
+              </span>
+            </div>
+          )}
+
+          {!isOwn && unit.isMercenary && activeSideMercHatred > 0 && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-[11px] text-amber-200">
+              🔥 我方傭兵仇恨 {activeSideMercHatred}/100（
+              {getMercHatredStatusLabel(activeSideMercHatred)}）
+              {mercVengeanceBonus > 0
+                ? ` · 此傭兵對我方復仇傷害 +${mercVengeanceBonus}%`
+                : ''}
+            </div>
+          )}
+
+          {isMercGuard && unit.homeMercCamp && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/55 border border-amber-400/45 text-[11px] text-amber-100">
+              🛡️ 駐守於營地 ({unit.homeMercCamp.col},{unit.homeMercCamp.row}) 外圍半徑 R{MERC_CAMP_PATROL_RADIUS}，會主動巡邏並攻擊踏入警戒區的入侵者；攻擊駐守傭兵會提升傭兵集團仇恨值。
+            </div>
+          )}
+
+          {isCreep && unit.typeId === CREEP_ELITE_TEMPLATE_ID && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-200">
+              🤝 <strong>暗矛／贊達拉食人妖（Troll）</strong>單位相鄰時可將其招降入隊！
+            </div>
+          )}
+          {isCreep && unit.typeId === CREEP_OGRE_ELITE_TEMPLATE_ID && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-200">
+              🤝 <strong>食人魔（Ogre）</strong>與混血英雄<strong>雷克薩</strong>相鄰時可將其招降入隊！
+            </div>
+          )}
+
+          {/* Weapons */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              武裝與攻擊
+            </div>
+            {unit.weapons.map((w) => (
+              <div
+                key={w.id}
+                className="px-2 py-1 rounded bg-slate-950/70 border border-slate-800 flex flex-wrap items-center justify-between gap-1 text-[11px]"
+              >
+                <span className="font-semibold text-slate-100">
+                  {w.range === 'melee' ? '⚔️' : '🏹'} {w.name}
+                </span>
+                <span className="font-mono text-amber-300 font-bold">
+                  {w.damage}×{w.strikes}
+                  <span className="text-slate-400 font-normal ml-1">
+                    {RANGE_LABELS[w.range]}·{DAMAGE_TYPE_LABELS[w.type]}
+                  </span>
+                </span>
+                {w.specials && w.specials.length > 0 && (
+                  <div className="w-full flex flex-wrap gap-1 mt-0.5">
+                    {w.specials.map((sp) => (
+                      <span
+                        key={sp}
+                        className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px]"
+                      >
+                        {WEAPON_SPECIAL_LABELS[sp]}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Abilities, Stacked Skills & Resistances */}
+          {((unit.abilities && unit.abilities.length > 0) ||
+            (unit.stackedSkills && unit.stackedSkills.length > 0) ||
+            resText) && (
+            <div className="pt-1.5 border-t border-slate-800 space-y-1 text-[11px]">
+              {unit.abilities && unit.abilities.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-slate-400">特技：</span>
+                  {unit.abilities.map((ab) => (
+                    <span
+                      key={ab}
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold"
+                    >
+                      {UNIT_ABILITY_LABELS[ab]}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {unit.stackedSkills && unit.stackedSkills.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-slate-400">雙頭疊加：</span>
+                  {unit.stackedSkills.map((sk) => (
+                    <span
+                      key={sk}
+                      className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[10px] font-semibold"
+                    >
+                      {sk}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {resText && (
+                <div className="text-slate-400 font-mono text-[10px]">
+                  抗性：<span className="text-slate-200">{resText}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Building / Landmark inspection
+  const { coord } = target;
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isInspectableBuildingTerrain(terrain.id)) {
+    return null;
+  }
+
+  const key = hexKey(coord);
+  const icon = BUILDING_ICONS[terrain.id] ?? '🏗️';
+  const maxHp = getBuildingMaxHp(terrain.id);
+  const currentHp = maxHp > 0 ? getBuildingHp(state, coord) : 0;
+  const hpPercent =
+    maxHp > 0 ? Math.max(0, Math.min(100, Math.round((currentHp / maxHp) * 100))) : 0;
+
+  let owner: GameState['activeFaction'] | null = null;
+  if (terrain.id === 'castle') {
+    owner = state.castleOwners[key] ?? null;
+  } else if (terrain.id === 'village' || terrain.id === 'town') {
+    owner = state.villageOwners[key] ?? null;
+  } else if (terrain.id === 'merc-camp') {
+    owner = getMercCampOwner(state, coord) ?? null;
+  }
+
+  const isOwnedByActive = owner === activeFaction;
+  const isUnowned = isBuildingTerrain(terrain.id) && isUnownedBuilding(state, coord);
+  const castleInfo =
+    terrain.id === 'castle' && owner
+      ? getCastleKeepAndLevel(state, coord, owner)
+      : null;
+
+  const ownerRace = owner ? state.factions[owner] : null;
+  const ownerCamp = ownerRace ? CAMPS[FACTION_PRESETS[ownerRace].camp].name : null;
+  const friendliness =
+    owner && owner !== activeFaction && ownerRace
+      ? getRacialFriendliness(activeRace, ownerRace, state.racialHatred)
+      : null;
+
+  const upgradeInfo =
+    !isAiTurn && state.winner === null && isOwnedByActive
+      ? getBuildingUpgradeInfo(state, coord, activeFaction)
+      : null;
+  const canAffordUpgrade =
+    upgradeInfo !== null &&
+    activeGold >= upgradeInfo.cost &&
+    (upgradeInfo.kind !== 'castle-expand' || Boolean(upgradeInfo.expandCoord));
+
+  // Lair stats
+  const lairRadius =
+    terrain.id === 'lair'
+      ? (state.lairTerritories?.[key] ?? LAIR_INITIAL_TERRITORY_RADIUS)
+      : null;
+  const lairCreepCount =
+    terrain.id === 'lair'
+      ? state.units.filter(
+          (u) =>
+            u.faction === 'creep' &&
+            u.homeLair !== undefined &&
+            hexKey(u.homeLair) === key,
+        ).length
+      : 0;
+
+  // Merc camp stats
+  const activeMercHatred = getMercHatred(state, activeFaction);
+  const neutralMercSurchargePct = Math.round(activeMercHatred * 0.5);
+  const mercBranchId =
+    terrain.id === 'merc-camp' ? getMercCampBranch(state, coord) : null;
+  const mercBranchDef = mercBranchId ? MERCENARY_BRANCHES[mercBranchId] : null;
+  const mercHireableNames =
+    terrain.id === 'merc-camp'
+      ? getMercCampHireableTemplateIds(state, coord)
+          .map((id) => UNIT_TEMPLATES[id]?.name)
+          .filter(Boolean)
+      : [];
+  const mercGuardCount =
+    terrain.id === 'merc-camp'
+      ? state.units.filter(
+          (u) =>
+            u.faction === 'creep' &&
+            u.homeMercCamp !== undefined &&
+            hexKey(u.homeMercCamp) === key,
+        ).length
+      : 0;
+  const mercGuardMax = mercBranchId ? getMaxGuardsForMercCamp(mercBranchId) : 0;
+
+  // Per-turn income description
+  let incomeLabel = '—';
+  if (terrain.id === 'village') {
+    incomeLabel = `+${GOLD_PER_VILLAGE}G / 回合`;
+  } else if (terrain.id === 'town') {
+    incomeLabel = `+${GOLD_PER_TOWN}G / 回合`;
+  } else if (terrain.id === 'castle') {
+    const lv = castleInfo?.level ?? 1;
+    incomeLabel = `+${lv * GOLD_PER_CASTLE_LEVEL}G / 回合（Lv${lv}）`;
+  } else if (terrain.id === 'merc-camp') {
+    incomeLabel = isOwnedByActive ? '僱傭 75 折 · 視野 +2' : '無金幣產出';
+  } else if (terrain.id === 'shrine') {
+    incomeLabel = `+${SHRINE_COMBAT_BONUS}% 戰鬥傷害`;
+  } else if (terrain.id === 'lair') {
+    incomeLabel = `每 ${LAIR_SPAWN_INTERVAL} 回合產怪`;
+  }
+
+  const borderTone =
+    terrain.id === 'lair'
+      ? 'border-purple-400/60'
+      : terrain.id === 'shrine'
+        ? 'border-violet-400/60'
+        : terrain.id === 'merc-camp'
+          ? 'border-amber-400/60'
+          : isOwnedByActive
+            ? 'border-sky-400/60'
+            : owner
+              ? 'border-rose-400/60'
+              : 'border-slate-500/70';
+
+  return (
+    <div
+      role="region"
+      aria-label="建築詳細訊息"
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-xl bg-slate-900/94 backdrop-blur-md border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 mb-1">
+            {owner ? (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                  isOwnedByActive
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                    : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                }`}
+              >
+                {getSideLabel(state, owner)}
+                {ownerCamp ? ` · ${ownerCamp}` : ''}
+              </span>
+            ) : terrain.id === 'lair' ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
+                不可佔領 · 荒野巢穴
+              </span>
+            ) : terrain.id === 'shrine' ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500/20 text-violet-200 border border-violet-400/40">
+                中立遠古聖地
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-700/80 text-slate-200 border border-slate-500/50">
+                無主中立建築
+              </span>
+            )}
+            {castleInfo && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                Lv{castleInfo.level}/{MAX_CASTLE_LEVEL} · {castleInfo.cluster.length} 格
+              </span>
+            )}
+          </div>
+          <div className="flex items-baseline gap-2">
+            <h4 className="text-sm font-extrabold text-white">
+              {mercBranchDef
+                ? `${mercBranchDef.icon} ${mercBranchDef.name}營地`
+                : `${icon} ${terrain.name}`}
+            </h4>
+            <span className="text-[11px] font-mono text-slate-400">
+              ({coord.col},{coord.row})
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onCenterCoord(coord)}
+            title="鏡頭置中於此建築"
+            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-sky-300"
+          >
+            🎯
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="關閉建築訊息"
+            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-slate-300"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      {/* Building HP Bar (for siegeable buildings) */}
+      <div className="mt-2.5 space-y-2">
+        {maxHp > 0 && (
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-mono mb-1">
+              <span className="text-slate-300 font-semibold">
+                🧱 建築耐久 {currentHp} / {maxHp} HP
+              </span>
+              <span className="text-slate-400">
+                {currentHp <= 0
+                  ? '💥 已攻破（可直接進駐佔領）'
+                  : isUnowned
+                    ? '須攻破至 0 HP 方可佔領'
+                    : isOwnedByActive
+                      ? '己方駐防中'
+                      : '攻破後可奪取'}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
+              <div
+                className={`h-full transition-all ${
+                  hpPercent > 50
+                    ? 'bg-amber-400'
+                    : hpPercent > 0
+                      ? 'bg-orange-500'
+                      : 'bg-rose-600'
+                }`}
+                style={{ width: `${hpPercent}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Core Terrain / Economy Metrics */}
+        <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+          <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+            <span className="text-slate-400 block text-[10px]">地形閃避</span>
+            <span className="text-emerald-300 font-bold">
+              {terrain.defense}%（受擊{getHitChanceFromDefense(terrain.defense)}%）
+            </span>
+          </div>
+          <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+            <span className="text-slate-400 block text-[10px]">回合回復</span>
+            <span className="text-sky-300 font-bold">
+              {terrain.healAmount > 0 ? `+${terrain.healAmount} HP` : '無'}
+            </span>
+          </div>
+          <div className="px-2 py-1 rounded bg-slate-800/80 border border-slate-700/70">
+            <span className="text-slate-400 block text-[10px]">戰略效益</span>
+            <span className="text-amber-300 font-bold">{incomeLabel}</span>
+          </div>
+        </div>
+
+        {/* Building-Specific Details */}
+        {terrain.id === 'castle' && (
+          <div className="space-y-1.5 text-[11px] text-slate-300">
+            {isOwnedByActive && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-sky-950/50 border border-sky-500/35 text-sky-100">
+                🏰 己方主城：可於空城格招募種族兵種、Lv99 英雄與獨立混血英雄；最高可升級擴建至 Lv{MAX_CASTLE_LEVEL}（每級 +{GOLD_PER_CASTLE_LEVEL}G/回合）。
+              </div>
+            )}
+            {friendliness !== null && ownerRace && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="text-slate-300">與我方外交友好度：</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      friendliness <= IRRECONCILABLE_FEUD
+                        ? 'text-rose-400'
+                        : friendliness < 0
+                          ? 'text-orange-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    {friendliness > 0 ? `+${friendliness}` : friendliness}（
+                    {getFriendlinessStatusLabel(friendliness)}）
+                  </span>
+                </div>
+                <div className="text-slate-300">
+                  {friendliness <= IRRECONCILABLE_FEUD
+                    ? '🚫 不可調和世仇（-100）：拒絕通商與外交協調。'
+                    : friendliness >= 0
+                      ? '🐪 科多獸商隊抵達此城旁即可直接貿易賺金並提升友好度 +15。'
+                      : `🕊️ 友好度 < 0 不可直接貿易；派商隊付 ${CARAVAN_MEDIATION_COST}G 協調後，擊殺對方世仇單位可大幅提升友好度。`}
+                </div>
+                {isGoblinEnterpriseRace(ownerRace) &&
+                  !isGoblinEnterpriseRace(activeRace) && (
+                    <div className="text-amber-200">
+                      {friendliness >= 0
+                        ? `🐪 地精企業主城：派己方單位靠近即可花 ${HORDE_GOBLIN_CASTLE_CARAVAN_COST}G 委託招募「科多獸商隊」（地精獲 +${GOBLIN_CASTLE_CARAVAN_COMMISSION}G 分潤且友好 +5）。`
+                        : '⚠️ 地精企業敵對中（友好 < 0）：靠近會遭攻擊，無法委託招募商隊。'}
+                    </div>
+                  )}
+              </div>
+            )}
+            {!owner && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300">
+                ⚔️ 無主城堡：攻破城牆耐久至 0 HP 後，派單位進駐即可佔領整座城堡並解鎖招募與回合收入。
+              </div>
+            )}
+          </div>
+        )}
+
+        {terrain.id === 'village' && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
+            🏡 村落提供每回合 +{GOLD_PER_VILLAGE}G 收入與進駐單位 +{terrain.healAmount} HP 回血解毒；佔領後可花費{' '}
+            <strong className="text-amber-300 font-mono">{VILLAGE_TO_TOWN_COST}G</strong> 升級為 2 格「城鎮」。
+          </div>
+        )}
+
+        {terrain.id === 'town' && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
+            🏘️ 城鎮提供每回合 +{GOLD_PER_TOWN}G 收入與 +{terrain.healAmount} HP 回血解毒；佔領後可花費{' '}
+            <strong className="text-amber-300 font-mono">{TOWN_TO_CASTLE_COST}G</strong> 升級為 3 格三角形「城堡」。
+          </div>
+        )}
+
+        {terrain.id === 'merc-camp' && mercBranchDef && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/45 border border-amber-500/40 text-[11px] text-amber-100 space-y-1">
+            <div>
+              {mercBranchDef.icon} <strong>本營地可僱傭種族：{mercBranchDef.name}</strong>
+              <span className="text-amber-200/90 ml-1">
+                （{mercHireableNames.join('、')}）
+              </span>
+            </div>
+            <div>
+              🛡️ <strong>營地外圍駐守傭兵：{mercGuardCount}/{mercGuardMax}</strong>（警戒巡邏半徑 R{MERC_CAMP_PATROL_RADIUS}，未佔領時每 {MERC_CAMP_SPAWN_INTERVAL} 回合補充，主動巡邏並攻擊入侵者）
+            </div>
+            {isOwnedByActive ? (
+              <div className="text-emerald-200">
+                ✅ <strong>己方已佔領</strong>：免派單位駐守即可隨時遠端僱傭此營地種族，享 <strong>75 折優惠（-25%）</strong>並封鎖敵方使用。
+              </div>
+            ) : owner ? (
+              <div className="text-rose-200">
+                🔒 目前由 <strong>{getSideLabel(state, owner)}</strong> 佔領控制，需攻破 45 HP 後進駐奪取。
+              </div>
+            ) : (
+              <>
+                <div className="text-slate-200">
+                  ⛺ 移動己方單位至營地旁（1 格內）即可原價僱傭；攻破 45 HP 並進駐佔領後享 <strong>75 折優惠</strong>（會提升傭兵仇恨）。
+                </div>
+                {activeMercHatred > 0 && (
+                  <div className="text-rose-300 font-mono">
+                    🔥 目前傭兵仇恨 {activeMercHatred}/100（{getMercHatredStatusLabel(activeMercHatred)}）：中立營地僱傭溢價 +{neutralMercSurchargePct}%
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {terrain.id === 'lair' && lairRadius !== null && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-100 space-y-1">
+            <div>
+              🐾 <strong>目前警戒領域半徑：R{lairRadius}</strong>（上限 R{LAIR_MAX_TERRITORY_RADIUS}） · 場上守衛野怪{' '}
+              <strong className="font-mono text-amber-300">
+                {lairCreepCount}/{MAX_CREEPS_PER_LAIR}
+              </strong>{' '}
+              隻
+            </div>
+            <div className="text-purple-200/90">
+              每 {LAIR_SPAWN_INTERVAL} 回合向外擴張並孵化野怪（R3 現身豺狼王霍格、R5 覺醒遠古巨龍・奧妮克希亞）；野怪僅攻擊踏入領域之單位，巨龍絕不主動攻擊半龍人。
+            </div>
+          </div>
+        )}
+
+        {terrain.id === 'shrine' && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-violet-950/50 border border-violet-400/40 text-[11px] text-violet-100">
+            ⛩️ 遠古神殿：移動消耗僅 1、地形閃避 55%；駐守單位每回合開始回復 <strong>+{terrain.healAmount} HP</strong>，且攻防戰鬥獲得 <strong>+{SHRINE_COMBAT_BONUS}% 傷害祝福</strong>！
+          </div>
+        )}
+
+        {/* Quick Action Buttons */}
+        {!isAiTurn && state.winner === null && (canRecruitAtCoord || canOpenMercCamp || upgradeInfo) && (
+          <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-800">
+            {canRecruitAtCoord && onOpenRecruit && (
+              <button
+                type="button"
+                onClick={() => onOpenRecruit(coord)}
+                className="px-3 py-1 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors"
+              >
+                🏰 招募單位
+              </button>
+            )}
+            {canOpenMercCamp && onOpenMercCamp && (
+              <button
+                type="button"
+                onClick={() => onOpenMercCamp(coord)}
+                className="px-3 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
+              >
+                ⛺ 開啟傭兵招募
+              </button>
+            )}
+            {upgradeInfo && onUpgradeBuilding && (
+              <button
+                type="button"
+                disabled={!canAffordUpgrade}
+                onClick={() => onUpgradeBuilding(coord)}
+                className="px-3 py-1 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors"
+              >
+                ⬆️ {upgradeInfo.label}（{upgradeInfo.cost}G）
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default InspectInfoCard;

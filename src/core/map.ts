@@ -178,6 +178,12 @@ export function isBuildingTerrain(
   return id === 'village' || id === 'town' || id === 'castle' || id === 'merc-camp';
 }
 
+export function isInspectableBuildingTerrain(
+  id: TerrainId | undefined,
+): id is 'village' | 'town' | 'castle' | 'merc-camp' | 'lair' | 'shrine' {
+  return isBuildingTerrain(id) || id === 'lair' || id === 'shrine';
+}
+
 export function getBuildingMaxHp(id: TerrainId | undefined): number {
   if (!id) return 0;
   return BUILDING_MAX_HP[id] ?? 0;
