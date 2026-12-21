@@ -74,7 +74,6 @@ interface InspectInfoCardProps {
   readonly isAiTurn: boolean;
   readonly canRecruitAtCoord?: boolean;
   readonly canOpenMercCamp?: boolean;
-  readonly onCenterCoord: (coord: OffsetCoord) => void;
   readonly onOpenRecruit?: (coord: OffsetCoord) => void;
   readonly onOpenMercCamp?: (coord: OffsetCoord) => void;
   readonly onUpgradeBuilding?: (coord: OffsetCoord) => void;
@@ -120,7 +119,6 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   isAiTurn,
   canRecruitAtCoord = false,
   canOpenMercCamp = false,
-  onCenterCoord,
   onOpenRecruit,
   onOpenMercCamp,
   onUpgradeBuilding,
@@ -278,14 +276,6 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => onCenterCoord(unit.position)}
-              title="鏡頭置中於此單位"
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-sky-300"
-            >
-              🎯
-            </button>
             <button
               type="button"
               onClick={onClose}
@@ -662,14 +652,6 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => onCenterCoord(coord)}
-            title="鏡頭置中於此建築"
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-sky-300"
-          >
-            🎯
-          </button>
           <button
             type="button"
             onClick={onClose}

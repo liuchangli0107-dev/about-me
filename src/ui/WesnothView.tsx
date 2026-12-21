@@ -34,7 +34,6 @@ import {
   hexDistance,
   hexEquals,
   hexKey,
-  hexToPixel,
   type OffsetCoord,
 } from '../core/hex';
 import {
@@ -196,10 +195,9 @@ const WesnothView: React.FC = () => {
   const [showMapEditorModal, setShowMapEditorModal] = useState<boolean>(false);
   const [promotingUnitId, setPromotingUnitId] = useState<string | null>(null);
   const [cameraView, setCameraView] = useState<{
-    readonly zoomScale: number;
     readonly panX: number;
     readonly panY: number;
-  }>({ zoomScale: 1, panX: 0, panY: 0 });
+  }>({ panX: 0, panY: 0 });
   const panDragRef = useRef<{
     active: boolean;
     startX: number;
@@ -445,7 +443,7 @@ const WesnothView: React.FC = () => {
     nextFogOfWar: boolean,
   ) => {
     aiProcessedRef.current.clear();
-    setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
+    setCameraView({ panX: 0, panY: 0 });
     setPlayerCountDraft(nextPlayerCount);
     const fresh = createInitialSkirmishState(
       undefined,
@@ -473,7 +471,7 @@ const WesnothView: React.FC = () => {
   const handleQuickSwitchMap = (nextMapId: MapPresetId) => {
     aiProcessedRef.current.clear();
     setMapDraft(nextMapId);
-    setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
+    setCameraView({ panX: 0, panY: 0 });
     const maxForNextMap = getMapMaxPlayers(nextMapId) as PlayerCount;
     const activeCount = Math.min(
       getActiveSides(gameState).length,
@@ -527,7 +525,7 @@ const WesnothView: React.FC = () => {
 
   const handleApplyFactions = () => {
     aiProcessedRef.current.clear();
-    setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
+    setCameraView({ panX: 0, panY: 0 });
     const fresh = createInitialSkirmishState(
       undefined,
       mapDraft,
@@ -1078,39 +1076,6 @@ const WesnothView: React.FC = () => {
     return getCaravanTradeOptions(gameState, selectedUnit);
   }, [gameState, selectedUnit, isAiTurn]);
 
-  const centerCameraOnCoord = useCallback(
-    (coord: OffsetCoord) => {
-      setCameraView((prev) => {
-        if (prev.zoomScale <= 1.01) {
-          return prev;
-        }
-        const dpr = window.devicePixelRatio || 1;
-        const baseCam = createFittedCamera(
-          gameState.map,
-          BASE_HEX_SIZE,
-          viewport.width,
-          viewport.height,
-          dpr,
-          20,
-        );
-        const worldPt = hexToPixel(coord, BASE_HEX_SIZE);
-        const targetZoom = baseCam.zoom * prev.zoomScale;
-        const cx = viewport.width / 2;
-        const cy = viewport.height / 2;
-        const baseOffsetX = cx - (cx - baseCam.offsetX) * prev.zoomScale;
-        const baseOffsetY = cy - (cy - baseCam.offsetY) * prev.zoomScale;
-        const desiredOffsetX = cx - worldPt.x * targetZoom;
-        const desiredOffsetY = cy - worldPt.y * targetZoom;
-        return {
-          ...prev,
-          panX: Math.round(desiredOffsetX - baseOffsetX),
-          panY: Math.round(desiredOffsetY - baseOffsetY),
-        };
-      });
-    },
-    [gameState.map, viewport.width, viewport.height],
-  );
-
   const handleSelectNextReadyUnit = useCallback(() => {
     if (isAiTurn || gameState.winner !== null || readyUnits.length === 0) {
       return;
@@ -1121,9 +1086,8 @@ const WesnothView: React.FC = () => {
       setSelectedBuildingCoord(null);
       setSelectedUnitId(nextUnit.id);
       setInspectedTarget({ kind: 'unit', unitId: nextUnit.id });
-      centerCameraOnCoord(nextUnit.position);
     }
-  }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId, centerCameraOnCoord]);
+  }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId]);
 
   const handleWaitSelectedUnit = useCallback(() => {
     if (
@@ -1333,7 +1297,7 @@ const WesnothView: React.FC = () => {
     );
     const camera = applyCameraViewTransform(
       baseCamera,
-      cameraView.zoomScale,
+      1,
       cameraView.panX,
       cameraView.panY,
     );
@@ -1398,21 +1362,6 @@ const WesnothView: React.FC = () => {
     cameraView,
     fogView,
   ]);
-
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    setCameraView((prev) => {
-      const nextScale = Math.max(0.8, Math.min(2.8, Number((prev.zoomScale * factor).toFixed(2))));
-      if (nextScale === 1 && prev.zoomScale !== 1) {
-        return { zoomScale: 1, panX: 0, panY: 0 };
-      }
-      return {
-        ...prev,
-        zoomScale: nextScale,
-      };
-    });
-  };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     // Right-click (2), middle-click (1), or Shift + left-click drags the camera
@@ -2744,52 +2693,19 @@ const WesnothView: React.FC = () => {
           ))}
         </div>
 
-        {/* Canvas Container with Zoom / Pan Controls */}
+        {/* Canvas Container with Pan Controls */}
         <div
           ref={containerRef}
           className="relative w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-950 flex justify-center"
         >
           <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-sm">
-            <span className="hidden sm:inline text-slate-400 mr-1">
-              滾輪縮放 · 右鍵平移
-            </span>
-            <button
-              type="button"
-              title="縮小地圖"
-              onClick={() =>
-                setCameraView((prev) => ({
-                  ...prev,
-                  zoomScale: Math.max(0.8, Number((prev.zoomScale / 1.2).toFixed(2))),
-                }))
-              }
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
-            >
-              －
-            </button>
-            <span className="w-10 text-center text-sky-300 font-bold">
-              {Math.round(cameraView.zoomScale * 100)}%
-            </span>
-            <button
-              type="button"
-              title="放大地圖"
-              onClick={() =>
-                setCameraView((prev) => ({
-                  ...prev,
-                  zoomScale: Math.min(2.8, Number((prev.zoomScale * 1.2).toFixed(2))),
-                }))
-              }
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
-            >
-              ＋
-            </button>
-            {(cameraView.zoomScale !== 1 ||
-              cameraView.panX !== 0 ||
-              cameraView.panY !== 0) && (
+            <span className="hidden sm:inline text-slate-400">右鍵平移</span>
+            {(cameraView.panX !== 0 || cameraView.panY !== 0) && (
               <button
                 type="button"
                 title="重置視角"
-                onClick={() => setCameraView({ zoomScale: 1, panX: 0, panY: 0 })}
-                className="ml-0.5 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
+                onClick={() => setCameraView({ panX: 0, panY: 0 })}
+                className="ml-1 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
               >
                 ↺
               </button>
@@ -2797,7 +2713,6 @@ const WesnothView: React.FC = () => {
           </div>
           <canvas
             ref={canvasRef}
-            onWheel={handleCanvasWheel}
             onMouseDown={handleCanvasMouseDown}
             onMouseUp={handleCanvasMouseUp}
             onContextMenu={(e) => e.preventDefault()}
@@ -2829,7 +2744,6 @@ const WesnothView: React.FC = () => {
                   inspectedTarget.kind === 'building' &&
                   accessibleMercCampKeys.has(hexKey(inspectedTarget.coord))
                 }
-                onCenterCoord={centerCameraOnCoord}
                 onOpenRecruit={(coord) => {
                   setSelectedBuildingCoord(null);
                   setActiveMercCamp(null);
