@@ -161,6 +161,15 @@ import SaveLoadModal from './SaveLoadModal';
 import UnitCodexModal from './UnitCodexModal';
 
 const BASE_HEX_SIZE = 44;
+const ZOOM_MIN = 0.8;
+const ZOOM_MAX = 2.8;
+const ZOOM_STEP = 0.2;
+
+const DEFAULT_CAMERA_VIEW = {
+  zoomScale: 1,
+  panX: 0,
+  panY: 0,
+} as const;
 const CANVAS_MAX_HEIGHT = 960;
 
 interface PendingCombat {
@@ -195,9 +204,10 @@ const WesnothView: React.FC = () => {
   const [showMapEditorModal, setShowMapEditorModal] = useState<boolean>(false);
   const [promotingUnitId, setPromotingUnitId] = useState<string | null>(null);
   const [cameraView, setCameraView] = useState<{
+    readonly zoomScale: number;
     readonly panX: number;
     readonly panY: number;
-  }>({ panX: 0, panY: 0 });
+  }>(DEFAULT_CAMERA_VIEW);
   const panDragRef = useRef<{
     active: boolean;
     startX: number;
@@ -443,7 +453,7 @@ const WesnothView: React.FC = () => {
     nextFogOfWar: boolean,
   ) => {
     aiProcessedRef.current.clear();
-    setCameraView({ panX: 0, panY: 0 });
+    setCameraView(DEFAULT_CAMERA_VIEW);
     setPlayerCountDraft(nextPlayerCount);
     const fresh = createInitialSkirmishState(
       undefined,
@@ -471,7 +481,7 @@ const WesnothView: React.FC = () => {
   const handleQuickSwitchMap = (nextMapId: MapPresetId) => {
     aiProcessedRef.current.clear();
     setMapDraft(nextMapId);
-    setCameraView({ panX: 0, panY: 0 });
+    setCameraView(DEFAULT_CAMERA_VIEW);
     const maxForNextMap = getMapMaxPlayers(nextMapId) as PlayerCount;
     const activeCount = Math.min(
       getActiveSides(gameState).length,
@@ -525,7 +535,7 @@ const WesnothView: React.FC = () => {
 
   const handleApplyFactions = () => {
     aiProcessedRef.current.clear();
-    setCameraView({ panX: 0, panY: 0 });
+    setCameraView(DEFAULT_CAMERA_VIEW);
     const fresh = createInitialSkirmishState(
       undefined,
       mapDraft,
@@ -629,6 +639,7 @@ const WesnothView: React.FC = () => {
     sourceLabel: string,
   ) => {
     aiProcessedRef.current.clear();
+    setCameraView(DEFAULT_CAMERA_VIEW);
     setHistory(createHistoryState(payload.state));
     setSideControl({ ...payload.sideControl });
     setFactionDraft({ ...payload.state.factions });
@@ -1297,7 +1308,7 @@ const WesnothView: React.FC = () => {
     );
     const camera = applyCameraViewTransform(
       baseCamera,
-      1,
+      cameraView.zoomScale,
       cameraView.panX,
       cameraView.panY,
     );
@@ -2693,19 +2704,70 @@ const WesnothView: React.FC = () => {
           ))}
         </div>
 
-        {/* Canvas Container with Pan Controls */}
+        {/* Canvas Container with Manual Zoom & Pan Controls */}
         <div
           ref={containerRef}
           className="relative w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-950 flex justify-center"
         >
           <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-sm">
-            <span className="hidden sm:inline text-slate-400">右鍵平移</span>
-            {(cameraView.panX !== 0 || cameraView.panY !== 0) && (
+            <span className="hidden sm:inline text-slate-400 mr-1">
+              手動縮放 · 右鍵平移
+            </span>
+            <button
+              type="button"
+              title="縮小地圖 (-20%)"
+              aria-label="縮小地圖"
+              disabled={cameraView.zoomScale <= ZOOM_MIN}
+              onClick={() =>
+                setCameraView((prev) => ({
+                  ...prev,
+                  zoomScale: Math.max(
+                    ZOOM_MIN,
+                    Number((prev.zoomScale - ZOOM_STEP).toFixed(2)),
+                  ),
+                }))
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
+            >
+              －
+            </button>
+            <button
+              type="button"
+              title="重設為 100%"
+              onClick={() =>
+                setCameraView((prev) => ({ ...prev, zoomScale: 1 }))
+              }
+              className="w-11 text-center text-sky-300 hover:text-sky-200 font-bold"
+            >
+              {Math.round(cameraView.zoomScale * 100)}%
+            </button>
+            <button
+              type="button"
+              title="放大地圖 (+20%)"
+              aria-label="放大地圖"
+              disabled={cameraView.zoomScale >= ZOOM_MAX}
+              onClick={() =>
+                setCameraView((prev) => ({
+                  ...prev,
+                  zoomScale: Math.min(
+                    ZOOM_MAX,
+                    Number((prev.zoomScale + ZOOM_STEP).toFixed(2)),
+                  ),
+                }))
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
+            >
+              ＋
+            </button>
+            {(cameraView.zoomScale !== 1 ||
+              cameraView.panX !== 0 ||
+              cameraView.panY !== 0) && (
               <button
                 type="button"
                 title="重置視角"
-                onClick={() => setCameraView({ panX: 0, panY: 0 })}
-                className="ml-1 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
+                aria-label="重置視角"
+                onClick={() => setCameraView(DEFAULT_CAMERA_VIEW)}
+                className="ml-0.5 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
               >
                 ↺
               </button>

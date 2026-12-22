@@ -330,17 +330,6 @@ const MapEditorModal: React.FC<MapEditorModalProps> = ({
     panDragRef.current.active = false;
   };
 
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    setCameraView((prev) => {
-      const nextScale = Math.max(0.8, Math.min(2.8, Number((prev.zoomScale * factor).toFixed(2))));
-      return nextScale === 1 && prev.zoomScale !== 1
-        ? { zoomScale: 1, panX: 0, panY: 0 }
-        : { ...prev, zoomScale: nextScale };
-    });
-  };
-
   const handleLoadBaseTemplate = (value: string) => {
     if (!value) return;
     setCameraView({ zoomScale: 1, panX: 0, panY: 0 });
@@ -733,36 +722,50 @@ const MapEditorModal: React.FC<MapEditorModalProps> = ({
               className="relative flex-1 min-h-[360px] rounded-xl border border-slate-700 bg-slate-950 overflow-hidden flex items-center justify-center"
             >
               <div className="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono">
+                <span className="hidden sm:inline text-slate-400 mr-1">手動縮放</span>
                 <button
                   type="button"
+                  title="縮小地圖 (-20%)"
+                  aria-label="縮小地圖"
+                  disabled={cameraView.zoomScale <= 0.8}
                   onClick={() =>
                     setCameraView((p) => ({
                       ...p,
-                      zoomScale: Math.max(0.8, Number((p.zoomScale / 1.2).toFixed(2))),
+                      zoomScale: Math.max(0.8, Number((p.zoomScale - 0.2).toFixed(2))),
                     }))
                   }
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
                 >
                   －
                 </button>
-                <span className="w-10 text-center text-sky-300 font-bold">
-                  {Math.round(cameraView.zoomScale * 100)}%
-                </span>
                 <button
                   type="button"
+                  title="重設為 100%"
+                  onClick={() => setCameraView((p) => ({ ...p, zoomScale: 1 }))}
+                  className="w-11 text-center text-sky-300 hover:text-sky-200 font-bold"
+                >
+                  {Math.round(cameraView.zoomScale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  title="放大地圖 (+20%)"
+                  aria-label="放大地圖"
+                  disabled={cameraView.zoomScale >= 2.8}
                   onClick={() =>
                     setCameraView((p) => ({
                       ...p,
-                      zoomScale: Math.min(2.8, Number((p.zoomScale * 1.2).toFixed(2))),
+                      zoomScale: Math.min(2.8, Number((p.zoomScale + 0.2).toFixed(2))),
                     }))
                   }
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
                 >
                   ＋
                 </button>
                 {(cameraView.zoomScale !== 1 || cameraView.panX !== 0 || cameraView.panY !== 0) && (
                   <button
                     type="button"
+                    title="重置視角"
+                    aria-label="重置視角"
                     onClick={() => setCameraView({ zoomScale: 1, panX: 0, panY: 0 })}
                     className="px-1.5 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white"
                   >
@@ -773,7 +776,6 @@ const MapEditorModal: React.FC<MapEditorModalProps> = ({
 
               <canvas
                 ref={canvasRef}
-                onWheel={handleCanvasWheel}
                 onMouseDown={handleCanvasMouseDown}
                 onMouseMove={handleCanvasMouseMove}
                 onMouseUp={stopDragging}
