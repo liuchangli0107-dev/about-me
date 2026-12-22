@@ -39,7 +39,6 @@ import {
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
-  GOLD_PER_CASTLE_LEVEL,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
@@ -79,11 +78,17 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  CARAVAN_TRADE_XP_GAIN,
+  clearCaravanTradeRoute,
   getAccessibleGoblinCaravanCastles,
   getAdvancementOptions,
   getBuildingHp,
+  getBuildingMaxHpAt,
+  getBuildingRegenAt,
   getBuildingUpgradeInfo,
+  getCaravanRouteTargets,
   getCaravanTradeOptions,
+  getCastleGoldIncome,
   getCastleKeepAndLevel,
   getCastleUpgradeCost,
   getEffectiveRecruitCost,
@@ -101,6 +106,7 @@ import {
   recruitCaravanAtGoblinCastle,
   recruitUnit,
   runCreepPhase,
+  setCaravanTradeRoute,
   subjugateCreep,
   tradeWithCastle,
   undoLastAction,
@@ -943,7 +949,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(cur.turn).toBe(2);
   });
 
-  it('enforces exact building clusters on all 12 maps: village=1, town=2, castle=3-hex equilateral triangle', () => {
+  it('enforces exact building clusters on all 12 maps: village=1, town=1, castle=3-hex equilateral triangle', () => {
     const getClusters = (
       map: GameState['map'],
       targetId: 'village' | 'town' | 'castle',
@@ -987,7 +993,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(townClusters.length).toBeGreaterThan(0);
       expect(castleClusters.length).toBe(MAP_PRESETS[mapId].castleCount);
       expect(villageClusters.every((c) => c.length === 1)).toBe(true);
-      expect(townClusters.every((c) => c.length === 2)).toBe(true);
+      expect(townClusters.every((c) => c.length === 1)).toBe(true);
       for (const castle of castleClusters) {
         expect(castle).toHaveLength(3);
         // Every pair inside a 3-hex equilateral triangle must have hexDistance === 1
@@ -1040,16 +1046,20 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(isSiegeableBuilding(siege2.state, villageCoord)).toBe(false);
     state = endTurn(endTurn(siege2.state));
 
-    // Now warrior can march onto the breached village, capture it, and restore HP to 30!
+    // Now warrior can march onto the breached village, capture it, and start gradual HP recovery (+4/turn)
     const capture = moveUnit(state, 'p1', villageCoord);
     expect(capture.moved).toBe(true);
     expect(capture.capturedVillage).toBe(true);
     expect(capture.state.villageOwners[hexKey(villageCoord)]).toBe('player');
-    expect(getBuildingHp(capture.state, villageCoord)).toBe(30);
+    expect(getBuildingHp(capture.state, villageCoord)).toBe(4);
+
+    // Next player turn regenerates village HP by +4 (4 -> 8)
+    const afterOneCycle = endTurn(endTurn(capture.state));
+    expect(getBuildingHp(afterOneCycle, villageCoord)).toBe(8);
   });
 
-  it('upgrades Village -> Town -> Castle with gold, and expands Castle up to Lv7 (+1 hex per level around keep)', () => {
-    // 1. Village -> Town (12G) -> Castle (20G)
+  it('upgrades Village -> Town -> Castle in place (1 hex) and levels Castle up to Lv7 without expanding tiles', () => {
+    // 1. Village (1 hex) -> Town (1 hex, 12G) -> Castle (1 hex, 20G)
     const map = createMapFromAscii([
       'GGGGGGG',
       'GCVGGGG',
@@ -1075,16 +1085,17 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       gold: createGoldMap({ player: 500 }),
     });
 
-    // Upgrade village -> town
+    // Upgrade village -> town (stays 1 hex, higher regen & gold)
     const upg1 = upgradeBuilding(state, villageCoord);
     expect(upg1.upgraded).toBe(true);
     expect(getTerrainAt(upg1.state.map, villageCoord)?.id).toBe('town');
     expect(getBuildingHp(upg1.state, villageCoord)).toBe(50);
+    expect(getBuildingRegenAt(upg1.state, villageCoord)).toBe(8);
     expect(upg1.state.gold.player).toBe(500 - VILLAGE_TO_TOWN_COST);
     expect(getFactionIncome(upg1.state, 'player').townCount).toBe(1);
     state = upg1.state;
 
-    // Upgrade town -> castle
+    // Upgrade town -> castle (stays 1 hex, Lv1)
     const upg2 = upgradeBuilding(state, villageCoord);
     expect(upg2.upgraded).toBe(true);
     expect(getTerrainAt(upg2.state.map, villageCoord)?.id).toBe('castle');
@@ -1092,7 +1103,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(upg2.state.villageOwners[hexKey(villageCoord)]).toBeUndefined();
     expect(upg2.state.gold.player).toBe(500 - VILLAGE_TO_TOWN_COST - TOWN_TO_CASTLE_COST);
 
-    // 2. Castle Lv1 (3 hexes) -> Lv7 (9 hexes), +1 hex per level around keep!
+    // 2. Castle Lv1 (3 hexes) -> Lv7: stays 3 hexes (NO expansion), HP max & regen increase per level!
     let castleState = createInitialSkirmishState(303, 'classic-river');
     castleState = {
       ...castleState,
@@ -1104,24 +1115,29 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
     for (let lv = 1; lv < MAX_CASTLE_LEVEL; lv++) {
       const goldBefore = castleState.gold.player;
+      const regenBefore = getBuildingRegenAt(castleState, keepStart);
+      const maxHpBefore = getBuildingMaxHpAt(castleState, keepStart);
       const expectedCost = getCastleUpgradeCost(lv);
       const res = upgradeBuilding(castleState, keepStart);
       expect(res.upgraded).toBe(true);
       expect(res.nextLevel).toBe(lv + 1);
-      expect(res.expandedCoord).toBeDefined();
+      expect(res.expandedCoord).toBeUndefined();
       expect(res.state.gold.player).toBe(goldBefore - expectedCost);
       castleState = res.state;
-      expect(getOwnedCastleCluster(castleState, keepStart, 'player')).toHaveLength(3 + lv);
+      // Castle stays 3 hexes (no expansion), while max HP and per-turn regen strictly increase
+      expect(getOwnedCastleCluster(castleState, keepStart, 'player')).toHaveLength(3);
+      expect(getBuildingMaxHpAt(castleState, keepStart)).toBeGreaterThan(maxHpBefore);
+      expect(getBuildingRegenAt(castleState, keepStart)).toBeGreaterThan(regenBefore);
     }
 
-    // Reached Lv7 (9 hexes total): cannot upgrade further!
+    // Reached Lv7 (still 3 hexes): cannot upgrade further!
     const keepInfo = getCastleKeepAndLevel(castleState, keepStart, 'player');
     expect(keepInfo?.level).toBe(7);
     expect(getBuildingUpgradeInfo(castleState, keepStart, 'player')).toBeNull();
     expect(upgradeBuilding(castleState, keepStart).upgraded).toBe(false);
   });
 
-  it('scales castle turn income by castle level (+2G per level) and awards it on endTurn', () => {
+  it('scales castle turn income by castle level (Lv1=6G, +2G per level) and awards it on endTurn', () => {
     let state = createInitialSkirmishState(404, 'classic-river');
     state = {
       ...state,
@@ -1129,10 +1145,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     };
     const keepCoord = { col: 1, row: 2 };
 
-    // Initial Lv1 castle -> +2G/turn
+    // Initial Lv1 castle -> +6G/turn
     const lv1Income = getFactionIncome(state, 'player');
     expect(lv1Income.castleCount).toBe(1);
-    expect(lv1Income.castleIncome).toBe(1 * GOLD_PER_CASTLE_LEVEL);
+    expect(lv1Income.castleIncome).toBe(getCastleGoldIncome(1));
     expect(lv1Income.totalIncome).toBe(
       lv1Income.baseIncome +
         lv1Income.villageIncome +
@@ -1140,18 +1156,18 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         lv1Income.castleIncome,
     );
 
-    // Upgrade castle Lv1 -> Lv2 -> Lv3 (+6G/turn)
+    // Upgrade castle Lv1 -> Lv2 (+8G/turn) -> Lv3 (+10G/turn)
     const upg2 = upgradeBuilding(state, keepCoord);
     expect(upg2.upgraded).toBe(true);
     expect(getFactionIncome(upg2.state, 'player').castleIncome).toBe(
-      2 * GOLD_PER_CASTLE_LEVEL,
+      getCastleGoldIncome(2),
     );
 
     const upg3 = upgradeBuilding(upg2.state, keepCoord);
     expect(upg3.upgraded).toBe(true);
     const lv3Income = getFactionIncome(upg3.state, 'player');
     expect(lv3Income.castleCount).toBe(1);
-    expect(lv3Income.castleIncome).toBe(3 * GOLD_PER_CASTLE_LEVEL);
+    expect(lv3Income.castleIncome).toBe(getCastleGoldIncome(3));
 
     // Cycle turns back to player and confirm gold increases by full lv3 totalIncome
     const goldBeforeTurn = upg3.state.gold.player;
@@ -1159,6 +1175,53 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const backToPlayer = endTurn(enemyTurn);
     expect(backToPlayer.activeFaction).toBe('player');
     expect(backToPlayer.gold.player).toBe(goldBeforeTurn + lv3Income.totalIncome);
+  });
+
+  it('supports setting/clearing Kodo Caravan auto trade routes and awards XP on each trade', () => {
+    const map = createMapFromAscii([
+      'CGGGGGGGC',
+      'GGGGGGGGG',
+    ]);
+    const homeCastle = { col: 0, row: 0 };
+    const destCastle = { col: 8, row: 0 };
+    const caravan = createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 1, row: 0 }, {
+      caravanOrigin: homeCastle,
+      caravanTradesCompleted: 0,
+    });
+    const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 8, row: 1 });
+
+    let state = makeTestState({
+      map,
+      units: [caravan, enemy],
+      castleOwners: {
+        [hexKey(homeCastle)]: 'player',
+        [hexKey(destCastle)]: 'player',
+      },
+      gold: createGoldMap({ player: 10 }),
+    });
+
+    const targets = getCaravanRouteTargets(state, caravan);
+    expect(targets.length).toBe(1);
+    expect(targets[0].castleCoord).toEqual(destCastle);
+
+    // Setting route immediately advances caravan toward destCastle
+    state = setCaravanTradeRoute(state, 'p-caravan', destCastle);
+    let updatedCaravan = state.units.find((u) => u.id === 'p-caravan')!;
+    expect(updatedCaravan.caravanRoute?.toCastle).toEqual(destCastle);
+    expect(updatedCaravan.position.col).toBeGreaterThan(1);
+
+    // Advance turn cycles until caravan reaches destCastle and auto-trades (+XP & heading flips to 'from')
+    for (let i = 0; i < 3; i++) {
+      state = endTurn(endTurn(state));
+    }
+    updatedCaravan = state.units.find((u) => u.id === 'p-caravan')!;
+    expect(updatedCaravan.caravanTradesCompleted).toBeGreaterThanOrEqual(1);
+    expect(updatedCaravan.xp).toBeGreaterThanOrEqual(CARAVAN_TRADE_XP_GAIN);
+    expect(state.gold.player).toBeGreaterThan(10);
+
+    // Clearing route removes caravanRoute cleanly
+    const cleared = clearCaravanTradeRoute(state, 'p-caravan');
+    expect(cleared.units.find((u) => u.id === 'p-caravan')?.caravanRoute).toBeUndefined();
   });
 
   it('provides the 48x32 sixteen-castles grand map with 16 equilateral 3-hex castles and 1 starter castle per player', () => {

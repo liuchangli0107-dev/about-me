@@ -94,7 +94,7 @@ export function createUniformMap(
 
 /**
  * Create a map from compact single-character rows for readable tests & presets.
- * Legend: G=grassland, F=forest, H=hills, R=river, C=castle(3 hexes), T=town(2 hexes), V=village(1 hex)
+ * Legend: G=grassland, F=forest, H=hills, R=river, C=castle(3 hexes), T=town(1 hex), V=village(1 hex)
  */
 const CHAR_TO_TERRAIN: Readonly<Record<string, TerrainId>> = {
   G: 'grassland',
@@ -172,6 +172,17 @@ export const BUILDING_MAX_HP: Readonly<Partial<Record<TerrainId, number>>> = {
   castle: 80,
 };
 
+export const CASTLE_HP_PER_LEVEL = 15;
+
+export const BUILDING_REGEN_PER_TURN: Readonly<Partial<Record<TerrainId, number>>> = {
+  village: 4,
+  'merc-camp': 6,
+  town: 8,
+  castle: 10,
+};
+
+export const CASTLE_REGEN_PER_LEVEL = 3;
+
 export function isBuildingTerrain(
   id: TerrainId | undefined,
 ): id is 'village' | 'town' | 'castle' | 'merc-camp' {
@@ -184,9 +195,28 @@ export function isInspectableBuildingTerrain(
   return isBuildingTerrain(id) || id === 'lair' || id === 'shrine';
 }
 
-export function getBuildingMaxHp(id: TerrainId | undefined): number {
+export function getBuildingMaxHp(
+  id: TerrainId | undefined,
+  castleLevel = 1,
+): number {
   if (!id) return 0;
-  return BUILDING_MAX_HP[id] ?? 0;
+  const base = BUILDING_MAX_HP[id] ?? 0;
+  if (id === 'castle') {
+    return base + Math.max(0, castleLevel - 1) * CASTLE_HP_PER_LEVEL;
+  }
+  return base;
+}
+
+export function getBuildingRegenPerTurn(
+  id: TerrainId | undefined,
+  castleLevel = 1,
+): number {
+  if (!id) return 0;
+  const base = BUILDING_REGEN_PER_TURN[id] ?? 0;
+  if (id === 'castle') {
+    return base + Math.max(0, castleLevel - 1) * CASTLE_REGEN_PER_LEVEL;
+  }
+  return base;
 }
 
 /**
@@ -244,7 +274,6 @@ function buildSixKingdomsAsciiRows(): readonly string[] {
   ];
   for (const [tc, tr] of towns) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
 
   // 12 座 1 格村落（每國周邊 2 座）
@@ -340,10 +369,9 @@ function buildNorthrendTundraAsciiRows(): readonly string[] {
     }
   }
 
-  // 4 座 2 格城鎮、8 座村落、4 座中立傭兵營地、2 座神殿與 2 座野怪巢穴
+  // 4 座 1 格城鎮、8 座村落、4 座中立傭兵營地、2 座神殿與 2 座野怪巢穴
   for (const [tc, tr] of [[7, 3], [21, 3], [7, 16], [21, 16]] as const) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
   for (const [vc, vr] of [
     [4, 7], [11, 2], [18, 2], [25, 7],
@@ -426,7 +454,6 @@ function buildUldumCanyonAsciiRows(): readonly string[] {
 
   for (const [tc, tr] of [[7, 3], [23, 3], [7, 16], [23, 16]] as const) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
   for (const [vc, vr] of [
     [3, 7], [14, 2], [17, 2], [28, 7],
@@ -524,7 +551,6 @@ function buildMaelstromIslandsAsciiRows(): readonly string[] {
     [6, 5], [28, 5], [6, 18], [28, 18],
   ] as const) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
   for (const [vc, vr] of [
     [2, 5], [7, 2], [28, 2], [33, 5],
@@ -599,7 +625,6 @@ function buildMercenaryCitadelAsciiRows(): readonly string[] {
     [6, 14], [26, 14], [8, 19], [24, 19],
   ] as const) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
   for (const [vc, vr] of [
     [5, 3], [12, 2], [21, 2], [28, 3],
@@ -692,7 +717,6 @@ function buildEightRealmsAsciiRows(): readonly string[] {
   ];
   for (const [tc, tr] of towns) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
 
   // 16 座 1 格村落（每方周邊 2 座）
@@ -813,7 +837,6 @@ function buildSixteenCastlesAsciiRows(): readonly string[] {
   ];
   for (const [tc, tr] of townAnchors) {
     setTile(tc, tr, 'T');
-    setTile(tc + 1, tr, 'T');
   }
 
   const villageCoords: readonly [number, number][] = [
@@ -938,7 +961,6 @@ function buildAzerothGrandWarAsciiRows(): readonly string[] {
   for (const cc of castleCols) {
     for (const tr of [8, 15, 29] as const) {
       setTile(cc + 2, tr, 'T');
-      setTile(cc + 3, tr, 'T');
     }
     for (const vr of [2, 6, 18, 22, 32, 36] as const) {
       setTile(cc + 4, vr, 'V');
@@ -998,12 +1020,12 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       'GCCGGFGGVGGGRRGGGVGGFGGGGG',
       'GGGHGGFGFFGGRRGGFFGFLGHGGG',
       'GGVGGGHHGGGGRRGGGGHHGGGVGG',
-      'GGFGGTTGGFGGRRGGFGGTTGGFGG',
+      'GGFGGTGGGFGGRRGGFGGTGGGFGG',
       'GGFGGGGGHGGGRRGGGHGGGGGFGG',
       'GGHGGGFMGGGGBBGGGGGFGGGHGG',
       'GGHGGGFGGGVGAGGVGGMFGGGHGG',
       'GGFGGGGGHGGGRRGGGHGGGGGFGG',
-      'GGFGGTTGGFGGRRGGFGGTTGGFGG',
+      'GGFGGTGGGFGGRRGGFGGTGGGFGG',
       'GGVGGGHHGGGGRRGGGGHHGGGVGG',
       'GGGHGLFGFFGGRRGGFFGFGGHGGG',
       'GGVGGFGGVGGGRRGGGVGGFGGCCG',
@@ -1054,12 +1076,12 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       'GGGFGGVFGHHGGRRGGHHGFVGGFGGG',
       'GGHGGGGGGFFGGRRGGFFGLGGGGHGG',
       'GGVGGFGGHGGGGRRGGGGHGGFGGVGG',
-      'GGFGGTTGHGFGGRRGGFGHGTTGGFGG',
+      'GGFGGTGGHGFGGRRGGFGHGTGGGFGG',
       'GGHGGGFGGVHGGBBGGHVGGGFGGHGG',
-      'GGFGGGMGGHGGTTGGHGAGGGGGGFGG',
-      'GGFGGGGGGHGGGGGTTGGHGMGGGFGG',
+      'GGFGGGMGGHGGTGGGHGAGGGGGGFGG',
+      'GGFGGGGGGHGGGGGTGGGHGMGGGFGG',
       'GGHGGGFGGVHGGBBGGHVGGGFGGHGG',
-      'GGFGGTTGHGFGGRRGGFGHGTTGGFGG',
+      'GGFGGTGGHGFGGRRGGFGHGTGGGFGG',
       'GGVGGFGGHGGGGRRGGGGHGGFGGVGG',
       'GGHGGGLGGFFGGRRGGFFGGGGGGHGG',
       'GGGFGGVFGHHGGRRGGHHGFVGGFGGG',
@@ -1108,16 +1130,16 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       'GFFVFFGFFGGFFGGFFGFFVFFG',
       'GCFFGGVFFGFFFFGFFVGGFFFG',
       'GCCFFGFFFGFFFFGFFFGFFGFG',
-      'FFGHFFGTTGFVGFGTTGFFHGFF',
+      'FFGHFFGTGGFVGFGTGGFFHGFF',
       'GFGFFGHFFHGFFGHFFHGLFGFG',
       'FFVFFGFFFFGFFGFFFFGFFVFF',
       'GGFFGFFHGFFGGFFGHFFGFFGG',
-      'FFGFFVFFMGFTTFGGFFVFFGFF',
+      'FFGFFVFFMGFTGFGGFFVFFGFF',
       'FFGFFGFFGGFAFFGMFFGFFGFF',
       'GGFFGFFHGFFGGFFGHFFGFFGG',
       'FFVFFGFFFFGFFGFFFFGFFVFF',
       'GFGFLGHFFHGFFGHFFHGFFGFG',
-      'FFGHFFGTTGFVGFGTTGFFHGFF',
+      'FFGHFFGTGGFVGFGTGGFFHGFF',
       'GFFFGGFFFGFFFFGFFFGFFCCG',
       'GFFFGGVFFGFFFFGFFVGGFGCG',
       'GFFVFFGFFGGFFGGFFGFFVFFG',
@@ -1165,18 +1187,18 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       'GGGGVFFGGGGGGGRRRRGGGGGGGFFVGGGGGG',
       'GGGHGGFGGVGGFGRRRRGFGGVGGFGGHGGGGG',
       'GGFGGVGHGGGLGGGGMGGGGLGGHGVGGFGGGG',
-      'GGVGHGGTTGVGGFGGGGFGGVGTTGGHGVGGGG',
+      'GGVGHGGTGGVGGFGGGGFGGVGTGGGHGVGGGG',
       'GGFGGGFFGHHGGGHHHHGGGHHGFFGGGFGGGG',
       'GGHGGVGGRGGFGGVFFVGGFGGRGGVGGHGGGG',
       'GGFGGGGGRGGHGGGGGGGGHGGRGGGGGFGGGG',
       'GGVGGFGGHGGVGGGFFGGGVGGHGGFGGVGGGG',
-      'GGHGGGFFMGGGGHFTTFGGGGGMFFGGGHGGGG',
+      'GGHGGGFFMGGGGHFTGFGGGGGMFFGGGHGGGG',
       'GGHGGGFFGGGGGHGGGGHGGGGGFFGGGHGGGG',
       'GGVGGFGGHGGVGGGFFGGGVGGHGGFGGVGGGG',
       'GGFGGGGGRGGHGGGGGGGGHGGRGGGGGFGGGG',
       'GGHGGVGGRGGFGGVFFVGGFGGRGGVGGHGGGG',
       'GGFGGGFFGHHGGGHHHHGGGHHGFFGGGFGGGG',
-      'GGVGHGGTTGVGGFGGGGFGGVGTTGGHGVGGGG',
+      'GGVGHGGTGGVGGFGGGGFGGVGTGGGHGVGGGG',
       'GGFGGVGHGGGLGGGGMGGGGLGGHGVGGFGGGG',
       'GGGHGGFGGVGGFGRRRRGFGGVGGFGGHGGGGG',
       'GGGGVFFGGGGGGGRRRRGGGGGGGFFVGGGGGG',

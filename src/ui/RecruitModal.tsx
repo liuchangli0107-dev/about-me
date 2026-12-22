@@ -94,23 +94,21 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           </button>
         </div>
 
-        {/* Castle Upgrade (Lv1..Lv7, +1 hex around keep per level) */}
+        {/* Castle Upgrade (Lv1..Lv7, no tile expansion) */}
         {onUpgradeCastle && (
           <div className="px-6 pt-4">
             <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs">
                 <div className="font-bold text-amber-200">
-                  🏗️ 城堡擴建（最高 Lv{MAX_CASTLE_LEVEL}，以主堡為中心每升一級 +1 格）
+                  🏗️ 城堡升級（最高 Lv{MAX_CASTLE_LEVEL}，不擴張格數，提升產金、血量上限與回血）
                 </div>
                 <div className="text-[11px] text-slate-300 mt-0.5">
                   {castleUpgradeInfo
-                    ? castleUpgradeInfo.expandCoord
-                      ? `${castleUpgradeInfo.label} · 擴建格 (${castleUpgradeInfo.expandCoord.col},${castleUpgradeInfo.expandCoord.row})`
-                      : '主堡周圍已無可擴建空地'
+                    ? castleUpgradeInfo.label
                     : `此城堡已達最高等級 Lv${MAX_CASTLE_LEVEL}`}
                 </div>
               </div>
-              {castleUpgradeInfo && castleUpgradeInfo.expandCoord && (
+              {castleUpgradeInfo && (
                 <button
                   type="button"
                   disabled={gold < castleUpgradeInfo.cost}

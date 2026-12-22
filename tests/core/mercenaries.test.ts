@@ -344,13 +344,13 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
       MERC_HATRED_PER_CAMP_SIEGE + MERC_HATRED_PER_CAMP_BREACH,
     );
 
-    // Next turn: march onto breached camp1 to capture it -> restores 45 HP, raises hatred +10 (total 30)
+    // Next turn: march onto breached camp1 to capture it -> starts recovering at 6 HP (+6/turn), raises hatred +10 (total 30)
     state = endTurn(endTurn(siegeRes.state));
     const capRes = moveUnit(state, 'p1', camp1);
     expect(capRes.moved).toBe(true);
     expect(capRes.capturedMercCamp).toBe(true);
     expect(getMercCampOwner(capRes.state, camp1)).toBe('player');
-    expect(getBuildingHp(capRes.state, camp1)).toBe(45);
+    expect(getBuildingHp(capRes.state, camp1)).toBe(6);
     expect(getMercHatred(capRes.state, 'player')).toBe(
       MERC_HATRED_PER_CAMP_SIEGE + MERC_HATRED_PER_CAMP_BREACH + MERC_HATRED_PER_CAMP_CAPTURE,
     );

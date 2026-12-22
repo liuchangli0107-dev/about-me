@@ -18,7 +18,6 @@ import {
 } from '../core/factions';
 import { hexKey, type OffsetCoord } from '../core/hex';
 import {
-  getBuildingMaxHp,
   getHitChanceFromDefense,
   getTerrainAt,
   isBuildingTerrain,
@@ -27,6 +26,7 @@ import {
 } from '../core/map';
 import {
   CARAVAN_MEDIATION_COST,
+  CARAVAN_TRADE_XP_GAIN,
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_OGRE_ELITE_TEMPLATE_ID,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
@@ -46,7 +46,11 @@ import {
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
   getBuildingHp,
+  getBuildingMaxHpAt,
+  getBuildingRegenAt,
   getBuildingUpgradeInfo,
+  getCaravanRouteTargets,
+  getCastleGoldIncome,
   getCastleKeepAndLevel,
   getMaxGuardsForMercCamp,
   getMercCampBranch,
@@ -55,9 +59,11 @@ import {
   getMercHatred,
   getMercHatredStatusLabel,
   getMercenaryUnitCombatHatredBonus,
+  getPromotionCost,
   getShrineBonus,
   getSideLabel,
   getUnitMaxLevel,
+  getUnitPromotionOptions,
   isGoblinEnterpriseRace,
   isUnownedBuilding,
   type GameState,
@@ -77,6 +83,9 @@ interface InspectInfoCardProps {
   readonly onOpenRecruit?: (coord: OffsetCoord) => void;
   readonly onOpenMercCamp?: (coord: OffsetCoord) => void;
   readonly onUpgradeBuilding?: (coord: OffsetCoord) => void;
+  readonly onPromoteUnit?: (unitId: string) => void;
+  readonly onSetCaravanRoute?: (unitId: string, toCastle: OffsetCoord) => void;
+  readonly onClearCaravanRoute?: (unitId: string) => void;
   readonly onClose: () => void;
 }
 
@@ -122,6 +131,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onOpenRecruit,
   onOpenMercCamp,
   onUpgradeBuilding,
+  onPromoteUnit,
+  onSetCaravanRoute,
+  onClearCaravanRoute,
   onClose,
 }) => {
   const activeFaction = state.activeFaction;
@@ -479,6 +491,83 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               )}
             </div>
           )}
+
+          {/* Unit Promotion Button (when eligible at Lv5+) */}
+          {isOwn &&
+            !isAiTurn &&
+            state.winner === null &&
+            onPromoteUnit &&
+            getUnitPromotionOptions(unit).length > 0 && (() => {
+              const promoCost = getPromotionCost(unit);
+              const canAffordPromo = activeGold >= promoCost;
+              return (
+                <div className="pt-1.5 border-t border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-amber-200">
+                    🌟 已達 5 級，可花費金幣進行兵種轉職升級！
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!canAffordPromo}
+                    onClick={() => onPromoteUnit(unit.id)}
+                    className="px-3 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shrink-0"
+                  >
+                    ⬆️ 兵種升級（{promoCost}G）
+                  </button>
+                </div>
+              );
+            })()}
+
+          {/* Kodo Caravan Trade Route Controls */}
+          {isOwn &&
+            unit.isCaravan &&
+            !isAiTurn &&
+            state.winner === null &&
+            onSetCaravanRoute && (() => {
+              const routeTargets = getCaravanRouteTargets(state, unit);
+              const activeRoute = unit.caravanRoute;
+              return (
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                    <span className="font-bold text-amber-300">
+                      🗺️ 商隊自動交易路線（每次交易 +{CARAVAN_TRADE_XP_GAIN} XP）
+                    </span>
+                    {activeRoute && onClearCaravanRoute && (
+                      <button
+                        type="button"
+                        onClick={() => onClearCaravanRoute(unit.id)}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 text-[10px] font-semibold"
+                      >
+                        ✖ 取消路線
+                      </button>
+                    )}
+                  </div>
+                  {activeRoute && (
+                    <div className="text-[10px] font-mono text-emerald-300">
+                      往返：({activeRoute.fromCastle.col},{activeRoute.fromCastle.row}) ⇄ ({activeRoute.toCastle.col},{activeRoute.toCastle.row})
+                      {' · '}目前前往 {activeRoute.heading === 'to' ? `(${activeRoute.toCastle.col},${activeRoute.toCastle.row})` : `(${activeRoute.fromCastle.col},${activeRoute.fromCastle.row})`}
+                    </div>
+                  )}
+                  {routeTargets.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {routeTargets.slice(0, 4).map((rt) => (
+                        <button
+                          key={`${rt.castleCoord.col},${rt.castleCoord.row}`}
+                          type="button"
+                          onClick={() => onSetCaravanRoute(unit.id, rt.castleCoord)}
+                          className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[10px] font-semibold transition-colors"
+                        >
+                          🐪 設路線 → {rt.label}（約+{rt.estimatedGold}G）
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-slate-400">
+                      尚無距離 ≥ 3 格且友好 ≥ 0 的可交易城堡。
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
         </div>
       </div>
     );
@@ -493,8 +582,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
 
   const key = hexKey(coord);
   const icon = BUILDING_ICONS[terrain.id] ?? '🏗️';
-  const maxHp = getBuildingMaxHp(terrain.id);
+  const maxHp = getBuildingMaxHpAt(state, coord);
   const currentHp = maxHp > 0 ? getBuildingHp(state, coord) : 0;
+  const regenPerTurn = maxHp > 0 ? getBuildingRegenAt(state, coord) : 0;
   const hpPercent =
     maxHp > 0 ? Math.max(0, Math.min(100, Math.round((currentHp / maxHp) * 100))) : 0;
 
@@ -526,9 +616,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
       ? getBuildingUpgradeInfo(state, coord, activeFaction)
       : null;
   const canAffordUpgrade =
-    upgradeInfo !== null &&
-    activeGold >= upgradeInfo.cost &&
-    (upgradeInfo.kind !== 'castle-expand' || Boolean(upgradeInfo.expandCoord));
+    upgradeInfo !== null && activeGold >= upgradeInfo.cost;
 
   // Lair stats
   const lairRadius =
@@ -675,10 +763,12 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 {currentHp <= 0
                   ? '💥 已攻破（可直接進駐佔領）'
                   : isUnowned
-                    ? '須攻破至 0 HP 方可佔領'
+                    ? '須清空血量至 0 方可佔領'
                     : isOwnedByActive
-                      ? '己方駐防中'
-                      : '攻破後可奪取'}
+                      ? currentHp < maxHp
+                        ? `修復中（每回合 +${regenPerTurn} HP）`
+                        : `己方駐防中（滿血 · 每回合 +${regenPerTurn} HP）`
+                      : '須清空血量至 0 方可奪取'}
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
@@ -721,7 +811,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
           <div className="space-y-1.5 text-[11px] text-slate-300">
             {isOwnedByActive && (
               <div className="px-2.5 py-1.5 rounded-lg bg-sky-950/50 border border-sky-500/35 text-sky-100">
-                🏰 己方主城：可於空城格招募種族兵種、Lv99 英雄與獨立混血英雄；最高可升級擴建至 Lv{MAX_CASTLE_LEVEL}（每級 +{GOLD_PER_CASTLE_LEVEL}G/回合）。
+                🏰 己方主城：可於空城格召喚種族兵種、Lv99 英雄與獨立混血英雄；最高可升級至 Lv{MAX_CASTLE_LEVEL}（不擴張格數，每升 1 級金幣 +{GOLD_PER_CASTLE_LEVEL}G、血量上限 +15、回血 +3/回合，目前 +{getCastleGoldIncome(castleInfo?.level ?? 1)}G/回合）。
               </div>
             )}
             {friendliness !== null && ownerRace && (
@@ -844,7 +934,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 onClick={() => onOpenRecruit(coord)}
                 className="px-3 py-1 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors"
               >
-                🏰 招募單位
+                🏰 召喚單位
               </button>
             )}
             {canOpenMercCamp && onOpenMercCamp && (
@@ -853,7 +943,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 onClick={() => onOpenMercCamp(coord)}
                 className="px-3 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
               >
-                ⛺ 開啟傭兵招募
+                ⛺ 召喚傭兵
               </button>
             )}
             {upgradeInfo && onUpgradeBuilding && (
@@ -863,7 +953,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 onClick={() => onUpgradeBuilding(coord)}
                 className="px-3 py-1 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors"
               >
-                ⬆️ {upgradeInfo.label}（{upgradeInfo.cost}G）
+                ⬆️ 升級：{upgradeInfo.label}（{upgradeInfo.cost}G）
               </button>
             )}
           </div>

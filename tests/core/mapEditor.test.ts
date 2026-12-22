@@ -17,7 +17,7 @@ import { createUniformMap, getTerrainAt } from '../../src/core/map';
 import { createInitialSkirmishState } from '../../src/core/state';
 
 describe('Custom Hex Map Editor (地圖編輯器) core', () => {
-  it('paints single hexes, 7-hex clusters, 3-hex equilateral castles, and 2-hex towns', () => {
+  it('paints single hexes, 7-hex clusters, 3-hex equilateral castles, and 1-hex towns', () => {
     let map = createUniformMap(16, 12, 'grassland');
 
     // Single tile brush
@@ -31,13 +31,13 @@ describe('Custom Hex Map Editor (地圖編輯器) core', () => {
     expect(getTerrainAt(map, { col: 8, row: 5 })?.id).toBe('hills');
     expect(getTerrainAt(map, { col: 8, row: 7 })?.id).toBe('hills');
 
-    // 3-hex castle stamp & 2-hex town stamp
+    // 3-hex castle stamp & 1-hex town stamp
     map = paintCastleCluster(map, { col: 2, row: 2 });
     map = paintTownPair(map, { col: 10, row: 2 });
     const analysis = analyzeCustomMap(map);
     expect(analysis.castleClusters).toBe(1);
     expect(analysis.castleHexes).toBe(3);
-    expect(analysis.townHexes).toBe(2);
+    expect(analysis.townHexes).toBe(1);
     expect(analysis.isPlayable).toBe(false); // Needs >= 2 castles
 
     // Second castle makes the map playable for 2 players

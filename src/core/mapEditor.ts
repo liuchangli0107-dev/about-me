@@ -160,14 +160,13 @@ export function paintCastleCluster(map: GameMap, anchor: OffsetCoord): GameMap {
 }
 
 /**
- * Stamp a standard 2-hex town pair anchored at `anchor`.
+ * Stamp a standard 1-hex town at `anchor`.
  */
 export function paintTownPair(map: GameMap, anchor: OffsetCoord): GameMap {
-  const c = Math.max(0, Math.min(map.cols - 2, anchor.col));
+  const c = Math.max(0, Math.min(map.cols - 1, anchor.col));
   const r = Math.max(0, Math.min(map.rows - 1, anchor.row));
   const nextTiles = cloneTiles(map);
   nextTiles[r][c] = 'town';
-  nextTiles[r][c + 1] = 'town';
   return {
     cols: map.cols,
     rows: map.rows,

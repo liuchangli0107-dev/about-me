@@ -1207,8 +1207,15 @@ export function renderHexGrid(
         ctx.fillText(`${col},${row}`, center.x, center.y - hexSize * 0.56);
       }
 
-      // Draw mini Building HP bar on unowned fortified buildings (hp > 0)
-      if (isBuilding && !isOwnedBuilding && typeof bHp === 'number' && bHp > 0 && bMaxHp > 0 && !unitHere) {
+      // Draw mini Building HP bar on unowned/enemy buildings or recovering owned buildings
+      if (
+        isBuilding &&
+        typeof bHp === 'number' &&
+        bHp > 0 &&
+        bMaxHp > 0 &&
+        (!isOwnedBuilding || bHp < bMaxHp) &&
+        !unitHere
+      ) {
         const ratio = Math.max(0, Math.min(1, bHp / bMaxHp));
         const bw = hexSize * 0.82;
         const bh = 3.8;
@@ -1216,7 +1223,11 @@ export function renderHexGrid(
         const by = center.y + hexSize * 0.46;
         ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
         ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
-        ctx.fillStyle = ratio > 0.5 ? '#f59e0b' : '#f97316';
+        ctx.fillStyle = isOwnedBuilding
+          ? '#34d399'
+          : ratio > 0.5
+            ? '#f59e0b'
+            : '#f97316';
         ctx.fillRect(bx, by, bw * ratio, bh);
       }
 

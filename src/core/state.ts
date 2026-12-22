@@ -48,9 +48,11 @@ import {
 import { buildInitialExploredHexes, refreshFogForState } from './fog';
 import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import {
+  CASTLE_HP_PER_LEVEL,
   DEFAULT_MAP_PRESET_ID,
   createMapFromPreset,
   getBuildingMaxHp,
+  getBuildingRegenPerTurn,
   getMapMaxPlayers,
   getMapPreset,
   getMercCampCoords,
@@ -86,6 +88,21 @@ export interface MercenaryBranchDef {
   readonly summary: string;
 }
 
+export interface CaravanTradeRoute {
+  readonly fromCastle: OffsetCoord;
+  readonly toCastle: OffsetCoord;
+  readonly heading: 'to' | 'from';
+}
+
+export interface CaravanRouteTarget {
+  readonly castleCoord: OffsetCoord;
+  readonly owner: PlayableFactionId | null;
+  readonly label: string;
+  readonly distance: number;
+  readonly friendliness: number;
+  readonly estimatedGold: number;
+}
+
 export interface GameUnit extends CombatUnit {
   readonly race: RaceId;
   readonly xp: number;
@@ -98,6 +115,7 @@ export interface GameUnit extends CombatUnit {
   readonly isCaravan?: boolean;
   readonly caravanOrigin?: OffsetCoord;
   readonly caravanTradesCompleted?: number;
+  readonly caravanRoute?: CaravanTradeRoute;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
@@ -534,11 +552,16 @@ export function subjugateCreep(
 }
 export const BASE_TURN_INCOME = 2;
 export const GOLD_PER_VILLAGE = 2;
-export const GOLD_PER_TOWN = 3;
+export const GOLD_PER_TOWN = 4;
+export const GOLD_PER_CASTLE_BASE = 4;
 export const GOLD_PER_CASTLE_LEVEL = 2;
 export const VILLAGE_TO_TOWN_COST = 12;
 export const TOWN_TO_CASTLE_COST = 20;
 export const MAX_CASTLE_LEVEL = 7;
+
+export function getCastleGoldIncome(level: number): number {
+  return GOLD_PER_CASTLE_BASE + Math.max(1, level) * GOLD_PER_CASTLE_LEVEL;
+}
 
 export function getCastleUpgradeCost(currentLevel: number): number {
   return 15 + currentLevel * 5;
@@ -869,7 +892,7 @@ export function getFactionIncome(
       visitedCastles.add(hexKey(member));
     }
     castleCount++;
-    castleIncome += info.level * GOLD_PER_CASTLE_LEVEL;
+    castleIncome += getCastleGoldIncome(info.level);
   }
 
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
@@ -2176,26 +2199,84 @@ export function getBuildingHp(state: GameState, coord: OffsetCoord): number {
   return state.buildingHp?.[hexKey(coord)] ?? 0;
 }
 
+export function getBuildingOwner(
+  state: GameState,
+  coord: OffsetCoord,
+): PlayableFactionId | undefined {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isBuildingTerrain(terrain.id)) {
+    return undefined;
+  }
+  const key = hexKey(coord);
+  if (terrain.id === 'castle') {
+    return state.castleOwners[key];
+  }
+  if (terrain.id === 'merc-camp') {
+    return state.mercCampOwners?.[key];
+  }
+  return state.villageOwners[key];
+}
+
+export function getBuildingLevelAt(state: GameState, coord: OffsetCoord): number {
+  const terrain = getTerrainAt(state.map, coord);
+  if (terrain?.id !== 'castle') {
+    return 1;
+  }
+  const owner = state.castleOwners[hexKey(coord)];
+  if (owner) {
+    const info = getCastleKeepAndLevel(state, coord, owner);
+    if (info) return info.level;
+  }
+  return state.castleLevels?.[hexKey(coord)] ?? 1;
+}
+
+export function getBuildingMaxHpAt(state: GameState, coord: OffsetCoord): number {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isBuildingTerrain(terrain.id)) {
+    return 0;
+  }
+  return getBuildingMaxHp(terrain.id, getBuildingLevelAt(state, coord));
+}
+
+export function getBuildingRegenAt(state: GameState, coord: OffsetCoord): number {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isBuildingTerrain(terrain.id)) {
+    return 0;
+  }
+  return getBuildingRegenPerTurn(terrain.id, getBuildingLevelAt(state, coord));
+}
+
 export function isUnownedBuilding(state: GameState, coord: OffsetCoord): boolean {
   const terrain = getTerrainAt(state.map, coord);
   if (!terrain || !isBuildingTerrain(terrain.id)) {
     return false;
   }
-  const key = hexKey(coord);
-  if (terrain.id === 'castle') {
-    return state.castleOwners[key] === undefined;
-  }
-  if (terrain.id === 'merc-camp') {
-    return state.mercCampOwners?.[key] === undefined;
-  }
-  return state.villageOwners[key] === undefined;
+  return getBuildingOwner(state, coord) === undefined;
 }
 
-export function isSiegeableBuilding(state: GameState, coord: OffsetCoord): boolean {
-  return isUnownedBuilding(state, coord) && getBuildingHp(state, coord) > 0;
+export function isSiegeableBuilding(
+  state: GameState,
+  coord: OffsetCoord,
+  attackerFaction: FactionId = state.activeFaction,
+): boolean {
+  const terrain = getTerrainAt(state.map, coord);
+  if (!terrain || !isBuildingTerrain(terrain.id)) {
+    return false;
+  }
+  const owner = getBuildingOwner(state, coord);
+  if (owner === attackerFaction) {
+    return false;
+  }
+  if (state.units.some((u) => u.hp > 0 && hexEquals(u.position, coord))) {
+    return false;
+  }
+  return getBuildingHp(state, coord) > 0;
 }
 
-export function getBlockedBuildingHexKeys(state: GameState): Set<string> {
+export function getBlockedBuildingHexKeys(
+  state: GameState,
+  actorFaction: FactionId = state.activeFaction,
+): Set<string> {
   const blocked = new Set<string>();
   if (!state.buildingHp) {
     return blocked;
@@ -2206,7 +2287,12 @@ export function getBlockedBuildingHexKeys(state: GameState): Set<string> {
     }
     const [colStr, rowStr] = key.split(',');
     const coord = { col: Number(colStr), row: Number(rowStr) };
-    if (isUnownedBuilding(state, coord)) {
+    const terrain = getTerrainAt(state.map, coord);
+    if (!terrain || !isBuildingTerrain(terrain.id)) {
+      continue;
+    }
+    const owner = getBuildingOwner(state, coord);
+    if (owner !== actorFaction) {
       blocked.add(key);
     }
   }
@@ -2218,7 +2304,7 @@ export function computeReachableForUnit(state: GameState, unit: GameUnit) {
     state.map,
     unit,
     state.units,
-    getBlockedBuildingHexKeys(state),
+    getBlockedBuildingHexKeys(state, unit.faction),
   );
 }
 
@@ -2325,73 +2411,6 @@ export function getCastleKeepAndLevel(
   return { keepCoord, keepKey, level, cluster };
 }
 
-function findCastleExpansionHex(
-  state: GameState,
-  keepCoord: OffsetCoord,
-  cluster: readonly OffsetCoord[],
-  owner: FactionId,
-): OffsetCoord | null {
-  const clusterKeys = new Set(cluster.map((c) => hexKey(c)));
-  const enemyUnitKeys = new Set(
-    state.units.filter((u) => u.faction !== owner).map((u) => hexKey(u.position)),
-  );
-
-  const isEligible = (c: OffsetCoord, allowRiver: boolean): boolean => {
-    const key = hexKey(c);
-    if (clusterKeys.has(key) || enemyUnitKeys.has(key)) {
-      return false;
-    }
-    const terrain = getTerrainAt(state.map, c);
-    if (!terrain) return false;
-    if (
-      terrain.id === 'castle' ||
-      terrain.id === 'town' ||
-      terrain.id === 'village' ||
-      terrain.id === 'lair' ||
-      terrain.id === 'merc-camp' ||
-      terrain.id === 'mountain' ||
-      terrain.id === 'shrine'
-    ) {
-      return false;
-    }
-    if (!allowRiver && terrain.id === 'river') {
-      return false;
-    }
-    return true;
-  };
-
-  // Ring 1 around keep first (all 6 neighbors of the keep)
-  const ring1 = getNeighbors(keepCoord, state.map);
-  const ring1Land = ring1.find((c) => isEligible(c, false));
-  if (ring1Land) return ring1Land;
-
-  // Ring 2 adjacent to the existing castle cluster, closest to the keep
-  const seen = new Set<string>(clusterKeys);
-  const ring2Candidates: OffsetCoord[] = [];
-  for (const hex of cluster) {
-    for (const nb of getNeighbors(hex, state.map)) {
-      const key = hexKey(nb);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (isEligible(nb, false)) {
-        ring2Candidates.push(nb);
-      }
-    }
-  }
-  if (ring2Candidates.length > 0) {
-    ring2Candidates.sort(
-      (a, b) => hexDistance(keepCoord, a) - hexDistance(keepCoord, b),
-    );
-    return ring2Candidates[0];
-  }
-
-  // Fallback: allow reclaiming river hexes around keep if land is exhausted
-  const ring1Any = ring1.find((c) => isEligible(c, true));
-  if (ring1Any) return ring1Any;
-
-  return null;
-}
-
 export function getBuildingUpgradeInfo(
   state: GameState,
   coord: OffsetCoord,
@@ -2402,18 +2421,21 @@ export function getBuildingUpgradeInfo(
   const key = hexKey(coord);
 
   if (terrain.id === 'village' && state.villageOwners[key] === faction) {
+    const nextRegen = getBuildingRegenPerTurn('town');
     return {
       kind: 'village-to-town',
       cost: VILLAGE_TO_TOWN_COST,
-      label: `升級為城鎮（${VILLAGE_TO_TOWN_COST}G · +3G/回合 · 防禦 65%）`,
+      label: `升級為城鎮（+${GOLD_PER_TOWN}G/回合 · 回血+${nextRegen} · 維持1格）`,
     };
   }
 
   if (terrain.id === 'town' && state.villageOwners[key] === faction) {
+    const nextGold = getCastleGoldIncome(1);
+    const nextRegen = getBuildingRegenPerTurn('castle', 1);
     return {
       kind: 'town-to-castle',
       cost: TOWN_TO_CASTLE_COST,
-      label: `升級為城堡（${TOWN_TO_CASTLE_COST}G · 可招募單位）`,
+      label: `升級為城堡 Lv1（+${nextGold}G/回合 · 回血+${nextRegen} · 可召喚）`,
     };
   }
 
@@ -2422,21 +2444,18 @@ export function getBuildingUpgradeInfo(
     if (!info || info.level >= MAX_CASTLE_LEVEL) {
       return null;
     }
-    const expandCoord = findCastleExpansionHex(
-      state,
-      info.keepCoord,
-      info.cluster,
-      faction,
-    );
+    const nextLevel = info.level + 1;
     const cost = getCastleUpgradeCost(info.level);
+    const nextGold = getCastleGoldIncome(nextLevel);
+    const nextRegen = getBuildingRegenPerTurn('castle', nextLevel);
     return {
       kind: 'castle-expand',
       cost,
       currentLevel: info.level,
-      nextLevel: info.level + 1,
+      nextLevel,
       keepCoord: info.keepCoord,
-      expandCoord,
-      label: `升級城堡 Lv${info.level} → Lv${info.level + 1}（${cost}G · 主堡周圍 +1 格）`,
+      expandCoord: null,
+      label: `升級城堡 Lv${info.level} → Lv${nextLevel}（+${nextGold}G/回合 · 回血+${nextRegen} · 不擴張）`,
     };
   }
 
@@ -2471,18 +2490,22 @@ export function upgradeBuilding(
 
   if (info.kind === 'village-to-town') {
     const nextMap = cloneMapWithTile(state.map, coord, 'town');
+    const prevMax = getBuildingMaxHp('village');
+    const nextMax = getBuildingMaxHp('town');
+    const curHp = state.buildingHp?.[key] ?? prevMax;
+    const upgradedHp = Math.min(nextMax, curHp + (nextMax - prevMax));
     return {
       state: {
         ...state,
         map: nextMap,
         buildingHp: {
           ...(state.buildingHp ?? {}),
-          [key]: getBuildingMaxHp('town'),
+          [key]: upgradedHp,
         },
         gold: { ...state.gold, [faction]: nextGold },
         log: appendLog(
           state.log,
-          `🏘️ ${getSideLabel(state, faction)} 花費 ${info.cost}G 將村落 (${coord.col},${coord.row}) 升級為城鎮（+3G/回合、剩餘 ${nextGold}G）！`,
+          `🏘️ ${getSideLabel(state, faction)} 花費 ${info.cost}G 將村落 (${coord.col},${coord.row}) 升級為城鎮（+${GOLD_PER_TOWN}G/回合、回血 +${getBuildingRegenPerTurn('town')}/回合、剩餘 ${nextGold}G）！`,
         ),
       },
       upgraded: true,
@@ -2493,6 +2516,10 @@ export function upgradeBuilding(
     const nextMap = cloneMapWithTile(state.map, coord, 'castle');
     const nextVillageOwners = { ...state.villageOwners };
     delete nextVillageOwners[key];
+    const prevMax = getBuildingMaxHp('town');
+    const nextMax = getBuildingMaxHp('castle', 1);
+    const curHp = state.buildingHp?.[key] ?? prevMax;
+    const upgradedHp = Math.min(nextMax, curHp + (nextMax - prevMax));
     return {
       state: {
         ...state,
@@ -2502,12 +2529,12 @@ export function upgradeBuilding(
         castleLevels: { ...(state.castleLevels ?? {}), [key]: 1 },
         buildingHp: {
           ...(state.buildingHp ?? {}),
-          [key]: getBuildingMaxHp('castle'),
+          [key]: upgradedHp,
         },
         gold: { ...state.gold, [faction]: nextGold },
         log: appendLog(
           state.log,
-          `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城鎮 (${coord.col},${coord.row}) 升級為前線城堡（剩餘 ${nextGold}G）！`,
+          `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城鎮 (${coord.col},${coord.row}) 升級為前線城堡 Lv1（+${getCastleGoldIncome(1)}G/回合、回血 +${getBuildingRegenPerTurn('castle', 1)}/回合、剩餘 ${nextGold}G）！`,
         ),
       },
       upgraded: true,
@@ -2515,39 +2542,37 @@ export function upgradeBuilding(
     };
   }
 
-  // Castle Lv1..6 -> Lv2..7: expand +1 hex around the keep!
-  if (!info.keepCoord || !info.expandCoord || !info.nextLevel) {
-    return { state, upgraded: false, error: '主堡周圍已無可擴建空間' };
+  // Castle Lv1..6 -> Lv2..7: level up in place WITHOUT expanding tiles!
+  if (!info.keepCoord || !info.nextLevel) {
+    return { state, upgraded: false, error: '無法升級此城堡' };
   }
 
   const keepKey = hexKey(info.keepCoord);
-  const expandKey = hexKey(info.expandCoord);
-  const nextMap = cloneMapWithTile(state.map, info.expandCoord, 'castle');
+  const castleInfo = getCastleKeepAndLevel(state, info.keepCoord, faction);
+  const cluster = castleInfo?.cluster ?? [info.keepCoord];
+  const nextMaxHp = getBuildingMaxHp('castle', info.nextLevel);
+  const nextBuildingHp: Record<string, number> = { ...(state.buildingHp ?? {}) };
+  for (const hex of cluster) {
+    const hKey = hexKey(hex);
+    const prevHp = nextBuildingHp[hKey] ?? getBuildingMaxHp('castle', info.currentLevel ?? 1);
+    nextBuildingHp[hKey] = Math.min(nextMaxHp, prevHp + CASTLE_HP_PER_LEVEL);
+  }
 
   return {
-    state: refreshFogForState({
+    state: {
       ...state,
-      map: nextMap,
-      castleOwners: {
-        ...state.castleOwners,
-        [expandKey]: faction,
-      },
       castleLevels: {
         ...(state.castleLevels ?? {}),
         [keepKey]: info.nextLevel,
       },
-      buildingHp: {
-        ...(state.buildingHp ?? {}),
-        [expandKey]: getBuildingMaxHp('castle'),
-      },
+      buildingHp: nextBuildingHp,
       gold: { ...state.gold, [faction]: nextGold },
       log: appendLog(
         state.log,
-        `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將主堡 (${info.keepCoord.col},${info.keepCoord.row}) 升級至 Lv${info.nextLevel}，擴建城堡格 (${info.expandCoord.col},${info.expandCoord.row})（剩餘 ${nextGold}G）！`,
+        `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城堡 (${info.keepCoord.col},${info.keepCoord.row}) 升級至 Lv${info.nextLevel}（+${getCastleGoldIncome(info.nextLevel)}G/回合、血量上限 ${nextMaxHp}、回血 +${getBuildingRegenPerTurn('castle', info.nextLevel)}/回合，剩餘 ${nextGold}G）！`,
       ),
-    }),
+    },
     upgraded: true,
-    expandedCoord: info.expandCoord,
     nextLevel: info.nextLevel,
   };
 }
@@ -2571,7 +2596,7 @@ export function attackBuilding(
     attacker.faction !== state.activeFaction ||
     attacker.hasAttacked ||
     hexDistance(attacker.position, targetCoord) !== 1 ||
-    !isSiegeableBuilding(state, targetCoord)
+    !isSiegeableBuilding(state, targetCoord, attacker.faction)
   ) {
     return {
       state,
@@ -2606,7 +2631,9 @@ export function attackBuilding(
 
   const key = hexKey(targetCoord);
   const hpBefore = getBuildingHp(state, targetCoord);
-  const maxHp = getBuildingMaxHp(terrain.id);
+  const maxHp = getBuildingMaxHpAt(state, targetCoord);
+  const targetOwner = getBuildingOwner(state, targetCoord);
+  const ownerPrefix = targetOwner ? `${getSideLabel(state, targetOwner)}的` : '無主';
   const rng = injectedRng ?? createSeededRng(state.rngSeed);
 
   let remainingHp = hpBefore;
@@ -2638,11 +2665,11 @@ export function attackBuilding(
 
   if (breached) {
     newLogs.push(
-      `💥 ${attacker.name} 擊破了無主${terrain.name} (${targetCoord.col},${targetCoord.row})（-${totalDamage}，0/${maxHp} HP），現在可進駐佔領！`,
+      `💥 ${attacker.name} 擊破了${ownerPrefix}${terrain.name} (${targetCoord.col},${targetCoord.row})（-${totalDamage}，0/${maxHp} HP），現在可進駐佔領！`,
     );
   } else {
     newLogs.push(
-      `🧱 ${attacker.name}（${bestWeapon.name}）攻打無主${terrain.name} (${targetCoord.col},${targetCoord.row})，造成 ${totalDamage} 傷害（剩餘 ${remainingHp}/${maxHp} HP）。`,
+      `🧱 ${attacker.name}（${bestWeapon.name}）攻打${ownerPrefix}${terrain.name} (${targetCoord.col},${targetCoord.row})，造成 ${totalDamage} 傷害（剩餘 ${remainingHp}/${maxHp} HP）。`,
     );
   }
 
@@ -2685,6 +2712,7 @@ export const CARAVAN_TRADE_BASE_GOLD = 10;
 export const CARAVAN_TRADE_CROSS_FACTION_BONUS = 4;
 export const CARAVAN_TRADE_PARTNER_GOLD = 6;
 export const CARAVAN_TRADE_FRIENDLINESS_GAIN = 15;
+export const CARAVAN_TRADE_XP_GAIN = 6;
 export const CARAVAN_MIN_ROUTE_DISTANCE = 3;
 export const CARAVAN_MEDIATION_COST = 12;
 export const CARAVAN_MEDIATION_PARTNER_GOLD = 6;
@@ -2719,6 +2747,8 @@ export interface CaravanTradeResult {
   readonly goldEarned: number;
   readonly partnerGoldEarned: number;
   readonly friendlinessGain: number;
+  readonly xpGained?: number;
+  readonly leveledUp?: boolean;
   readonly nextFriendliness?: number;
   readonly error?: string;
 }
@@ -2999,15 +3029,35 @@ export function tradeWithCastle(
     nextFriendliness = adjusted.nextValue;
   }
 
+  let nextRoute = unit.caravanRoute;
+  if (nextRoute) {
+    const destAnchorKey = hexKey(
+      getCastleClusterAnchor(
+        state.map,
+        nextRoute.heading === 'to' ? nextRoute.toCastle : nextRoute.fromCastle,
+      ),
+    );
+    const tradedAnchorKey = hexKey(
+      getCastleClusterAnchor(state.map, option.targetCastleCoord),
+    );
+    if (destAnchorKey === tradedAnchorKey) {
+      nextRoute = {
+        ...nextRoute,
+        heading: nextRoute.heading === 'to' ? 'from' : 'to',
+      };
+    }
+  }
+
   const updatedBase: GameUnit = {
     ...unit,
     caravanOrigin: option.targetCastleCoord,
     caravanTradesCompleted: (unit.caravanTradesCompleted ?? 0) + 1,
+    ...(nextRoute ? { caravanRoute: nextRoute } : {}),
     movesLeft: 0,
     hasMoved: true,
     hasAttacked: true,
   };
-  const xpRes = applyXpAndLevelUp(updatedBase, 6);
+  const xpRes = applyXpAndLevelUp(updatedBase, CARAVAN_TRADE_XP_GAIN);
   const nextUnits = state.units.map((u) => (u.id === unit.id ? xpRes.unit : u));
 
   const newLogs: string[] = [];
@@ -3019,7 +3069,7 @@ export function tradeWithCastle(
       ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方主城分紅 +${option.partnerGoldEarned}G`
       : '（己方主城間商路往返）';
   newLogs.push(
-    `🐪 ${unit.name} 完成主城貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G${diplomacyNote}！`,
+    `🐪 ${unit.name} 完成主城貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G、商隊 +${CARAVAN_TRADE_XP_GAIN} XP${diplomacyNote}！`,
   );
 
   return {
@@ -3034,7 +3084,220 @@ export function tradeWithCastle(
     goldEarned: option.goldEarned,
     partnerGoldEarned: option.partnerGoldEarned,
     friendlinessGain: option.friendlinessGain,
+    xpGained: CARAVAN_TRADE_XP_GAIN,
+    leveledUp: xpRes.leveledUp,
     nextFriendliness,
+  };
+}
+
+/**
+ * 列出地圖上可供此科多獸商隊設定自動交易路線的目標城堡（距起點 >= 3 格且友好 >= 0 或己方城堡）。
+ */
+export function getCaravanRouteTargets(
+  state: GameState,
+  unit: GameUnit,
+): readonly CaravanRouteTarget[] {
+  if (!unit.isCaravan || unit.faction === 'creep' || unit.hp <= 0) {
+    return [];
+  }
+  const originCoord = unit.caravanOrigin ?? unit.position;
+  const originAnchorKey = hexKey(getCastleClusterAnchor(state.map, originCoord));
+  const actorRace = FACTION_PRESETS[state.factions[unit.faction]].raceId;
+  const seenAnchors = new Set<string>();
+  const targets: CaravanRouteTarget[] = [];
+
+  for (let col = 0; col < state.map.cols; col++) {
+    for (let row = 0; row < state.map.rows; row++) {
+      const coord = { col, row };
+      if (getTerrainAt(state.map, coord)?.id !== 'castle') continue;
+      const anchor = getCastleClusterAnchor(state.map, coord);
+      const anchorKey = hexKey(anchor);
+      if (seenAnchors.has(anchorKey) || anchorKey === originAnchorKey) continue;
+      seenAnchors.add(anchorKey);
+
+      const owner = state.castleOwners[anchorKey] ?? state.castleOwners[hexKey(coord)] ?? null;
+      if (!owner) continue;
+      const dist = hexDistance(originCoord, anchor);
+      if (dist < CARAVAN_MIN_ROUTE_DISTANCE) continue;
+
+      let friendliness = 0;
+      let crossBonus = 0;
+      if (owner !== unit.faction) {
+        const targetRace = FACTION_PRESETS[state.factions[owner]].raceId;
+        friendliness = getRacialFriendliness(actorRace, targetRace, state.racialHatred);
+        if (friendliness < 0) continue;
+        crossBonus = CARAVAN_TRADE_CROSS_FACTION_BONUS;
+      }
+
+      const rawGold =
+        CARAVAN_TRADE_BASE_GOLD +
+        Math.min(18, Math.floor(dist * 1.1)) +
+        crossBonus;
+      const estimatedGold =
+        actorRace === 'goblin' ? Math.round(rawGold * 1.2) : rawGold;
+      const label =
+        owner === unit.faction
+          ? `己方城堡 (${anchor.col},${anchor.row})`
+          : `${getSideLabel(state, owner)}城堡 (${anchor.col},${anchor.row})`;
+
+      targets.push({
+        castleCoord: anchor,
+        owner,
+        label,
+        distance: dist,
+        friendliness,
+        estimatedGold,
+      });
+    }
+  }
+
+  return targets.sort((a, b) => b.estimatedGold - a.estimatedGold || a.distance - b.distance);
+}
+
+/**
+ * 推進單一科多獸商隊沿其自動交易路線移動並在抵達目標主城時自動交易。
+ */
+export function advanceCaravanAlongRoute(
+  state: GameState,
+  unitId: string,
+): GameState {
+  if (state.winner !== null) return state;
+  let current = state;
+  const unit = current.units.find((u) => u.id === unitId);
+  if (
+    !unit ||
+    !unit.isCaravan ||
+    !unit.caravanRoute ||
+    unit.hp <= 0 ||
+    unit.faction !== current.activeFaction ||
+    unit.hasAttacked
+  ) {
+    return current;
+  }
+
+  const route = unit.caravanRoute;
+  const targetCoord = route.heading === 'to' ? route.toCastle : route.fromCastle;
+  const targetAnchorKey = hexKey(getCastleClusterAnchor(current.map, targetCoord));
+
+  const tryTradeAtTarget = (st: GameState): { state: GameState; traded: boolean } => {
+    const u = st.units.find((x) => x.id === unitId);
+    if (!u || !u.isCaravan || u.hasAttacked) return { state: st, traded: false };
+    const opt = getCaravanTradeOptions(st, u).find(
+      (o) =>
+        o.canTrade &&
+        hexKey(getCastleClusterAnchor(st.map, o.targetCastleCoord)) === targetAnchorKey,
+    );
+    if (!opt) return { state: st, traded: false };
+    const res = tradeWithCastle(st, unitId, opt.targetCastleCoord);
+    return { state: res.state, traded: res.traded };
+  };
+
+  // 若已在目標主城旁，直接完成交易並折返
+  const immediate = tryTradeAtTarget(current);
+  if (immediate.traded) {
+    return immediate.state;
+  }
+
+  if (unit.movesLeft <= 0) {
+    return current;
+  }
+
+  const reach = computeReachableForUnit(current, unit);
+  const curDist = hexDistance(unit.position, targetCoord);
+  let bestHex: OffsetCoord | null = null;
+  let bestDist = curDist;
+
+  for (const node of reach.reachable.values()) {
+    if (hexEquals(node.coord, unit.position)) continue;
+    const d = hexDistance(node.coord, targetCoord);
+    if (d < bestDist) {
+      bestDist = d;
+      bestHex = node.coord;
+    }
+  }
+
+  if (bestHex) {
+    const moved = moveUnit(current, unitId, bestHex);
+    if (moved.moved) {
+      current = moved.state;
+      const afterMove = tryTradeAtTarget(current);
+      if (afterMove.traded) {
+        return afterMove.state;
+      }
+    }
+  }
+
+  return current;
+}
+
+/**
+ * 為科多獸商隊設定起點城堡 ⇄ 目標城堡自動往返交易路線；若本回合仍有移動力會立即啟程。
+ */
+export function setCaravanTradeRoute(
+  state: GameState,
+  unitId: string,
+  toCastle: OffsetCoord,
+): GameState {
+  if (state.winner !== null) return state;
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !unit.isCaravan || unit.hp <= 0 || unit.faction === 'creep') {
+    return state;
+  }
+
+  const fromCastle = getCastleClusterAnchor(
+    state.map,
+    unit.caravanOrigin ?? unit.position,
+  );
+  const destCastle = getCastleClusterAnchor(state.map, toCastle);
+  if (hexKey(fromCastle) === hexKey(destCastle)) {
+    return state;
+  }
+
+  const nextUnits = state.units.map((u) =>
+    u.id === unitId
+      ? {
+          ...u,
+          caravanOrigin: fromCastle,
+          caravanRoute: {
+            fromCastle,
+            toCastle: destCastle,
+            heading: 'to' as const,
+          },
+        }
+      : u,
+  );
+
+  const nextState: GameState = {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🗺️ ${unit.name} 已設定自動交易路線：(${fromCastle.col},${fromCastle.row}) ⇄ (${destCastle.col},${destCastle.row})（每回合自動往返貿易並獲得 +${CARAVAN_TRADE_XP_GAIN} XP）！`,
+    ),
+  };
+
+  if (unit.faction === state.activeFaction && !unit.hasAttacked && unit.movesLeft > 0) {
+    return advanceCaravanAlongRoute(nextState, unitId);
+  }
+  return nextState;
+}
+
+export function clearCaravanTradeRoute(
+  state: GameState,
+  unitId: string,
+): GameState {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !unit.caravanRoute) return state;
+  const nextUnits = state.units.map((u) => {
+    if (u.id !== unitId) return u;
+    const rest = { ...u };
+    delete (rest as { caravanRoute?: CaravanTradeRoute }).caravanRoute;
+    return rest;
+  });
+  return {
+    ...state,
+    units: nextUnits,
+    log: appendLog(state.log, `🛑 ${unit.name} 已取消自動交易路線。`),
   };
 }
 
@@ -3499,9 +3762,18 @@ export function moveUnit(
     );
   }
 
+  const capturedLevel =
+    capturedCastle ? getBuildingLevelAt(state, target) : 1;
+  const capturedInitialHp =
+    (capturedVillage || capturedCastle || capturedMercCamp) && terrain
+      ? Math.min(
+          getBuildingMaxHp(terrain.id, capturedLevel),
+          Math.max(1, getBuildingRegenPerTurn(terrain.id, capturedLevel)),
+        )
+      : 0;
   const nextBuildingHp =
     (capturedVillage || capturedCastle || capturedMercCamp) && terrain && state.buildingHp
-      ? { ...state.buildingHp, [destKey]: getBuildingMaxHp(terrain.id) }
+      ? { ...state.buildingHp, [destKey]: capturedInitialHp }
       : state.buildingHp;
 
   const newEntries: string[] = [];
@@ -4199,6 +4471,37 @@ export function endTurn(state: GameState): GameState {
     `第 ${nextTurn} 回合（${TIME_OF_DAY_LABELS[nextTimeOfDay]}）— 輪到 ${nextSideLabel} 行動。`,
   );
 
+  // Regenerate HP for damaged buildings owned by nextFaction (higher tier = faster regen)
+  let nextBuildingHp = state.buildingHp;
+  if (state.buildingHp) {
+    let regeneratedCount = 0;
+    const updatedBuildingHp: Record<string, number> = { ...state.buildingHp };
+    const regenStateView: GameState = {
+      ...state,
+      villageOwners: nextVillageOwners,
+    };
+    for (const [bKey, curHp] of Object.entries(state.buildingHp)) {
+      const [colStr, rowStr] = bKey.split(',');
+      const bCoord = { col: Number(colStr), row: Number(rowStr) };
+      const owner = getBuildingOwner(regenStateView, bCoord);
+      if (owner !== nextFaction) {
+        continue;
+      }
+      const maxHp = getBuildingMaxHpAt(regenStateView, bCoord);
+      if (maxHp <= 0 || curHp >= maxHp) {
+        continue;
+      }
+      const regen = getBuildingRegenAt(regenStateView, bCoord);
+      if (regen > 0) {
+        updatedBuildingHp[bKey] = Math.min(maxHp, curHp + regen);
+        regeneratedCount++;
+      }
+    }
+    if (regeneratedCount > 0) {
+      nextBuildingHp = updatedBuildingHp;
+    }
+  }
+
   const afterPlayerTurn: GameState = refreshFogForState({
     ...state,
     units: finalTurnUnits,
@@ -4206,6 +4509,7 @@ export function endTurn(state: GameState): GameState {
     activeFaction: nextFaction,
     timeOfDay: nextTimeOfDay,
     villageOwners: nextVillageOwners,
+    ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
     gold: {
       ...state.gold,
       [nextFaction]: nextGoldValue,
@@ -4213,7 +4517,21 @@ export function endTurn(state: GameState): GameState {
     log: appendLog(state.log, ...newLogs),
   });
 
-  return advancesTurn ? refreshFogForState(runCreepPhase(afterPlayerTurn)) : afterPlayerTurn;
+  let nextState = advancesTurn
+    ? refreshFogForState(runCreepPhase(afterPlayerTurn))
+    : afterPlayerTurn;
+
+  // 自動推進已設定交易路線的科多獸商隊
+  if (nextState.winner === null) {
+    const routedCaravanIds = nextState.units
+      .filter((u) => u.faction === nextFaction && u.hp > 0 && u.isCaravan && u.caravanRoute)
+      .map((u) => u.id);
+    for (const cid of routedCaravanIds) {
+      nextState = advanceCaravanAlongRoute(nextState, cid);
+    }
+  }
+
+  return nextState;
 }
 
 /**

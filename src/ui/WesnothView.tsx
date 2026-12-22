@@ -81,11 +81,14 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  CARAVAN_TRADE_XP_GAIN,
+  clearCaravanTradeRoute,
   getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getActiveSides,
   getBuildingHp,
   getBuildingUpgradeInfo,
+  getCaravanRouteTargets,
   getCaravanTradeOptions,
   getFactionIncome,
   getMercCampBranch,
@@ -108,6 +111,7 @@ import {
   moveUnit,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  setCaravanTradeRoute,
   subjugateCreep,
   toggleFogOfWar,
   tradeWithCastle,
@@ -1212,8 +1216,7 @@ const WesnothView: React.FC = () => {
     }
 
     const updateSize = () => {
-      const rect = container.getBoundingClientRect();
-      const width = Math.max(320, Math.floor(rect.width));
+      const width = Math.max(320, Math.floor(container.clientWidth));
       const screenTarget = Math.round(
         window.innerHeight * (document.fullscreenElement ? 0.84 : 0.76),
       );
@@ -1685,6 +1688,23 @@ const WesnothView: React.FC = () => {
       );
     } else if (res.error) {
       setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleSetCaravanRoute = (unitId: string, toCastle: OffsetCoord) => {
+    const next = setCaravanTradeRoute(gameState, unitId, toCastle);
+    if (next !== gameState) {
+      playSoundEffect('move', soundEnabled);
+      setHistory((prev) => commitState(prev, next));
+      setSaveNotice(`🗺️ 已設定商隊自動交易路線（每次交易 +${CARAVAN_TRADE_XP_GAIN} XP）！`);
+    }
+  };
+
+  const handleClearCaravanRoute = (unitId: string) => {
+    const next = clearCaravanTradeRoute(gameState, unitId);
+    if (next !== gameState) {
+      setHistory((prev) => commitState(prev, next));
+      setSaveNotice('🛑 已取消商隊自動交易路線。');
     }
   };
 
@@ -2309,12 +2329,15 @@ const WesnothView: React.FC = () => {
               gameState.activeFaction,
             );
             if (!upg) return null;
-            const canAfford = activeGold >= upg.cost && (upg.kind !== 'castle-expand' || Boolean(upg.expandCoord));
+            const canAfford = activeGold >= upg.cost;
+            const canRecruitHere = recruitableCastleKeys.has(
+              hexKey(selectedBuildingCoord),
+            );
             return (
               <div className="mb-4 px-4 py-3 rounded-xl bg-amber-950/35 border border-amber-400/45 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
                   <span className="font-bold text-amber-200">
-                    🏗️ 建築升級 ({selectedBuildingCoord.col},{selectedBuildingCoord.row})：
+                    🏗️ 建築操作 ({selectedBuildingCoord.col},{selectedBuildingCoord.row})：
                   </span>
                   <span className="text-slate-200 ml-1">{upg.label}</span>
                   <span className="text-slate-400 font-mono ml-2">
@@ -2322,6 +2345,19 @@ const WesnothView: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
+                  {canRecruitHere && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const coord = selectedBuildingCoord;
+                        setSelectedBuildingCoord(null);
+                        setRecruitCastle(coord);
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors"
+                    >
+                      🏰 召喚單位
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={!canAfford}
@@ -2435,15 +2471,45 @@ const WesnothView: React.FC = () => {
           selectedUnit.isCaravan &&
           !selectedUnit.hasAttacked && (
             <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-950/55 border border-amber-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="text-amber-100">
-                <span className="font-bold text-amber-300">
-                  🐪 科多獸商隊（貿易／外交協調）
-                </span>
-                <span className="ml-2 text-slate-200">
-                  {selectedCaravanTradeOptions.length > 0
-                    ? `已抵達目標主城旁（出發起點 ${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}，已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）！`
-                    : `目前起點 (${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}) · 移動至其他主城旁：友好 ≥ 0 可直接貿易賺金增友，友好 < 0 可付金幣外交協調（已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）。`}
-                </span>
+              <div className="text-amber-100 space-y-1">
+                <div>
+                  <span className="font-bold text-amber-300">
+                    🐪 科多獸商隊（貿易 +{CARAVAN_TRADE_XP_GAIN} XP／自動商路／外交協調）
+                  </span>
+                  <span className="ml-2 text-slate-200">
+                    {selectedCaravanTradeOptions.length > 0
+                      ? `已抵達目標主城旁（起點 ${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}，已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）！`
+                      : `起點 (${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}) · 已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟${selectedUnit.caravanRoute ? ` · 🗺️ 自動路線 (${selectedUnit.caravanRoute.fromCastle.col},${selectedUnit.caravanRoute.fromCastle.row}) ⇄ (${selectedUnit.caravanRoute.toCastle.col},${selectedUnit.caravanRoute.toCastle.row})` : ''}`}
+                  </span>
+                </div>
+                {(() => {
+                  const routeTargets = getCaravanRouteTargets(gameState, selectedUnit);
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {routeTargets.slice(0, 4).map((rt) => (
+                        <button
+                          key={`route-${rt.castleCoord.col},${rt.castleCoord.row}`}
+                          type="button"
+                          onClick={() =>
+                            handleSetCaravanRoute(selectedUnit.id, rt.castleCoord)
+                          }
+                          className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/40 font-semibold transition-colors"
+                        >
+                          🗺️ 設路線 → {rt.label}（約+{rt.estimatedGold}G）
+                        </button>
+                      ))}
+                      {selectedUnit.caravanRoute && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearCaravanRoute(selectedUnit.id)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 font-semibold"
+                        >
+                          ✖ 取消路線
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               {selectedCaravanTradeOptions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -2704,10 +2770,10 @@ const WesnothView: React.FC = () => {
           ))}
         </div>
 
-        {/* Canvas Container with Manual Zoom & Pan Controls */}
+        {/* Frameless Canvas Container with Manual Zoom & Pan Controls */}
         <div
           ref={containerRef}
-          className="relative w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-950 flex justify-center"
+          className="relative w-full overflow-hidden bg-slate-950"
         >
           <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-sm">
             <span className="hidden sm:inline text-slate-400 mr-1">
@@ -2781,7 +2847,7 @@ const WesnothView: React.FC = () => {
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
             onClick={handleClick}
-            className="block cursor-pointer select-none"
+            className="block w-full max-w-full cursor-pointer select-none"
             aria-label="魔獸六角戰棋戰場地圖"
           />
           {inspectedTarget &&
@@ -2817,6 +2883,9 @@ const WesnothView: React.FC = () => {
                   setActiveMercCamp(coord);
                 }}
                 onUpgradeBuilding={handleUpgradeBuilding}
+                onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
+                onSetCaravanRoute={handleSetCaravanRoute}
+                onClearCaravanRoute={handleClearCaravanRoute}
                 onClose={() => setInspectedTarget(null)}
               />
             )}
@@ -2828,6 +2897,7 @@ const WesnothView: React.FC = () => {
           selectedUnitId={selectedUnitId}
           isAiTurn={isAiTurn}
           fogView={fogView}
+          recruitableCastleKeys={recruitableCastleKeys}
           onSelectUnit={(unitId) => {
             const willSelect = selectedUnitId !== unitId;
             setSelectedUnitId(willSelect ? unitId : null);
@@ -2838,6 +2908,13 @@ const WesnothView: React.FC = () => {
             setSelectedBuildingCoord(coord);
             setInspectedTarget({ kind: 'building', coord });
           }}
+          onUpgradeBuilding={handleUpgradeBuilding}
+          onOpenRecruit={(coord) => {
+            setSelectedBuildingCoord(null);
+            setActiveMercCamp(null);
+            setRecruitCastle(coord);
+          }}
+          onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
         />
 
         {/* Compact Battle Log */}

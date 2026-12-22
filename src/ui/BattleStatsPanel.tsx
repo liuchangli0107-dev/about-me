@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { RACES } from '../core/factions';
 import { isUnitVisibleUnderFog, type FactionFogView } from '../core/fog';
 import { hexKey, type OffsetCoord } from '../core/hex';
@@ -8,9 +8,16 @@ import {
   GOLD_PER_TOWN,
   GOLD_PER_VILLAGE,
   getActiveSides,
+  getBuildingHp,
+  getBuildingMaxHpAt,
+  getBuildingRegenAt,
+  getBuildingUpgradeInfo,
+  getCastleGoldIncome,
   getCastleKeepAndLevel,
   getFactionIncome,
+  getPromotionCost,
   getSideLabel,
+  getUnitPromotionOptions,
   type FallenUnitRecord,
   type GameState,
   type GameUnit,
@@ -21,8 +28,12 @@ interface BattleStatsPanelProps {
   readonly selectedUnitId: string | null;
   readonly isAiTurn: boolean;
   readonly fogView?: FactionFogView;
+  readonly recruitableCastleKeys?: ReadonlySet<string>;
   readonly onSelectUnit: (unitId: string) => void;
   readonly onSelectBuilding?: (coord: OffsetCoord) => void;
+  readonly onUpgradeBuilding?: (coord: OffsetCoord) => void;
+  readonly onOpenRecruit?: (coord: OffsetCoord) => void;
+  readonly onPromoteUnit?: (unitId: string) => void;
 }
 
 function hasSupportAbility(unit: GameUnit): boolean {
@@ -43,9 +54,14 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   selectedUnitId,
   isAiTurn,
   fogView,
+  recruitableCastleKeys,
   onSelectUnit,
   onSelectBuilding,
+  onUpgradeBuilding,
+  onOpenRecruit,
+  onPromoteUnit,
 }) => {
+  const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const SIDE_THEMES: Readonly<
     Record<
       PlayableFactionId,
@@ -173,19 +189,41 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
           </div>
         </div>
 
+        {/* Gold Economy Bar */}
+        {!isFogHiddenSide && (
+          <div className="px-3.5 py-2 bg-amber-950/25 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <div className="flex items-center gap-2">
+              <span className="text-amber-300 font-bold text-xs">
+                🪙 金幣：{gold}G
+              </span>
+              <span
+                className={
+                  income.netIncome >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                }
+              >
+                （每回合 {income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}G）
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-400">
+              基礎 +{income.baseIncome} · 城堡 +{income.castleIncome} · 城鎮 +{income.townIncome} · 村落 +{income.villageIncome}
+              {income.mercUpkeep > 0 ? ` · 傭兵維持 -${income.mercUpkeep}` : ''}
+            </div>
+          </div>
+        )}
+
         {/* Owned Buildings Summary */}
         <div className="p-3 border-b border-slate-800/80">
           <div className="text-[11px] font-semibold text-amber-300/90 mb-2 flex items-center justify-between">
             <span>🏗️ 已佔領建築（{totalOwnedBuildingHexes} 格）</span>
-            {canPickUnit && onSelectBuilding && totalOwnedBuildingHexes > 0 && (
+            {canPickUnit && totalOwnedBuildingHexes > 0 && (
               <span className="text-[10px] text-slate-400 font-normal">
-                點擊建築可快速升級
+                可直接升級或召喚單位
               </span>
             )}
           </div>
           <div className="grid grid-cols-3 gap-2 mb-2 text-[11px] font-mono">
             <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
-              <div className="text-[10px] text-slate-400 font-sans">🏰 城堡 (每級+2G)</div>
+              <div className="text-[10px] text-slate-400 font-sans">🏰 城堡 (Lv1起+6G)</div>
               <div className="text-slate-100 font-bold">
                 {castleSummaries.length} 座 / {castleHexes.length} 格 (+{income.castleIncome}G)
               </div>
@@ -205,39 +243,129 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
           </div>
           {totalOwnedBuildingHexes > 0 && (
             <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
-              {castleSummaries.map((c) => (
-                <button
-                  key={`c-${hexKey(c.keepCoord)}`}
-                  type="button"
-                  disabled={!canPickUnit || !onSelectBuilding}
-                  onClick={() => onSelectBuilding?.(c.keepCoord)}
-                  className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 hover:bg-amber-500/25 disabled:cursor-default disabled:hover:bg-amber-500/15"
-                >
-                  🏰 Lv{c.level}·{c.hexCount}格 ({c.keepCoord.col},{c.keepCoord.row})
-                </button>
-              ))}
-              {townHexes.map((t) => (
-                <button
-                  key={`t-${hexKey(t)}`}
-                  type="button"
-                  disabled={!canPickUnit || !onSelectBuilding}
-                  onClick={() => onSelectBuilding?.(t)}
-                  className="px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-200 border border-yellow-500/30 hover:bg-yellow-500/20 disabled:cursor-default disabled:hover:bg-yellow-500/10"
-                >
-                  🏘️ ({t.col},{t.row})
-                </button>
-              ))}
-              {villageHexes.map((v) => (
-                <button
-                  key={`v-${hexKey(v)}`}
-                  type="button"
-                  disabled={!canPickUnit || !onSelectBuilding}
-                  onClick={() => onSelectBuilding?.(v)}
-                  className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-200 border border-emerald-500/30 hover:bg-emerald-500/20 disabled:cursor-default disabled:hover:bg-emerald-500/10"
-                >
-                  🏡 ({v.col},{v.row})
-                </button>
-              ))}
+              {castleSummaries.map((c) => {
+                const upg = canPickUnit
+                  ? getBuildingUpgradeInfo(state, c.keepCoord, side)
+                  : null;
+                const canAfford = upg ? gold >= upg.cost : false;
+                const canRecruit =
+                  canPickUnit &&
+                  Boolean(
+                    onOpenRecruit &&
+                      recruitableCastleKeys?.has(hexKey(c.keepCoord)),
+                  );
+                const hp = getBuildingHp(state, c.keepCoord);
+                const maxHp = getBuildingMaxHpAt(state, c.keepCoord);
+                const regen = getBuildingRegenAt(state, c.keepCoord);
+                return (
+                  <div
+                    key={`c-${hexKey(c.keepCoord)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30"
+                  >
+                    <button
+                      type="button"
+                      disabled={!canPickUnit || !onSelectBuilding}
+                      onClick={() => onSelectBuilding?.(c.keepCoord)}
+                      title={`血量 ${hp}/${maxHp}（每回合+${regen}）· 產金 +${getCastleGoldIncome(c.level)}G`}
+                      className="hover:underline disabled:no-underline disabled:cursor-default"
+                    >
+                      🏰 Lv{c.level} ({c.keepCoord.col},{c.keepCoord.row}) ♥{hp}/{maxHp}
+                    </button>
+                    {canRecruit && onOpenRecruit && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRecruit(c.keepCoord)}
+                        className="px-1.5 py-0.2 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-sans font-bold"
+                      >
+                        召喚
+                      </button>
+                    )}
+                    {upg && onUpgradeBuilding && (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        title={upg.label}
+                        onClick={() => onUpgradeBuilding(c.keepCoord)}
+                        className="px-1.5 py-0.2 rounded bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-sans font-bold"
+                      >
+                        升級 {upg.cost}G
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {townHexes.map((t) => {
+                const upg = canPickUnit
+                  ? getBuildingUpgradeInfo(state, t, side)
+                  : null;
+                const canAfford = upg ? gold >= upg.cost : false;
+                const hp = getBuildingHp(state, t);
+                const maxHp = getBuildingMaxHpAt(state, t);
+                const regen = getBuildingRegenAt(state, t);
+                return (
+                  <div
+                    key={`t-${hexKey(t)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-200 border border-yellow-500/30"
+                  >
+                    <button
+                      type="button"
+                      disabled={!canPickUnit || !onSelectBuilding}
+                      onClick={() => onSelectBuilding?.(t)}
+                      title={`血量 ${hp}/${maxHp}（每回合+${regen}）· 產金 +${GOLD_PER_TOWN}G`}
+                      className="hover:underline disabled:no-underline disabled:cursor-default"
+                    >
+                      🏘️ ({t.col},{t.row}) ♥{hp}/{maxHp}
+                    </button>
+                    {upg && onUpgradeBuilding && (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        title={upg.label}
+                        onClick={() => onUpgradeBuilding(t)}
+                        className="px-1.5 py-0.2 rounded bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-sans font-bold"
+                      >
+                        升級 {upg.cost}G
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {villageHexes.map((v) => {
+                const upg = canPickUnit
+                  ? getBuildingUpgradeInfo(state, v, side)
+                  : null;
+                const canAfford = upg ? gold >= upg.cost : false;
+                const hp = getBuildingHp(state, v);
+                const maxHp = getBuildingMaxHpAt(state, v);
+                const regen = getBuildingRegenAt(state, v);
+                return (
+                  <div
+                    key={`v-${hexKey(v)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-200 border border-emerald-500/30"
+                  >
+                    <button
+                      type="button"
+                      disabled={!canPickUnit || !onSelectBuilding}
+                      onClick={() => onSelectBuilding?.(v)}
+                      title={`血量 ${hp}/${maxHp}（每回合+${regen}）· 產金 +${GOLD_PER_VILLAGE}G`}
+                      className="hover:underline disabled:no-underline disabled:cursor-default"
+                    >
+                      🏡 ({v.col},{v.row}) ♥{hp}/{maxHp}
+                    </button>
+                    {upg && onUpgradeBuilding && (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        title={upg.label}
+                        onClick={() => onUpgradeBuilding(v)}
+                        className="px-1.5 py-0.2 rounded bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-sans font-bold"
+                      >
+                        升級 {upg.cost}G
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -322,12 +450,32 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                               ⛺-{u.upkeepPerTurn ?? 0}G
                             </span>
                           )}
-                          {u.stackedSkills && u.stackedSkills.length > 0 && (
-                            <span className="ml-1 px-1 py-0.2 rounded bg-violet-950 text-violet-300 border border-violet-500/40 text-[9px]">
-                              +{u.stackedSkills.length}技
-                            </span>
-                          )}
-                        </td>
+                            {u.stackedSkills && u.stackedSkills.length > 0 && (
+                              <span className="ml-1 px-1 py-0.2 rounded bg-violet-950 text-violet-300 border border-violet-500/40 text-[9px]">
+                                +{u.stackedSkills.length}技
+                              </span>
+                            )}
+                            {canPickUnit &&
+                              onPromoteUnit &&
+                              getUnitPromotionOptions(u).length > 0 && (() => {
+                                const promoCost = getPromotionCost(u);
+                                const canAffordPromo = gold >= promoCost;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={!canAffordPromo}
+                                    title={`花費 ${promoCost}G 轉職升級`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onPromoteUnit(u.id);
+                                    }}
+                                    className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-[10px] font-bold"
+                                  >
+                                    ⬆️ 升級 {promoCost}G
+                                  </button>
+                                );
+                              })()}
+                          </td>
                         <td className="py-1.5 px-1.5 whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             {u.poisoned && (
@@ -468,17 +616,49 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
 
   return (
     <div className="mt-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-        <h3 className="text-xs font-bold text-slate-300">
-          📊 各方戰況統計（{activeSides.length}人 · 建築 / 存活單位 / 陣亡單位）
-        </h3>
-        <span className="text-[11px] font-mono text-slate-400">
-          總存活 {state.units.length} · 總陣亡 {state.fallenUnits.length} · 已佔建築 {totalOwnedBuildings}/{totalMapBuildings} 格（無主 {unownedBuildings}）
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
+        <button
+          type="button"
+          onClick={() => setIsExpanded((prev) => !prev)}
+          aria-expanded={isExpanded}
+          className="inline-flex items-center gap-2 text-xs font-bold text-slate-200 hover:text-sky-300 transition-colors"
+        >
+          <span className="inline-block w-4 text-center text-sky-400">
+            {isExpanded ? '▾' : '▸'}
+          </span>
+          <span>
+            📊 各方戰況統計（{activeSides.length}人 · 金幣 / 建築 / 存活單位 / 陣亡單位）
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-normal text-slate-300">
+            {isExpanded ? '收合' : '展開'}
+          </span>
+        </button>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+          {activeSides.map((side) => {
+            const hidden = Boolean(fogView?.enabled && side !== fogView.viewerFaction);
+            const inc = getFactionIncome(state, side);
+            return (
+              <span
+                key={`gold-pill-${side}`}
+                className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/30 text-amber-200"
+              >
+                {getSideLabel(state, side)}:{' '}
+                {hidden
+                  ? '🌫️'
+                  : `🪙${state.gold[side]}G (${inc.netIncome >= 0 ? `+${inc.netIncome}` : inc.netIncome})`}
+              </span>
+            );
+          })}
+          <span>
+            存活 {state.units.length} · 陣亡 {state.fallenUnits.length} · 建築 {totalOwnedBuildings}/{totalMapBuildings}（無主 {unownedBuildings}）
+          </span>
+        </div>
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {activeSides.map((side) => renderSideTable(side))}
-      </div>
+      {isExpanded && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {activeSides.map((side) => renderSideTable(side))}
+        </div>
+      )}
     </div>
   );
 };
