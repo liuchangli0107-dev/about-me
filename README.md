@@ -29,12 +29,8 @@
 - 透過 [LocalDnsMonitorPath.php](api-backend/app/Support/LocalDnsMonitorPath.php) 動態展開 `~`／同層目錄，直接共享讀寫 `~/dns-monitor/dns_monitor.db`（SQLite WAL 模式，無寫死帳號路徑，支援多台 Mac 同步）。
 - 視覺化控制：全域總開關、Telegram 超時通知開關、群組開關 Toggle、三種模式切換（`自動計時` / `立即封鎖` / `今日放行`）、當日快速加時（`+10 / +30 / +60 / -15 / 歸零`）、規則 CRUD 與 `active_block.hosts` 預覽，變更後即時觸發 `quota_enforcer.py` 生效。
 
-### 5. 魔獸世界紀元六角戰棋（`六角戰棋` / Wesnoth Web）
+### 5. 六角戰棋（`六角戰棋` / Wesnoth Web）
 - **架構分離**：純 TypeScript 遊戲核心位於 `src/core/`（零 DOM／`localStorage` 相依，完整以 Vitest 驗證），HTML5 Canvas 2D 渲染位於 `src/renderer/`，介面以 `React.lazy` 懶加載。
-- **遊戲特色**：
-  - 聯盟 8／部落 8／中立 5 共 **21 大可玩種族**（含半龍人與食人魔）、兵種最高 Lv9 與 Lv5 金幣轉職（24 支專精＋雙頭食人魔隨機 3 技能）、**27 位不可轉職 Lv99 英雄**（含 4 位混血英雄與特殊野怪英雄「巨龍」）。
-  - **8 大中立傭兵營地**（20 種傭兵與種族守衛）、不可佔領野怪巢穴與領域擴張、好感度／仇恨外交與商隊貿易路線。
-  - **14 種戰術地形**、**12 張地圖預設**（支援 2～21 人混戰，含 56×38 21 城全族大戰）、建築血量／回復與升級、戰爭迷霧、自訂地圖編輯器、動畫與 Web Audio 音效、按鈕縮放與右鍵平移、會員雲端存讀檔（`/api/wesnoth/saves`）。
 
 ---
 
