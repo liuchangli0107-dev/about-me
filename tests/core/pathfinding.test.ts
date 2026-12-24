@@ -54,10 +54,10 @@ describe('Terrain definitions and map helpers', () => {
     expect(getHitChanceFromDefense(TERRAINS.river.defense)).toBe(80);
   });
 
-  it('builds a 26x16 Stage 2 test map containing all 11 classic-river terrains', () => {
+  it('builds a 52x34 Stage 2 test map containing all 11 classic-river terrains', () => {
     const map = createStage2TestMap();
-    expect(map.cols).toBe(26);
-    expect(map.rows).toBe(16);
+    expect(map.cols).toBe(52);
+    expect(map.rows).toBe(34);
 
     const seen = new Set<TerrainId>();
     for (let col = 0; col < map.cols; col++) {

@@ -14,11 +14,7 @@ import {
   type Weapon,
 } from '../core/combat';
 import {
-  FACTION_PRESETS,
-  IRRECONCILABLE_FEUD,
   RACES,
-  getFriendlinessStatusLabel,
-  getRacialFriendliness,
   getUnitMoveCost,
   getUnitTerrainDefense,
   type FactionPresetId,
@@ -34,6 +30,7 @@ import {
   hexDistance,
   hexEquals,
   hexKey,
+  hexToPixel,
   type OffsetCoord,
 } from '../core/hex';
 import {
@@ -42,7 +39,6 @@ import {
   MAP_PRESET_IDS,
   TERRAINS,
   getBuildingMaxHp,
-  getHitChanceFromDefense,
   getMapMaxPlayers,
   getTerrainAt,
   isBuildingTerrain,
@@ -66,7 +62,6 @@ import {
 import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
-  MAX_UNIT_LEVEL,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
   PROMOTION_LEVEL,
@@ -95,7 +90,6 @@ import {
   getMercCampOwner,
   getMercCampSpawnHexes,
   getMercHatred,
-  getMercHatredStatusLabel,
   getMercenaryUnitCombatHatredBonus,
   getMinRecruitCost,
   getPromotionCost,
@@ -174,7 +168,6 @@ const DEFAULT_CAMERA_VIEW = {
   panX: 0,
   panY: 0,
 } as const;
-const CANVAS_MAX_HEIGHT = 960;
 
 interface PendingCombat {
   readonly attackerId: string;
@@ -182,7 +175,11 @@ interface PendingCombat {
   readonly weaponId: string;
 }
 
-const WesnothView: React.FC = () => {
+interface WesnothViewProps {
+  readonly onExitToHome?: () => void;
+}
+
+const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const { user, token, isBootstrapping, logout } = useAuth();
   const isUnlocked = Boolean(
     user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),
@@ -206,6 +203,10 @@ const WesnothView: React.FC = () => {
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
   const [showMapEditorModal, setShowMapEditorModal] = useState<boolean>(false);
+  const [showGameMenu, setShowGameMenu] = useState<boolean>(false);
+  const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
+  const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
+  const [showCoordinates, setShowCoordinates] = useState<boolean>(false);
   const [promotingUnitId, setPromotingUnitId] = useState<string | null>(null);
   const [cameraView, setCameraView] = useState<{
     readonly zoomScale: number;
@@ -1091,6 +1092,37 @@ const WesnothView: React.FC = () => {
     return getCaravanTradeOptions(gameState, selectedUnit);
   }, [gameState, selectedUnit, isAiTurn]);
 
+  const centerCameraOnCoord = useCallback(
+    (coord: OffsetCoord) => {
+      setCameraView((prev) => {
+        const dpr = window.devicePixelRatio || 1;
+        const baseCam = createFittedCamera(
+          gameState.map,
+          BASE_HEX_SIZE,
+          viewport.width,
+          viewport.height,
+          dpr,
+          20,
+        );
+        const worldPt = hexToPixel(coord, BASE_HEX_SIZE);
+        const scale = prev.zoomScale;
+        const targetZoom = baseCam.zoom * scale;
+        const cx = viewport.width / 2;
+        const cy = viewport.height / 2;
+        const baseOffsetX = cx - (cx - baseCam.offsetX) * scale;
+        const baseOffsetY = cy - (cy - baseCam.offsetY) * scale;
+        const desiredOffsetX = cx - worldPt.x * targetZoom;
+        const desiredOffsetY = cy - worldPt.y * targetZoom;
+        return {
+          ...prev,
+          panX: Math.round(desiredOffsetX - baseOffsetX),
+          panY: Math.round(desiredOffsetY - baseOffsetY),
+        };
+      });
+    },
+    [gameState.map, viewport.width, viewport.height],
+  );
+
   const handleSelectNextReadyUnit = useCallback(() => {
     if (isAiTurn || gameState.winner !== null || readyUnits.length === 0) {
       return;
@@ -1101,8 +1133,9 @@ const WesnothView: React.FC = () => {
       setSelectedBuildingCoord(null);
       setSelectedUnitId(nextUnit.id);
       setInspectedTarget({ kind: 'unit', unitId: nextUnit.id });
+      centerCameraOnCoord(nextUnit.position);
     }
-  }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId]);
+  }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId, centerCameraOnCoord]);
 
   const handleWaitSelectedUnit = useCallback(() => {
     if (
@@ -1217,10 +1250,7 @@ const WesnothView: React.FC = () => {
 
     const updateSize = () => {
       const width = Math.max(320, Math.floor(container.clientWidth));
-      const screenTarget = Math.round(
-        window.innerHeight * (document.fullscreenElement ? 0.84 : 0.76),
-      );
-      const height = Math.max(460, Math.min(CANVAS_MAX_HEIGHT, screenTarget));
+      const height = Math.max(320, Math.floor(container.clientHeight));
       setViewport((prev) =>
         prev.width === width && prev.height === height ? prev : { width, height },
       );
@@ -1344,6 +1374,7 @@ const WesnothView: React.FC = () => {
       promotableUnitIds,
       previewPath: hoveredPath?.path ?? null,
       fogOfWar: fogView,
+      showCoordinates,
       animations: hasAnim
         ? {
             now,
@@ -1375,6 +1406,7 @@ const WesnothView: React.FC = () => {
     hoveredPath,
     cameraView,
     fogView,
+    showCoordinates,
   ]);
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1902,1038 +1934,1039 @@ const WesnothView: React.FC = () => {
     ? gameState.units.find((u) => u.id === pendingCombat.defenderId) ?? null
     : null;
 
+  const blueIncome = getFactionIncome(gameState, 'player');
+  const redIncome = getFactionIncome(gameState, 'enemy');
+  const blueUnitsCount = gameState.units.filter((u) => u.faction === 'player').length;
+  const redUnitsCount = gameState.units.filter((u) => u.faction === 'enemy').length;
+  const blueBuildingsCount = blueIncome.villageCount + blueIncome.townCount + blueIncome.castleCount;
+  const redBuildingsCount = redIncome.villageCount + redIncome.townCount + redIncome.castleCount;
+
   return (
     <section
       ref={sectionRef}
       id="wesnoth"
-      className={`w-full min-h-screen bg-slate-950 ${
-        isFullscreen ? 'pt-3 pb-6 px-3 sm:px-5 overflow-y-auto' : 'pt-20 pb-10 px-2 sm:px-4'
-      }`}
+      className="relative w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 select-none"
     >
-      <div className="w-full mx-auto p-4 sm:p-5 bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl">
-        {/* Top Turn & Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-xl font-bold text-slate-100">
-              ⚔️ 魔獸六角戰棋
-            </h2>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-200 border border-slate-600">
-              第 {gameState.turn} 回合
-            </span>
-            <span
-              className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                SIDE_PILL_STYLES[gameState.activeFaction].badge
+      {/* Fullscreen Map Canvas Layer (Bottom) */}
+      <div ref={containerRef} className="absolute inset-0 w-full h-full">
+        <canvas
+          ref={canvasRef}
+          onMouseDown={handleCanvasMouseDown}
+          onMouseUp={handleCanvasMouseUp}
+          onContextMenu={(e) => e.preventDefault()}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={handleMouseLeave}
+          onClick={handleClick}
+          className="block w-full h-full cursor-pointer select-none"
+          aria-label="魔獸六角戰棋戰場地圖"
+        />
+      </div>
+
+      {/* Floating Game HUD Overlay (pointer-events-none outer; pointer-events-auto on interactive controls) */}
+      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-3.5">
+        {/* TOP HUD BAR: Left Menu | Center Compact Status Bar | Right Zoom + Terrain Tooltip */}
+        <div className="flex items-start justify-between gap-2">
+          {/* Top-Left: Collapsible Game Menu */}
+          <div className="pointer-events-auto relative">
+            <button
+              type="button"
+              onClick={() => setShowGameMenu((v) => !v)}
+              aria-expanded={showGameMenu}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
+                showGameMenu
+                  ? 'bg-sky-600/90 text-white border-sky-400'
+                  : 'bg-slate-900/85 hover:bg-slate-800/95 text-slate-100 border-slate-700/90'
               }`}
             >
-              {isAiTurn
-                ? `🤖 ${getSideLabel(gameState, gameState.activeFaction)} 自動行動中...`
-                : `${getSideLabel(gameState, gameState.activeFaction)} 行動`}
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/30">
-              {TIME_OF_DAY_LABELS[gameState.timeOfDay]}
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-yellow-500/15 text-yellow-200 border border-yellow-500/35">
-              🪙 {activeGold}G（+{activeIncome.totalIncome}/回合 · {activeIncome.villageCount}村{activeIncome.townCount > 0 ? ` ${activeIncome.townCount}鎮` : ''}）
-            </span>
-            {getMercHatred(gameState, gameState.activeFaction) > 0 && (
-              <span
-                className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-orange-500/15 text-orange-200 border border-orange-400/45"
-                title="攻擊傭兵營地或傭兵單位會提升傭兵集團仇恨值：中立營地溢價（最高 +50%）且傭兵交戰獲得復仇加成（最高 +25%）"
-              >
-                🔥 傭兵仇恨 {getMercHatred(gameState, gameState.activeFaction)}（{getMercHatredStatusLabel(getMercHatred(gameState, gameState.activeFaction))}）
-              </span>
-            )}
-            <span className="text-xs font-mono text-slate-400">
-              {activeSides
-                .map(
-                  (side) =>
-                    `${FACTION_SHORT_LABELS[side]} ${
-                      gameState.units.filter((u) => u.faction === side).length
-                    }`,
-                )
-                .join(' · ')}
-              {gameState.units.some((u) => u.faction === 'creep' && !u.homeMercCamp) && (
-                <span className="ml-2 text-purple-300">
-                  · 🐾野怪 {gameState.units.filter((u) => u.faction === 'creep' && !u.homeMercCamp).length}
-                </span>
-              )}
-              {gameState.units.some((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)) && (
-                <span className="ml-2 text-amber-300">
-                  · ⛺營地守衛 {gameState.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)).length}
-                </span>
-              )}
-            </span>
-            {/* Live Diplomacy / Friendliness Strip for active side */}
-            {activeSides.length >= 2 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                <span className="text-slate-400">🤝外交:</span>
-                {activeSides
-                  .filter((side) => side !== gameState.activeFaction)
-                  .slice(0, 5)
-                  .map((otherSide) => {
-                    const myRace = FACTION_PRESETS[gameState.factions[gameState.activeFaction]].raceId;
-                    const otherRace = FACTION_PRESETS[gameState.factions[otherSide]].raceId;
-                    const rel = getRacialFriendliness(
-                      myRace,
-                      otherRace,
-                      gameState.racialHatred,
-                    );
-                    const isFeud = rel <= IRRECONCILABLE_FEUD;
-                    return (
-                      <span
-                        key={otherSide}
-                        title={`${RACES[myRace].name} ↔ ${RACES[otherRace].name}：${rel > 0 ? `+${rel}` : rel}（${getFriendlinessStatusLabel(rel)}）`}
-                        className={`px-1.5 py-0.5 rounded border ${
-                          isFeud
-                            ? 'bg-rose-950/90 text-rose-200 border-rose-500/70 font-bold'
-                            : rel < 0
-                              ? 'bg-orange-950/50 text-orange-200 border-orange-500/40'
-                              : rel === 0
-                                ? 'bg-slate-800 text-slate-300 border-slate-600'
-                                : 'bg-emerald-950/60 text-emerald-200 border-emerald-500/45'
-                        }`}
-                      >
-                        {FACTION_SHORT_LABELS[otherSide]} {rel > 0 ? `+${rel}` : rel}
-                        {isFeud ? '世仇' : ''}
-                      </span>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
+              <span>☰</span>
+              <span className="hidden sm:inline">選單</span>
+            </button>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Independent Manual / Auto (AI) Toggles for all active players */}
-            <div
-              className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-800/90 px-2 py-0.5 border border-slate-700 text-xs"
-              aria-label="各方手動與自動模式切換"
-            >
-              {activeSides.map((side, idx) => (
-                <React.Fragment key={side}>
-                  {idx > 0 && <span className="text-slate-600">|</span>}
-                  <span className={`${SIDE_PILL_STYLES[side].label} font-bold`}>
-                    {FACTION_SHORT_LABELS[side]}
-                  </span>
-                  <div className="inline-flex rounded bg-slate-900 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleSetSideControl(side, 'manual')}
-                      className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                        sideControl[side] === 'manual'
-                          ? SIDE_PILL_STYLES[side].activeBtn
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      手動
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSetSideControl(side, 'ai')}
-                      className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                        sideControl[side] === 'ai'
-                          ? SIDE_PILL_STYLES[side].activeBtn
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      自動
-                    </button>
-                  </div>
-                </React.Fragment>
-              ))}
-            </div>
-            <label
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-800/90 px-2 py-1 border border-slate-700 text-xs text-slate-200"
-              title="調整 AI 逐步動作播放速度"
-            >
-              <span>⚡</span>
-              <select
-                aria-label="調整 AI 速度"
-                value={aiSpeedMs}
-                onChange={(e) => setAiSpeedMs(Number(e.target.value))}
-                className="bg-transparent text-xs font-semibold text-amber-200 focus:outline-none cursor-pointer"
-              >
-                <option value={420} className="bg-slate-900 text-slate-100">AI 1×</option>
-                <option value={210} className="bg-slate-900 text-slate-100">AI 2×</option>
-                <option value={95} className="bg-slate-900 text-slate-100">AI 4×</option>
-                <option value={25} className="bg-slate-900 text-slate-100">AI 極速</option>
-              </select>
-            </label>
-            <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2.5 py-1 border border-slate-700 text-xs text-slate-200">
-              <span>👥</span>
-              <select
-                aria-label="快速切換玩家人數"
-                value={currentPlayerCount}
-                onChange={(e) =>
-                  handleQuickSwitchPlayerCount(Number(e.target.value) as PlayerCount)
-                }
-                className="bg-transparent text-xs font-semibold text-sky-200 focus:outline-none cursor-pointer"
-              >
-                {([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] as const)
-                  .filter((n) => n <= maxPlayersForCurrentMap)
-                  .map((n) => (
-                    <option key={n} value={n} className="bg-slate-900 text-slate-100">
-                      {n === 2
-                        ? '2 人對戰'
-                        : n === 21
-                          ? '21 人全種族大戰'
-                          : n === 16
-                            ? '16 人史詩爭霸'
-                            : `${n} 人混戰`}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/90 px-2.5 py-1 border border-slate-700 text-xs text-slate-200">
-              <span>🗺️</span>
-              <select
-                aria-label="快速切換戰場地圖"
-                value={gameState.mapId ?? '__custom__'}
-                onChange={(e) => {
-                  if (e.target.value !== '__custom__') {
-                    handleQuickSwitchMap(e.target.value as MapPresetId);
-                  }
-                }}
-                className="bg-transparent text-xs font-semibold text-amber-200 focus:outline-none cursor-pointer"
-              >
-                {!gameState.mapId && (
-                  <option value="__custom__" className="bg-slate-900 text-emerald-200">
-                    🛠️ {gameState.customMapName ?? '自訂戰場'}（{gameState.map.cols}×{gameState.map.rows}）
-                  </option>
-                )}
-                {MAP_PRESET_IDS.map((id) => {
-                  const preset = MAP_PRESETS[id];
-                  return (
-                    <option key={id} value={id} className="bg-slate-900 text-slate-100">
-                      {preset.name}（{preset.sizeLabel}）
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !soundEnabled;
-                setSoundEnabled(next);
-                saveSoundEnabled(next);
-                if (next) {
-                  playSoundEffect('select', true);
-                }
-              }}
-              title="切換戰棋音效（預設關閉）"
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                soundEnabled
-                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/50'
-                  : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600'
-              }`}
-            >
-              {soundEnabled ? '🔊 音效：開' : '🔇 音效：關'}
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleFogOfWar}
-              title="切換戰爭迷霧（Fog of War）：未探索為黑幕，視野外隱藏敵軍動向"
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                gameState.fogOfWar
-                  ? 'bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-200 border-cyan-400/60'
-                  : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600'
-              }`}
-            >
-              {gameState.fogOfWar ? '🌫️ 迷霧：開' : '☀️ 迷霧：關'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowMapEditorModal(true)}
-              title="開啟自訂六角地圖編輯器：繪製地形、城堡印章、對稱鏡像、匯出/匯入 JSON 與開戰"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 transition-colors"
-            >
-              🛠️ 地圖編輯器
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCodexModal(true)}
-              title="查看 21 大種族（聯盟 8 / 部落 8 / 中立 5）、27 位 Lv99 英雄（含 4 位獨立混血英雄）、24 支 Lv5 專精、8 大中立傭兵與完整規則"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 transition-colors"
-            >
-              📖 兵種說明
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenSaveModal}
-              title="管理瀏覽器自動存檔、手動存檔槽與 JSON 檔案匯出/匯入"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/40 transition-colors"
-            >
-              💾 存檔 / 讀檔
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFactionDraft({ ...gameState.factions });
-                setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
-                setPlayerCountDraft(currentPlayerCount);
-                setRacialHatredDraft({ ...(gameState.racialHatred ?? {}) });
-                setShowFactionModal(true);
-              }}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 transition-colors"
-            >
-              ⚔️ 陣營設定
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (availableCastles.length > 0) {
-                  setRecruitCastle(availableCastles[0]);
-                }
-              }}
-              disabled={!canRecruitNow}
-              title="於空格己方城堡花費金幣召喚新單位"
-              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-yellow-200 border border-yellow-500/40 transition-colors"
-            >
-              🏰 城堡召喚
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (accessibleMercCamps.length > 0) {
-                  setActiveMercCamp(accessibleMercCamps[0]);
-                }
-              }}
-              disabled={accessibleMercCamps.length === 0 || isAiTurn || gameState.winner !== null}
-              title="移動己方單位至地圖「⛺ 傭兵營地」旁即可僱傭 9 大中立特殊兵種"
-              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-500/20 hover:bg-orange-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-orange-200 border border-orange-400/50 transition-colors"
-            >
-              ⛺ 傭兵營地{accessibleMercCamps.length > 0 ? ` (${accessibleMercCamps.length})` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={handleSelectNextReadyUnit}
-              disabled={isAiTurn || gameState.winner !== null || readyUnits.length === 0}
-              title="跳選下一個尚未行動的己方單位並自動置中（快捷鍵 Tab / N）"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-sky-200 border border-sky-400/40 transition-colors"
-            >
-              ⏭ 下個待命 ({readyUnits.length})
-            </button>
-            <button
-              type="button"
-              onClick={handleWaitSelectedUnit}
-              disabled={
-                isAiTurn ||
-                gameState.winner !== null ||
-                !selectedUnit ||
-                selectedUnit.faction !== gameState.activeFaction ||
-                selectedUnit.hasAttacked
-              }
-              title="讓目前選取單位原地待機結束本回合行動（快捷鍵 Space）"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-slate-200 border border-slate-600 transition-colors"
-            >
-              ⏸ 待機
-            </button>
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={!undoAvailable || isAiTurn}
-              title="撤銷上一步動作（快捷鍵 Cmd/Ctrl + Z）"
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 disabled:bg-slate-800/60 disabled:text-slate-500 disabled:border-slate-700 text-amber-200 border border-amber-500/40 transition-colors"
-            >
-              ↩ 回上一步{undoAvailable ? ` (${history.past.length})` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={handleEndTurn}
-              disabled={gameState.winner !== null || isAiTurn}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold disabled:bg-slate-700 disabled:text-slate-400 text-white shadow-sm transition-colors ${
-                readyUnits.length > 0
-                  ? 'bg-emerald-600 hover:bg-emerald-500 ring-1 ring-amber-300/60'
-                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-              }`}
-            >
-              結束回合{readyUnits.length > 0 ? ` · 剩 ${readyUnits.length}` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleFullscreen}
-              title={isFullscreen ? '退出全螢幕（Esc）' : '切換瀏覽器全螢幕模式'}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-600 transition-colors"
-            >
-              {isFullscreen ? '⤢ 退出全螢幕' : '⛶ 全螢幕'}
-            </button>
-            <button
-              type="button"
-              onClick={handleRestartMatch}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
-            >
-              重新開局
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLogout()}
-              className="text-xs text-slate-400 hover:text-slate-200 transition-colors ml-1"
-            >
-              登出
-            </button>
-          </div>
-        </div>
-
-        {/* Save/Load Feedback Banner */}
-        {saveNotice && (
-          <div className="mb-4 px-4 py-2.5 rounded-xl bg-teal-500/15 border border-teal-400/40 text-xs font-semibold text-teal-200 flex items-center justify-between gap-2">
-            <span>💾 {saveNotice}</span>
-            <button
-              type="button"
-              onClick={() => setSaveNotice('')}
-              className="text-teal-300/80 hover:text-teal-100 text-xs"
-              aria-label="關閉存檔通知"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Victory Banner */}
-        {gameState.winner && (
-          <div className="mb-4 px-5 py-4 rounded-xl bg-gradient-to-r from-amber-500/20 via-yellow-500/15 to-amber-500/20 border border-amber-400/50 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-base font-extrabold text-amber-200">
-                🏆 {getSideLabel(gameState, gameState.winner)} 獲得勝利！
-              </p>
-              <p className="text-xs text-amber-100/80">
-                共歷經 {gameState.turn} 回合完成對戰。
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleToggleFullscreen}
-              title={isFullscreen ? '退出全螢幕（Esc）' : '切換瀏覽器全螢幕模式'}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-600 transition-colors"
-            >
-              {isFullscreen ? '⤢ 退出全螢幕' : '⛶ 全螢幕'}
-            </button>
-            <button
-              type="button"
-              onClick={handleRestartMatch}
-              className="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
-            >
-              再戰一局
-            </button>
-          </div>
-        )}
-
-        {/* Selected Owned Building Upgrade Bar (Village -> Town -> Castle -> Lv7) */}
-        {selectedBuildingCoord &&
-          !isAiTurn &&
-          gameState.winner === null &&
-          (() => {
-            const upg = getBuildingUpgradeInfo(
-              gameState,
-              selectedBuildingCoord,
-              gameState.activeFaction,
-            );
-            if (!upg) return null;
-            const canAfford = activeGold >= upg.cost;
-            const canRecruitHere = recruitableCastleKeys.has(
-              hexKey(selectedBuildingCoord),
-            );
-            return (
-              <div className="mb-4 px-4 py-3 rounded-xl bg-amber-950/35 border border-amber-400/45 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div>
-                  <span className="font-bold text-amber-200">
-                    🏗️ 建築操作 ({selectedBuildingCoord.col},{selectedBuildingCoord.row})：
-                  </span>
-                  <span className="text-slate-200 ml-1">{upg.label}</span>
-                  <span className="text-slate-400 font-mono ml-2">
-                    （現有金幣 {activeGold}G）
-                  </span>
+            {showGameMenu && (
+              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700/90 shadow-2xl backdrop-blur-md p-3 space-y-3 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <span className="font-extrabold text-slate-100">⚔️ 遊戲選單與設定</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGameMenu(false)}
+                    className="text-slate-400 hover:text-white px-1"
+                    aria-label="關閉選單"
+                  >
+                    ✕
+                  </button>
                 </div>
-                <div className="flex items-center gap-2">
-                  {canRecruitHere && (
+
+                {/* Display & Audio Toggles */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCoordinates((v) => !v)}
+                    className={`px-2.5 py-2 rounded-xl font-semibold border text-left transition-colors ${
+                      showCoordinates
+                        ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                        : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    {showCoordinates ? '🧭 座標：開' : '🧭 座標：關'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleFogOfWar}
+                    className={`px-2.5 py-2 rounded-xl font-semibold border text-left transition-colors ${
+                      gameState.fogOfWar
+                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50'
+                        : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    {gameState.fogOfWar ? '🌫️ 迷霧：開' : '☀️ 迷霧：關'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !soundEnabled;
+                      setSoundEnabled(next);
+                      saveSoundEnabled(next);
+                      if (next) playSoundEffect('select', true);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl font-semibold border text-left transition-colors ${
+                      soundEnabled
+                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                        : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    {soundEnabled ? '🔊 音效：開' : '🔇 音效：關'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleToggleFullscreen();
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl font-semibold border bg-slate-800/80 text-slate-200 border-slate-700 hover:bg-slate-800 text-left"
+                  >
+                    {isFullscreen ? '⤢ 退出全螢幕' : '⛶ 全螢幕'}
+                  </button>
+                </div>
+
+                {/* Quick Map, Player Count & AI Speed */}
+                <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                  <label className="flex items-center justify-between gap-2 text-slate-300">
+                    <span>🗺️ 戰場地圖</span>
+                    <select
+                      aria-label="快速切換戰場地圖"
+                      value={gameState.mapId ?? '__custom__'}
+                      onChange={(e) => {
+                        if (e.target.value !== '__custom__') {
+                          handleQuickSwitchMap(e.target.value as MapPresetId);
+                          setShowGameMenu(false);
+                        }
+                      }}
+                      className="max-w-[175px] rounded-lg bg-slate-800 border border-slate-700 px-2 py-1 text-amber-200 font-semibold"
+                    >
+                      {!gameState.mapId && (
+                        <option value="__custom__">
+                          🛠️ {gameState.customMapName ?? '自訂戰場'}
+                        </option>
+                      )}
+                      {MAP_PRESET_IDS.map((id) => (
+                        <option key={id} value={id}>
+                          {MAP_PRESETS[id].name}（{MAP_PRESETS[id].castleCount}城）
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-2 text-slate-300">
+                    <span>👥 玩家人數</span>
+                    <select
+                      aria-label="快速切換玩家人數"
+                      value={currentPlayerCount}
+                      onChange={(e) => {
+                        handleQuickSwitchPlayerCount(Number(e.target.value) as PlayerCount);
+                        setShowGameMenu(false);
+                      }}
+                      className="rounded-lg bg-slate-800 border border-slate-700 px-2 py-1 text-sky-200 font-semibold"
+                    >
+                      {([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] as const)
+                        .filter((n) => n <= maxPlayersForCurrentMap)
+                        .map((n) => (
+                          <option key={n} value={n}>
+                            {n === 2 ? '2 人對戰' : n === 21 ? '21 人全族大戰' : `${n} 人混戰`}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-2 text-slate-300">
+                    <span>⚡ AI 速度</span>
+                    <select
+                      aria-label="調整 AI 速度"
+                      value={aiSpeedMs}
+                      onChange={(e) => setAiSpeedMs(Number(e.target.value))}
+                      className="rounded-lg bg-slate-800 border border-slate-700 px-2 py-1 text-amber-200 font-semibold"
+                    >
+                      <option value={420}>1× 標準</option>
+                      <option value={210}>2× 加快</option>
+                      <option value={95}>4× 快速</option>
+                      <option value={25}>極速</option>
+                    </select>
+                  </label>
+                </div>
+
+                {/* Manual / AI Side Control */}
+                <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                  <div className="text-[11px] font-semibold text-slate-400">陣營託管（手動 / 自動 AI）</div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {activeSides.map((side) => (
+                      <div
+                        key={side}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-800/90 px-2 py-1 border border-slate-700"
+                      >
+                        <span className={`${SIDE_PILL_STYLES[side].label} font-bold`}>
+                          {FACTION_SHORT_LABELS[side]}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSetSideControl(side, 'manual')}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                            sideControl[side] === 'manual'
+                              ? SIDE_PILL_STYLES[side].activeBtn
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          手
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetSideControl(side, 'ai')}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                            sideControl[side] === 'ai'
+                              ? SIDE_PILL_STYLES[side].activeBtn
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          AI
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Tools & Navigation */}
+                <div className="grid grid-cols-2 gap-1.5 border-t border-slate-800 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFactionDraft({ ...gameState.factions });
+                      setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
+                      setPlayerCountDraft(currentPlayerCount);
+                      setRacialHatredDraft({ ...(gameState.racialHatred ?? {}) });
+                      setShowFactionModal(true);
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 font-semibold text-left"
+                  >
+                    ⚔️ 陣營與外交
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleOpenSaveModal();
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/40 font-semibold text-left"
+                  >
+                    💾 存檔 / 讀檔
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCodexModal(true);
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 font-semibold text-left"
+                  >
+                    📖 兵種與規則
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMapEditorModal(true);
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 font-semibold text-left"
+                  >
+                    🛠️ 地圖編輯器
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleRestartMatch();
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold text-left"
+                  >
+                    🔄 重新開局
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowStatsDrawer(true);
+                      setShowGameMenu(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-600 font-semibold text-left"
+                  >
+                    📊 陣營單位表
+                  </button>
+                </div>
+
+                {/* Exit & Account */}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2.5">
+                  {onExitToHome && (
                     <button
                       type="button"
                       onClick={() => {
-                        const coord = selectedBuildingCoord;
-                        setSelectedBuildingCoord(null);
-                        setRecruitCastle(coord);
+                        setShowGameMenu(false);
+                        onExitToHome();
                       }}
-                      className="px-3.5 py-1.5 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors"
+                      className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-bold"
                     >
-                      🏰 召喚單位
+                      🏠 返回網站首頁
                     </button>
                   )}
                   <button
                     type="button"
-                    disabled={!canAfford}
-                    onClick={() => handleUpgradeBuilding(selectedBuildingCoord)}
-                    className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors"
+                    onClick={() => handleLogout()}
+                    className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-semibold"
                   >
-                    ⬆️ 確認升級（{upg.cost}G）
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBuildingCoord(null)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700"
-                  >
-                    取消
+                    登出
                   </button>
                 </div>
               </div>
-            );
-          })()}
+            )}
+          </div>
 
-        {/* Active Diplomatic Mediation Pacts Banner */}
-        {!isAiTurn &&
-          gameState.winner === null &&
-          (gameState.mediationPacts ?? []).some(
-            (p) => p.initiatorFaction === gameState.activeFaction,
-          ) && (
-            <div className="mb-3 px-4 py-2.5 rounded-xl bg-sky-950/55 border border-sky-400/50 space-y-1 text-xs">
-              {(gameState.mediationPacts ?? [])
-                .filter((p) => p.initiatorFaction === gameState.activeFaction)
-                .map((pact) => {
-                  const curRel = getRacialFriendliness(
-                    pact.initiatorRace,
-                    pact.targetRace,
-                    gameState.racialHatred,
-                  );
-                  const feudNames = pact.feudRaces
-                    .map((r) => RACES[r].name)
-                    .join('／');
-                  return (
-                    <div
-                      key={pact.id}
-                      className="flex flex-wrap items-center justify-between gap-2 text-sky-100"
-                    >
-                      <span>
-                        <strong className="text-sky-300">🕊️ 外交協調任務</strong>：擊殺
-                        <strong className="text-rose-300 mx-1">【{feudNames}】</strong>
-                        單位以提升與
-                        <strong className="text-amber-200 mx-1">
-                          {getSideLabel(gameState, pact.targetFaction)}
-                        </strong>
-                        友好度（每次 +{MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN}）
-                      </span>
-                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-sky-200 border border-sky-500/40">
-                        目前友好 {curRel} → 達 0 開放貿易（已擊殺 {pact.killsCompleted}）
-                      </span>
-                    </div>
-                  );
-                })}
-            </div>
-          )}
+          {/* Top-Center: Compact Single-Line Status Bar (Click to open Slide-over Drawer) */}
+          <div className="pointer-events-auto flex flex-col items-center gap-1.5 max-w-[66vw]">
+            <button
+              type="button"
+              onClick={() => setShowStatsDrawer((v) => !v)}
+              title="點擊展開右側陣營與單位清單抽屜"
+              className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-3.5 py-1.5 rounded-2xl bg-slate-900/85 hover:bg-slate-800/95 border border-slate-700/90 shadow-xl backdrop-blur-md text-xs font-mono transition-colors"
+            >
+              <span className="font-bold text-slate-100">第 {gameState.turn} 回合</span>
+              <span className="text-amber-300 font-semibold">
+                {TIME_OF_DAY_LABELS[gameState.timeOfDay]}
+              </span>
+              <span className="hidden md:inline text-slate-600">|</span>
+              {activeSides.length === 2 ? (
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded-lg ${
+                      gameState.activeFaction === 'player'
+                        ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60 font-bold'
+                        : 'text-sky-300/80'
+                    }`}
+                  >
+                    藍 💰{gameState.gold.player} 🏠{blueBuildingsCount} ⚔️{blueUnitsCount}
+                  </span>
+                  <span className="text-slate-500 font-sans font-bold text-[10px]">VS</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg ${
+                      gameState.activeFaction === 'enemy'
+                        ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60 font-bold'
+                        : 'text-rose-300/80'
+                    }`}
+                  >
+                    紅 💰{gameState.gold.enemy} 🏠{redBuildingsCount} ⚔️{redUnitsCount}
+                  </span>
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded-lg border font-bold ${
+                      SIDE_PILL_STYLES[gameState.activeFaction].badge
+                    }`}
+                  >
+                    {isAiTurn ? '🤖 ' : ''}
+                    {getSideLabel(gameState, gameState.activeFaction)}
+                  </span>
+                  <span className="text-yellow-200 font-bold">
+                    💰{activeGold} (+{activeIncome.totalIncome})
+                  </span>
+                  <span className="hidden sm:inline text-slate-300">
+                    🏠{activeIncome.villageCount + activeIncome.townCount + activeIncome.castleCount} ⚔️
+                    {gameState.units.filter((u) => u.faction === gameState.activeFaction).length}
+                  </span>
+                  <span className="text-slate-400 text-[11px]">
+                    ({activeSides.length}國)
+                  </span>
+                </span>
+              )}
+              {getMercHatred(gameState, gameState.activeFaction) > 0 && (
+                <span
+                  className="hidden lg:inline px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-400/40 text-[11px]"
+                  title="傭兵集團仇恨值"
+                >
+                  🔥{getMercHatred(gameState, gameState.activeFaction)}
+                </span>
+              )}
+              <span className="text-slate-400 text-[11px]">📊</span>
+            </button>
 
-        {/* Peaceful -> Goblin Enterprise Castle Caravan Commission Banner */}
-        {!isAiTurn &&
-          gameState.winner === null &&
-          accessibleGoblinCaravanCastles.length > 0 && (
-            <div className="mb-3 px-4 py-2.5 rounded-xl bg-orange-950/50 border border-orange-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="text-orange-100">
-                <span className="font-bold text-orange-300">
-                  🐪 地精企業城堡商隊委託（熱砂／污水企業）
-                </span>
-                <span className="ml-2 text-slate-200">
-                  己方單位已抵達友好地精企業城堡旁，可花費{' '}
-                  <strong className="text-amber-300 font-mono">
-                    {accessibleGoblinCaravanCastles[0].cost}G
-                  </strong>{' '}
-                  招募「科多獸商隊」（免維持費；地精獲得{' '}
-                  <strong className="text-emerald-300 font-mono">
-                    +{accessibleGoblinCaravanCastles[0].goblinCommission}G
-                  </strong>{' '}
-                  金幣分潤且雙方友好 +5）！
-                </span>
+            {/* Compact Contextual Floating Banners (Only shown when active) */}
+            {saveNotice && (
+              <div className="px-3 py-1.5 rounded-xl bg-teal-950/90 border border-teal-400/50 text-xs font-semibold text-teal-200 shadow-lg backdrop-blur-md flex items-center gap-2">
+                <span>💾 {saveNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setSaveNotice('')}
+                  className="text-teal-300 hover:text-white"
+                  aria-label="關閉存檔通知"
+                >
+                  ✕
+                </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {accessibleGoblinCaravanCastles.map((opt) => {
-                  const canAfford =
-                    activeGold >= opt.cost && opt.spawnHexes.length > 0;
-                  return (
+            )}
+
+            {gameState.winner && (
+              <div className="px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-amber-400/70 shadow-2xl backdrop-blur-md flex items-center gap-3">
+                <span className="text-sm font-extrabold text-amber-200">
+                  🏆 {getSideLabel(gameState, gameState.winner)} 獲勝！（第 {gameState.turn} 回合）
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRestartMatch}
+                  className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950"
+                >
+                  再戰一局
+                </button>
+              </div>
+            )}
+
+            {/* Selected Building Quick Upgrade Pill */}
+            {selectedBuildingCoord &&
+              !isAiTurn &&
+              gameState.winner === null &&
+              (() => {
+                const upg = getBuildingUpgradeInfo(
+                  gameState,
+                  selectedBuildingCoord,
+                  gameState.activeFaction,
+                );
+                if (!upg) return null;
+                const canAfford = activeGold >= upg.cost;
+                const canRecruitHere = recruitableCastleKeys.has(hexKey(selectedBuildingCoord));
+                return (
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/95 border border-amber-400/50 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-amber-200 font-bold">
+                      🏗️ ({selectedBuildingCoord.col},{selectedBuildingCoord.row}) {upg.label}
+                    </span>
+                    {canRecruitHere && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const coord = selectedBuildingCoord;
+                          setSelectedBuildingCoord(null);
+                          setRecruitCastle(coord);
+                        }}
+                        className="px-2.5 py-1 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 text-slate-950"
+                      >
+                        🏰 召喚
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => handleUpgradeBuilding(selectedBuildingCoord)}
+                      className="px-2.5 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950"
+                    >
+                      ⬆️ 升級 ({upg.cost}G)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBuildingCoord(null)}
+                      className="text-slate-400 hover:text-white px-1"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })()}
+
+            {/* Goblin Caravan Commission / Kodo Trade / Wild Creep Subjugation Compact Floating Actions */}
+            {!isAiTurn &&
+              gameState.winner === null &&
+              accessibleGoblinCaravanCastles.length > 0 && (
+                <div className="px-3 py-1.5 rounded-xl bg-orange-950/90 border border-orange-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-orange-200 font-bold">🐪 地精商隊委託</span>
+                  {accessibleGoblinCaravanCastles.map((opt) => (
                     <button
                       key={`${opt.castleCoord.col},${opt.castleCoord.row}`}
                       type="button"
-                      disabled={!canAfford}
-                      onClick={() =>
-                        handleHordeRecruitGoblinCaravan(opt.castleCoord)
-                      }
-                      className="px-3.5 py-1.5 rounded-lg font-bold bg-orange-500 hover:bg-orange-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
+                      disabled={activeGold < opt.cost || opt.spawnHexes.length === 0}
+                      onClick={() => handleHordeRecruitGoblinCaravan(opt.castleCoord)}
+                      className="px-2.5 py-1 rounded-lg font-bold bg-orange-500 hover:bg-orange-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950"
                     >
-                      {opt.spawnHexes.length === 0
-                        ? '地精城堡周圍無空位'
-                        : `🐪 招募商隊 (${opt.cost}G · 地精+${opt.goblinCommission}G)`}
+                      招募商隊 ({opt.cost}G)
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-        {/* Kodo Caravan Castle Trade & Mediation Action Banner */}
-        {selectedUnit &&
-          !isAiTurn &&
-          gameState.winner === null &&
-          selectedUnit.isCaravan &&
-          !selectedUnit.hasAttacked && (
-            <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-950/55 border border-amber-400/55 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="text-amber-100 space-y-1">
-                <div>
-                  <span className="font-bold text-amber-300">
-                    🐪 科多獸商隊（貿易 +{CARAVAN_TRADE_XP_GAIN} XP／自動商路／外交協調）
-                  </span>
-                  <span className="ml-2 text-slate-200">
-                    {selectedCaravanTradeOptions.length > 0
-                      ? `已抵達目標主城旁（起點 ${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}，已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟）！`
-                      : `起點 (${(selectedUnit.caravanOrigin ?? selectedUnit.position).col},${(selectedUnit.caravanOrigin ?? selectedUnit.position).row}) · 已跑商 ${selectedUnit.caravanTradesCompleted ?? 0} 趟${selectedUnit.caravanRoute ? ` · 🗺️ 自動路線 (${selectedUnit.caravanRoute.fromCastle.col},${selectedUnit.caravanRoute.fromCastle.row}) ⇄ (${selectedUnit.caravanRoute.toCastle.col},${selectedUnit.caravanRoute.toCastle.row})` : ''}`}
-                  </span>
+                  ))}
                 </div>
-                {(() => {
-                  const routeTargets = getCaravanRouteTargets(gameState, selectedUnit);
-                  return (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {routeTargets.slice(0, 4).map((rt) => (
-                        <button
-                          key={`route-${rt.castleCoord.col},${rt.castleCoord.row}`}
-                          type="button"
-                          onClick={() =>
-                            handleSetCaravanRoute(selectedUnit.id, rt.castleCoord)
-                          }
-                          className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/40 font-semibold transition-colors"
-                        >
-                          🗺️ 設路線 → {rt.label}（約+{rt.estimatedGold}G）
-                        </button>
-                      ))}
-                      {selectedUnit.caravanRoute && (
-                        <button
-                          type="button"
-                          onClick={() => handleClearCaravanRoute(selectedUnit.id)}
-                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 font-semibold"
-                        >
-                          ✖ 取消路線
-                        </button>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-              {selectedCaravanTradeOptions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
+              )}
+
+            {selectedUnit &&
+              !isAiTurn &&
+              gameState.winner === null &&
+              selectedUnit.isCaravan &&
+              !selectedUnit.hasAttacked && (
+                <div className="px-3 py-1.5 rounded-xl bg-amber-950/90 border border-amber-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-amber-200 font-bold">
+                    🐪 商隊（已跑 {selectedUnit.caravanTradesCompleted ?? 0} 趟）
+                  </span>
+                  {getCaravanRouteTargets(gameState, selectedUnit)
+                    .slice(0, 3)
+                    .map((rt) => (
+                      <button
+                        key={`route-${rt.castleCoord.col},${rt.castleCoord.row}`}
+                        type="button"
+                        onClick={() => handleSetCaravanRoute(selectedUnit.id, rt.castleCoord)}
+                        className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 border border-amber-400/40 font-semibold"
+                      >
+                        🗺️ → {rt.label} (+{rt.estimatedGold}G)
+                      </button>
+                    ))}
+                  {selectedUnit.caravanRoute && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearCaravanRoute(selectedUnit.id)}
+                      className="px-2 py-0.5 rounded bg-slate-800 text-rose-300 border border-rose-500/40"
+                    >
+                      ✖ 取消路線
+                    </button>
+                  )}
                   {selectedCaravanTradeOptions.map((opt) => {
-                    const feudNames = opt.mediationFeudRaces
-                      .map((r) => RACES[r].name)
-                      .join('／');
-                    if (opt.blockedByFeud) {
-                      return (
-                        <button
-                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
-                          type="button"
-                          disabled
-                          className="px-3.5 py-1.5 rounded-lg font-bold bg-rose-950/70 text-rose-300 border border-rose-500/50 cursor-not-allowed"
-                        >
-                          🚫 不可調和世仇(-100)拒絕通商與協調
-                        </button>
-                      );
-                    }
                     if (opt.canTrade) {
                       return (
                         <button
-                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          key={`trade-${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
                           type="button"
-                          onClick={() =>
-                            handleCaravanTrade(selectedUnit.id, opt.targetCastleCoord)
-                          }
-                          className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow"
+                          onClick={() => handleCaravanTrade(selectedUnit.id, opt.targetCastleCoord)}
+                          className="px-2.5 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950"
                         >
-                          🐪 貿易 ({opt.targetCastleCoord.col},{opt.targetCastleCoord.row}) +{opt.goldEarned}G
-                          {opt.friendlinessGain > 0 ? ` · 友好+${opt.friendlinessGain}` : ''}
+                          🐪 貿易 +{opt.goldEarned}G
                         </button>
                       );
                     }
                     if (opt.canMediate) {
-                      const canAfford = activeGold >= opt.mediationCost;
                       return (
                         <button
-                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
+                          key={`med-${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
                           type="button"
-                          disabled={!canAfford}
-                          onClick={() =>
-                            handleCaravanMediate(selectedUnit.id, opt.targetCastleCoord)
-                          }
-                          className="px-3.5 py-1.5 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
+                          disabled={activeGold < opt.mediationCost}
+                          onClick={() => handleCaravanMediate(selectedUnit.id, opt.targetCastleCoord)}
+                          className="px-2.5 py-1 rounded-lg font-bold bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950"
                         >
-                          🕊️ 友好 {opt.currentFriendliness}&lt;0 不可貿易 · 付 {opt.mediationCost}G 協調（擊殺{feudNames}）
+                          🕊️ 付 {opt.mediationCost}G 協調
                         </button>
-                      );
-                    }
-                    if (opt.hasActiveMediationPact) {
-                      return (
-                        <span
-                          key={`${opt.targetCastleCoord.col},${opt.targetCastleCoord.row}`}
-                          className="px-3 py-1.5 rounded-lg font-bold bg-sky-950/80 text-sky-200 border border-sky-400/50"
-                        >
-                          🕊️ 已協調（友好 {opt.currentFriendliness}）：請擊殺對方世仇【{feudNames}】單位達 0 開放貿易
-                        </span>
                       );
                     }
                     return null;
                   })}
                 </div>
               )}
-            </div>
-          )}
 
-        {/* Troll / Ogre / Rexxar Wild Creep Subjugation Banner */}
-        {selectedUnit &&
-          !isAiTurn &&
-          gameState.winner === null &&
-          !selectedUnit.hasAttacked &&
-          (() => {
-            const targets = gameState.units.filter((u) =>
-              canSubjugateCreep(gameState, selectedUnit, u),
-            );
-            if (targets.length === 0) return null;
-            const isTrollSubjugation = targets[0].typeId === 'forest-troll-berserker';
-            return (
-              <div className="mb-3 px-4 py-2.5 rounded-xl bg-purple-950/60 border border-purple-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="text-purple-100">
-                  <span className="font-bold text-purple-300">
-                    {isTrollSubjugation
-                      ? '🤝 食人妖（Troll）部族招降能力'
-                      : '🤝 食人魔（Ogre）血脈招降能力'}
-                  </span>
-                  <span className="ml-2 text-slate-200">
-                    「{selectedUnit.name}」相鄰野怪「{targets[0].name}」，可消耗本回合行動將其招降入隊！
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {targets.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => handleSubjugateCreep(t.id)}
-                      className="px-3.5 py-1.5 rounded-lg font-bold bg-purple-600 hover:bg-purple-500 text-white transition-colors shadow"
-                    >
-                      🤝 招降 {t.name} ({t.position.col},{t.position.row})
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          })()}
-
-        {/* Lv5+ Gold Promotion Banner for Selected Unit */}
-        {selectedUnit &&
-          !isAiTurn &&
-          gameState.winner === null &&
-          selectedUnit.faction === gameState.activeFaction &&
-          selectedUnit.level >= PROMOTION_LEVEL &&
-          (() => {
-            const promoOptions = getUnitPromotionOptions(selectedUnit);
-            if (promoOptions.length === 0) return null;
-            const cost = getPromotionCost(selectedUnit);
-            const affordable = canPromoteUnit(gameState, selectedUnit);
-            return (
-              <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-950/50 border border-amber-400/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="text-amber-100">
-                  <span className="font-bold text-amber-300">
-                    🌟 第 {PROMOTION_LEVEL} 級轉職解鎖
-                  </span>
-                  <span className="ml-2 text-slate-200">
-                    「{selectedUnit.name}（Lv{selectedUnit.level}）」已達轉職門檻，花費{' '}
-                    <span className="font-mono font-bold text-amber-300">{cost}G</span>{' '}
-                    即可進階專精（最高可升至 Lv{MAX_UNIT_LEVEL}）！
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={!affordable}
-                  onClick={() => {
-                    if (promoOptions.length === 1) {
-                      const next = advanceUnit(gameState, selectedUnit.id, promoOptions[0]);
-                      if (next !== gameState) {
-                        setHistory((prev) => commitState(prev, next));
-                      }
-                    } else {
-                      setPromotingUnitId(selectedUnit.id);
-                    }
-                  }}
-                  className="px-3.5 py-1.5 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors shadow"
-                >
-                  {affordable
-                    ? promoOptions.length === 1
-                      ? `🌟 花費 ${cost}G 覺醒雙頭食人魔`
-                      : `🌟 花費 ${cost}G 選擇轉職`
-                    : `金幣不足（需 ${cost}G）`}
-                </button>
-              </div>
-            );
-          })()}
-
-        {/* HUD Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 text-xs font-mono">
-          <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
-            <span className="text-slate-400 block mb-0.5">懸停地形 / 座標</span>
-            <span className="text-sky-300 text-sm font-semibold">
-              {hoveredHex
-                ? hoveredVisibility === 'unexplored'
-                  ? `🌫️ 未探索區域 (${hoveredHex.col},${hoveredHex.row})`
-                  : hoveredTerrain
-                    ? `${
-                        hoveredTerrain.id === 'merc-camp'
-                          ? `${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].icon} ${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].name}營地`
-                          : hoveredTerrain.name
-                      } (${hoveredHex.col},${hoveredHex.row})${
-                        hoveredVisibility === 'shroud' ? ' · 迷霧' : ''
-                      }${
-                        isBuildingTerrain(hoveredTerrain.id)
-                          ? isUnownedBuilding(gameState, hoveredHex)
-                            ? ` · 無主 ${getBuildingHp(gameState, hoveredHex)}/${getBuildingMaxHp(hoveredTerrain.id)}HP`
-                            : hoveredTerrain.id === 'merc-camp'
-                              ? ` · 已佔領(${FACTION_SHORT_LABELS[getMercCampOwner(gameState, hoveredHex) ?? 'player']}·75折)`
-                              : ' · 已佔領'
-                          : hoveredTerrain.id === 'lair'
-                            ? ` · 不可佔領 · 領域 R${gameState.lairTerritories?.[hexKey(hoveredHex)] ?? 2}`
-                            : ''
-                      }`
-                    : '—'
-                : '—'}
-            </span>
+            {selectedUnit &&
+              !isAiTurn &&
+              gameState.winner === null &&
+              !selectedUnit.hasAttacked &&
+              (() => {
+                const targets = gameState.units.filter((u) =>
+                  canSubjugateCreep(gameState, selectedUnit, u),
+                );
+                if (targets.length === 0) return null;
+                return (
+                  <div className="px-3 py-1.5 rounded-xl bg-purple-950/90 border border-purple-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-purple-200 font-bold">🤝 招降相鄰野怪</span>
+                    {targets.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => handleSubjugateCreep(t.id)}
+                        className="px-2.5 py-1 rounded-lg font-bold bg-purple-600 hover:bg-purple-500 text-white"
+                      >
+                        招降 {t.name}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
           </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
-            <span className="text-slate-400 block mb-0.5">
-              消耗 / 閃避率{selectedUnit ? `（${RACES[selectedUnit.race].name}）` : ''}
-            </span>
-            <span className="text-emerald-300 text-sm font-semibold">
-              {hoveredTerrain && hoveredMoveCost !== null && hoveredDefense !== null
-                ? `耗${hoveredMoveCost} · 防${hoveredDefense}%（受擊${getHitChanceFromDefense(hoveredDefense)}%）`
-                : '—'}
-            </span>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
-            <span className="text-slate-400 block mb-0.5">
-              {hoveredVisibleUnit && hoveredVisibleUnit.faction !== gameState.activeFaction
-                ? '懸停敵軍情報（紅框為威脅移動範圍）'
-                : '已選單位'}
-            </span>
-            <span
-              className={`text-sm font-semibold ${
-                hoveredVisibleUnit && hoveredVisibleUnit.faction !== gameState.activeFaction
-                  ? 'text-rose-300'
-                  : 'text-amber-300'
-              }`}
-            >
-              {hoveredVisibleUnit && hoveredVisibleUnit.faction !== gameState.activeFaction
-                ? `${hoveredVisibleUnit.isHybridHero ? '🧬 ' : hoveredVisibleUnit.isHero ? '👑 ' : ''}${hoveredVisibleUnit.name}(${RACES[hoveredVisibleUnit.race].name}) Lv${hoveredVisibleUnit.level} · HP ${hoveredVisibleUnit.hp}/${hoveredVisibleUnit.maxHp} · MP ${hoveredVisibleUnit.maxMoves}`
-                : selectedUnit
-                  ? `${selectedUnit.isHybridHero ? '🧬 ' : selectedUnit.isHero ? '👑 ' : ''}${selectedUnit.name}(${
-                      selectedUnit.isHybridHero && selectedUnit.affinityRaces?.length
-                        ? selectedUnit.affinityRaces.map((r) => RACES[r].name).join('×')
-                        : RACES[selectedUnit.race].name
-                    }) Lv${selectedUnit.level}/${getUnitMaxLevel(selectedUnit)} · HP ${selectedUnit.hp}/${selectedUnit.maxHp}`
-                  : '點擊己方單位選取（Tab/N 跳至待命）'}
-            </span>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700">
-            <span className="text-slate-400 block mb-0.5">移動 / XP 進度</span>
-            <span className="text-slate-100 text-sm font-semibold">
-              {hoveredReach
-                ? hoveredReach.stoppedByZoc
-                  ? 'ZoC 截停（剩 0 MP）'
-                  : `花費 ${hoveredReach.costSpent} · 剩 ${hoveredReach.remainingMoves} MP`
-                : selectedUnit
-                  ? `MP ${selectedUnit.movesLeft}/${selectedUnit.maxMoves} · ${
-                      selectedUnit.level >= getUnitMaxLevel(selectedUnit)
-                        ? `Lv${getUnitMaxLevel(selectedUnit)} MAX`
-                        : `XP ${selectedUnit.xp}/${selectedUnit.maxXp}`
-                    }`
-                  : '—'}
-            </span>
-          </div>
-        </div>
 
-        {/* Terrain Legend */}
-        <div className="flex flex-wrap items-center gap-2.5 mb-4 text-[11px] text-slate-300">
-          {Object.values(TERRAINS).map((t) => (
-            <span
-              key={t.id}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800/70 border border-slate-700"
-            >
-              <span
-                className="inline-block w-2.5 h-2.5 rounded-sm"
-                style={{ backgroundColor: t.color }}
-              />
-              <span>
-                {t.id === 'lair'
-                  ? `${t.name} 不可佔領/定期產怪`
-                  : t.id === 'mountain'
-                    ? `${t.name} 不可通行(飛行可越)/防${t.defense}%`
-                    : t.id === 'shrine'
-                      ? `${t.name} 耗${t.moveCost}/防${t.defense}%/+${t.healAmount}HP/+15%傷`
-                      : `${t.name} 耗${t.moveCost}/防${t.defense}%${t.healAmount > 0 ? `/+${t.healAmount}HP` : ''}`}
-              </span>
-            </span>
-          ))}
-        </div>
-
-        {/* Frameless Canvas Container with Manual Zoom & Pan Controls */}
-        <div
-          ref={containerRef}
-          className="relative w-full overflow-hidden bg-slate-950"
-        >
-          <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-sm">
-            <span className="hidden sm:inline text-slate-400 mr-1">
-              手動縮放 · 右鍵平移
-            </span>
-            <button
-              type="button"
-              title="縮小地圖 (-20%)"
-              aria-label="縮小地圖"
-              disabled={cameraView.zoomScale <= ZOOM_MIN}
-              onClick={() =>
-                setCameraView((prev) => ({
-                  ...prev,
-                  zoomScale: Math.max(
-                    ZOOM_MIN,
-                    Number((prev.zoomScale - ZOOM_STEP).toFixed(2)),
-                  ),
-                }))
-              }
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
-            >
-              －
-            </button>
-            <button
-              type="button"
-              title="重設為 100%"
-              onClick={() =>
-                setCameraView((prev) => ({ ...prev, zoomScale: 1 }))
-              }
-              className="w-11 text-center text-sky-300 hover:text-sky-200 font-bold"
-            >
-              {Math.round(cameraView.zoomScale * 100)}%
-            </button>
-            <button
-              type="button"
-              title="放大地圖 (+20%)"
-              aria-label="放大地圖"
-              disabled={cameraView.zoomScale >= ZOOM_MAX}
-              onClick={() =>
-                setCameraView((prev) => ({
-                  ...prev,
-                  zoomScale: Math.min(
-                    ZOOM_MAX,
-                    Number((prev.zoomScale + ZOOM_STEP).toFixed(2)),
-                  ),
-                }))
-              }
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600"
-            >
-              ＋
-            </button>
-            {(cameraView.zoomScale !== 1 ||
-              cameraView.panX !== 0 ||
-              cameraView.panY !== 0) && (
+          {/* Top-Right: Zoom Controls + Hover Terrain Tooltip */}
+          <div className="pointer-events-auto flex flex-col items-end gap-2">
+            <div className="flex items-center gap-1 rounded-xl bg-slate-900/85 border border-slate-700/90 px-2 py-1.5 text-xs font-mono text-slate-200 shadow-lg backdrop-blur-md">
               <button
                 type="button"
-                title="重置視角"
-                aria-label="重置視角"
-                onClick={() => setCameraView(DEFAULT_CAMERA_VIEW)}
-                className="ml-0.5 px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold"
+                title="縮小地圖 (-20%)"
+                aria-label="縮小地圖"
+                disabled={cameraView.zoomScale <= ZOOM_MIN}
+                onClick={() =>
+                  setCameraView((prev) => ({
+                    ...prev,
+                    zoomScale: Math.max(
+                      ZOOM_MIN,
+                      Number((prev.zoomScale - ZOOM_STEP).toFixed(2)),
+                    ),
+                  }))
+                }
+                className="w-6 h-6 flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 font-bold"
               >
-                ↺
+                －
               </button>
+              <button
+                type="button"
+                title="點擊重設為 100% 並置中視角"
+                onClick={() => setCameraView(DEFAULT_CAMERA_VIEW)}
+                className="w-12 text-center text-sky-300 hover:text-sky-200 font-bold"
+              >
+                {Math.round(cameraView.zoomScale * 100)}%
+              </button>
+              <button
+                type="button"
+                title="放大地圖 (+20%)"
+                aria-label="放大地圖"
+                disabled={cameraView.zoomScale >= ZOOM_MAX}
+                onClick={() =>
+                  setCameraView((prev) => ({
+                    ...prev,
+                    zoomScale: Math.min(
+                      ZOOM_MAX,
+                      Number((prev.zoomScale + ZOOM_STEP).toFixed(2)),
+                    ),
+                  }))
+                }
+                className="w-6 h-6 flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 font-bold"
+              >
+                ＋
+              </button>
+              {(cameraView.zoomScale !== 1 ||
+                cameraView.panX !== 0 ||
+                cameraView.panY !== 0) && (
+                <button
+                  type="button"
+                  title="重置視角"
+                  aria-label="重置視角"
+                  onClick={() => setCameraView(DEFAULT_CAMERA_VIEW)}
+                  className="ml-0.5 px-1.5 h-6 rounded-lg bg-sky-600/85 hover:bg-sky-500 text-white font-semibold"
+                >
+                  ↺
+                </button>
+              )}
+            </div>
+
+            {/* Compact Hover Terrain Tooltip */}
+            {hoveredHex && (
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/85 border border-slate-700/80 shadow-lg backdrop-blur-md text-[11px] font-mono text-slate-200 max-w-xs text-right">
+                {hoveredVisibility === 'unexplored' ? (
+                  <span className="text-slate-400">
+                    🌫️ 未探索區域 ({hoveredHex.col},{hoveredHex.row})
+                  </span>
+                ) : hoveredTerrain ? (
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-sky-300">
+                      {hoveredTerrain.id === 'merc-camp'
+                        ? `${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].icon} ${MERCENARY_BRANCHES[getMercCampBranch(gameState, hoveredHex)].name}營地`
+                        : hoveredTerrain.name}
+                      {hoveredDefense !== null && (
+                        <span className="text-emerald-300"> ｜ 防禦 {hoveredDefense}%</span>
+                      )}
+                      {hoveredMoveCost !== null && (
+                        <span className="text-amber-200"> ｜ 消耗 {hoveredMoveCost}</span>
+                      )}
+                    </div>
+                    {hoveredReach && (
+                      <div className="text-[10px] text-slate-300">
+                        {hoveredReach.stoppedByZoc
+                          ? '⚠️ 進入敵方控制區（ZoC 截停）'
+                          : `移動花費 ${hoveredReach.costSpent} · 剩餘 ${hoveredReach.remainingMoves} MP`}
+                      </div>
+                    )}
+                    {isBuildingTerrain(hoveredTerrain.id) && (
+                      <div className="text-[10px] text-amber-200/90">
+                        {isUnownedBuilding(gameState, hoveredHex)
+                          ? `無主建築 · HP ${getBuildingHp(gameState, hoveredHex)}/${getBuildingMaxHp(hoveredTerrain.id)}`
+                          : hoveredTerrain.id === 'merc-camp'
+                            ? `已佔領（${FACTION_SHORT_LABELS[getMercCampOwner(gameState, hoveredHex) ?? 'player']}·75折）`
+                            : '已佔領建築'}
+                      </div>
+                    )}
+                    {hoveredVisibleUnit &&
+                      hoveredVisibleUnit.faction !== gameState.activeFaction && (
+                        <div className="text-[10px] text-rose-300 font-semibold">
+                          敵軍：{hoveredVisibleUnit.name} Lv{hoveredVisibleUnit.level} · HP{' '}
+                          {hoveredVisibleUnit.hp}/{hoveredVisibleUnit.maxHp}
+                        </div>
+                      )}
+                  </div>
+                ) : null}
+              </div>
             )}
           </div>
-          <canvas
-            ref={canvasRef}
-            onMouseDown={handleCanvasMouseDown}
-            onMouseUp={handleCanvasMouseUp}
-            onContextMenu={(e) => e.preventDefault()}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={handleMouseLeave}
-            onClick={handleClick}
-            className="block w-full max-w-full cursor-pointer select-none"
-            aria-label="魔獸六角戰棋戰場地圖"
-          />
-          {inspectedTarget &&
-            (inspectedTarget.kind === 'unit'
-              ? (() => {
-                  const u = gameState.units.find(
-                    (unit) => unit.id === inspectedTarget.unitId,
-                  );
-                  return Boolean(u && isUnitVisibleUnderFog(fogView, u));
-                })()
-              : getHexVisibility(fogView, inspectedTarget.coord) !==
-                'unexplored') && (
-              <InspectInfoCard
-                state={gameState}
-                target={inspectedTarget}
-                isAiTurn={isAiTurn}
-                canRecruitAtCoord={
-                  inspectedTarget.kind === 'building' &&
-                  recruitableCastleKeys.has(hexKey(inspectedTarget.coord))
-                }
-                canOpenMercCamp={
-                  inspectedTarget.kind === 'building' &&
-                  accessibleMercCampKeys.has(hexKey(inspectedTarget.coord))
-                }
-                onOpenRecruit={(coord) => {
-                  setSelectedBuildingCoord(null);
-                  setActiveMercCamp(null);
-                  setRecruitCastle(coord);
-                }}
-                onOpenMercCamp={(coord) => {
-                  setSelectedBuildingCoord(null);
-                  setRecruitCastle(null);
-                  setActiveMercCamp(coord);
-                }}
-                onUpgradeBuilding={handleUpgradeBuilding}
-                onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
-                onSetCaravanRoute={handleSetCaravanRoute}
-                onClearCaravanRoute={handleClearCaravanRoute}
-                onClose={() => setInspectedTarget(null)}
-              />
-            )}
         </div>
 
-        {/* Buildings, Alive & Fallen Unit Statistics Panel */}
-        <BattleStatsPanel
-          state={gameState}
-          selectedUnitId={selectedUnitId}
-          isAiTurn={isAiTurn}
-          fogView={fogView}
-          recruitableCastleKeys={recruitableCastleKeys}
-          onSelectUnit={(unitId) => {
-            const willSelect = selectedUnitId !== unitId;
-            setSelectedUnitId(willSelect ? unitId : null);
-            setInspectedTarget(willSelect ? { kind: 'unit', unitId } : null);
-          }}
-          onSelectBuilding={(coord) => {
-            setSelectedUnitId(null);
-            setSelectedBuildingCoord(coord);
-            setInspectedTarget({ kind: 'building', coord });
-          }}
-          onUpgradeBuilding={handleUpgradeBuilding}
-          onOpenRecruit={(coord) => {
-            setSelectedBuildingCoord(null);
-            setActiveMercCamp(null);
-            setRecruitCastle(coord);
-          }}
-          onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
-        />
+        {/* BOTTOM HUD ROW: Bottom-Left Conditional Selected Unit Card | Bottom-Right Core Turn Action Zone */}
+        <div className="flex items-end justify-between gap-3">
+          {/* Bottom-Left: Conditional Selected Unit Card (Hidden when no unit selected) */}
+          <div className="pointer-events-auto">
+            {selectedUnit && (
+              <div className="w-72 sm:w-80 rounded-2xl bg-slate-900/90 border border-slate-700/90 shadow-2xl backdrop-blur-md overflow-hidden">
+                {/* Faction Accent Bar */}
+                <div
+                  className={`h-1.5 w-full ${
+                    selectedUnit.faction === 'player'
+                      ? 'bg-sky-400'
+                      : selectedUnit.faction === 'enemy'
+                        ? 'bg-rose-400'
+                        : 'bg-amber-400'
+                  }`}
+                />
+                <div className="p-3 space-y-2">
+                  {/* Unit Name, Lv & Controls */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-extrabold text-sm text-white truncate">
+                          {selectedUnit.isHybridHero
+                            ? '🧬 '
+                            : selectedUnit.isHero
+                              ? '👑 '
+                              : ''}
+                          {selectedUnit.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                          Lv{selectedUnit.level}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {RACES[selectedUnit.race].name} ·{' '}
+                        {selectedUnit.hasAttacked ? '已行動' : '可行動'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectedTarget({ kind: 'unit', unitId: selectedUnit.id })
+                        }
+                        title="開啟完整單位詳情"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs border border-slate-700"
+                      >
+                        🔍
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUnitId(null)}
+                        title="取消選取"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs border border-slate-700"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
 
-        {/* Compact Battle Log */}
-        <div className="mt-4 p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-          <div className="text-[11px] font-semibold text-slate-400 mb-1.5">
-            戰況紀錄
+                  {/* HP Progress Bar + MP & XP */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-emerald-300 font-bold">
+                        HP {selectedUnit.hp}/{selectedUnit.maxHp}
+                      </span>
+                      <span className="text-sky-300">
+                        MP {selectedUnit.movesLeft}/{selectedUnit.maxMoves}
+                      </span>
+                      <span className="text-violet-300">
+                        {selectedUnit.level >= getUnitMaxLevel(selectedUnit)
+                          ? 'XP MAX'
+                          : `XP ${selectedUnit.xp}/${selectedUnit.maxXp}`}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all"
+                        style={{
+                          width: `${Math.max(
+                            0,
+                            Math.min(100, Math.round((selectedUnit.hp / selectedUnit.maxHp) * 100)),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Weapon List */}
+                  <div className="space-y-1 pt-1 border-t border-slate-800/90">
+                    {selectedUnit.weapons.map((w) => (
+                      <div
+                        key={w.id}
+                        className="flex items-center justify-between text-[11px] font-mono text-slate-200"
+                      >
+                        <span className="truncate">
+                          {w.range === 'melee' ? '⚔️' : '🏹'} {w.name}
+                          {w.specials && w.specials.length > 0 && (
+                            <span className="ml-1 text-[10px] text-amber-300">
+                              [{w.specials.join('/')}]
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-amber-200 font-bold shrink-0 ml-2">
+                          {w.damage}×{w.strikes}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Contextual Unit Quick Actions (Wait / Lv5 Promotion) */}
+                  {!isAiTurn &&
+                    gameState.winner === null &&
+                    selectedUnit.faction === gameState.activeFaction && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {!selectedUnit.hasAttacked && (
+                          <button
+                            type="button"
+                            onClick={handleWaitSelectedUnit}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600"
+                          >
+                            ⏸ 待機 (Space)
+                          </button>
+                        )}
+                        {selectedUnit.level >= PROMOTION_LEVEL &&
+                          getUnitPromotionOptions(selectedUnit).length > 0 && (
+                            <button
+                              type="button"
+                              disabled={!canPromoteUnit(gameState, selectedUnit)}
+                              onClick={() => {
+                                const opts = getUnitPromotionOptions(selectedUnit);
+                                if (opts.length === 1) {
+                                  const next = advanceUnit(gameState, selectedUnit.id, opts[0]);
+                                  if (next !== gameState) {
+                                    setHistory((prev) => commitState(prev, next));
+                                  }
+                                } else {
+                                  setPromotingUnitId(selectedUnit.id);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950"
+                            >
+                              🌟 轉職 ({getPromotionCost(selectedUnit)}G)
+                            </button>
+                          )}
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
           </div>
-          <ul className="space-y-1 text-xs font-mono text-slate-300 max-h-24 overflow-y-auto">
-            {gameState.log.slice(0, 6).map((entry, idx) => (
-              <li
-                key={`${idx}-${entry.slice(0, 12)}`}
-                className={idx === 0 ? 'text-amber-200' : 'text-slate-400'}
+
+          {/* Bottom-Right: Core Turn Action Zone (Thumb Hot Zone) */}
+          <div className="pointer-events-auto flex flex-col items-end gap-2">
+            {/* Secondary Action Row */}
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {canRecruitNow && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (availableCastles.length > 0) setRecruitCastle(availableCastles[0]);
+                  }}
+                  title="於空格己方城堡召喚單位"
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border border-yellow-400/50 shadow-lg backdrop-blur-md transition-colors"
+                >
+                  🏰 召喚
+                </button>
+              )}
+              {accessibleMercCamps.length > 0 && !isAiTurn && gameState.winner === null && (
+                <button
+                  type="button"
+                  onClick={() => setActiveMercCamp(accessibleMercCamps[0])}
+                  title="開啟鄰近中立傭兵營地"
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-orange-500/20 hover:bg-orange-500/35 text-orange-200 border border-orange-400/50 shadow-lg backdrop-blur-md transition-colors"
+                >
+                  ⛺ 傭兵 ({accessibleMercCamps.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!undoAvailable || isAiTurn}
+                title="撤銷上一步（Cmd/Ctrl + Z）"
+                className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-amber-200 border border-slate-700/90 shadow-lg backdrop-blur-md transition-colors"
               >
-                {entry}
-              </li>
-            ))}
-          </ul>
+                ↩ 上一步{undoAvailable ? ` (${history.past.length})` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectNextReadyUnit}
+                disabled={isAiTurn || gameState.winner !== null || readyUnits.length === 0}
+                title="跳選下一個待命單位並聚焦鏡頭（Tab / N）"
+                className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-sky-200 border border-sky-500/45 shadow-lg backdrop-blur-md transition-colors"
+              >
+                <span>⏭ 下一個</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-sky-500 text-slate-950">
+                  {readyUnits.length}
+                </span>
+              </button>
+            </div>
+
+            {/* Primary High-Contrast CTA: End Turn */}
+            <button
+              type="button"
+              onClick={handleEndTurn}
+              disabled={gameState.winner !== null || isAiTurn}
+              className="px-6 py-3 rounded-2xl text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all"
+            >
+              {isAiTurn
+                ? '🤖 AI 行動中...'
+                : readyUnits.length > 0
+                  ? `結束回合（尚有 ${readyUnits.length} 單位）`
+                  : '✓ 結束回合'}
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Inspect Info Card (Floating over canvas when explicitly inspected) */}
+      {inspectedTarget &&
+        (inspectedTarget.kind === 'unit'
+          ? (() => {
+              const u = gameState.units.find(
+                (unit) => unit.id === inspectedTarget.unitId,
+              );
+              return Boolean(u && isUnitVisibleUnderFog(fogView, u));
+            })()
+          : getHexVisibility(fogView, inspectedTarget.coord) !== 'unexplored') && (
+          <InspectInfoCard
+            state={gameState}
+            target={inspectedTarget}
+            isAiTurn={isAiTurn}
+            canRecruitAtCoord={
+              inspectedTarget.kind === 'building' &&
+              recruitableCastleKeys.has(hexKey(inspectedTarget.coord))
+            }
+            canOpenMercCamp={
+              inspectedTarget.kind === 'building' &&
+              accessibleMercCampKeys.has(hexKey(inspectedTarget.coord))
+            }
+            onOpenRecruit={(coord) => {
+              setSelectedBuildingCoord(null);
+              setActiveMercCamp(null);
+              setRecruitCastle(coord);
+            }}
+            onOpenMercCamp={(coord) => {
+              setSelectedBuildingCoord(null);
+              setRecruitCastle(null);
+              setActiveMercCamp(coord);
+            }}
+            onUpgradeBuilding={handleUpgradeBuilding}
+            onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
+            onSetCaravanRoute={handleSetCaravanRoute}
+            onClearCaravanRoute={handleClearCaravanRoute}
+            onClose={() => setInspectedTarget(null)}
+          />
+        )}
+
+      {/* Slide-over Drawer: Faction Units, Buildings & Battle Log */}
+      {showStatsDrawer && (
+        <div className="fixed inset-0 z-30 flex justify-end items-end sm:items-stretch bg-slate-950/45 backdrop-blur-[2px]">
+          <div
+            className="flex-1 hidden sm:block"
+            onClick={() => setShowStatsDrawer(false)}
+          />
+          <div className="w-full sm:w-[460px] h-[72vh] sm:h-full bg-slate-900/95 border-t sm:border-t-0 sm:border-l border-slate-700 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden rounded-t-2xl sm:rounded-none">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('units')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    drawerTab === 'units'
+                      ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  📊 陣營與單位清單
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('log')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    drawerTab === 'log'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  📜 戰況紀錄 ({gameState.log.length})
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStatsDrawer(false)}
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                aria-label="關閉抽屜"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3">
+              {drawerTab === 'units' ? (
+                <BattleStatsPanel
+                  state={gameState}
+                  selectedUnitId={selectedUnitId}
+                  isAiTurn={isAiTurn}
+                  fogView={fogView}
+                  recruitableCastleKeys={recruitableCastleKeys}
+                  onSelectUnit={(unitId) => {
+                    const targetUnit = gameState.units.find((u) => u.id === unitId);
+                    setSelectedUnitId(unitId);
+                    setInspectedTarget({ kind: 'unit', unitId });
+                    if (targetUnit) {
+                      centerCameraOnCoord(targetUnit.position);
+                    }
+                  }}
+                  onSelectBuilding={(coord) => {
+                    setSelectedUnitId(null);
+                    setSelectedBuildingCoord(coord);
+                    setInspectedTarget({ kind: 'building', coord });
+                    centerCameraOnCoord(coord);
+                  }}
+                  onUpgradeBuilding={handleUpgradeBuilding}
+                  onOpenRecruit={(coord) => {
+                    setSelectedBuildingCoord(null);
+                    setActiveMercCamp(null);
+                    setRecruitCastle(coord);
+                    setShowStatsDrawer(false);
+                  }}
+                  onPromoteUnit={(unitId) => {
+                    setPromotingUnitId(unitId);
+                    setShowStatsDrawer(false);
+                  }}
+                />
+              ) : (
+                <ul className="space-y-1.5 text-xs font-mono text-slate-300">
+                  {gameState.log.map((entry, idx) => (
+                    <li
+                      key={`${idx}-${entry.slice(0, 12)}`}
+                      className={`p-2 rounded-lg border ${
+                        idx === 0
+                          ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                          : 'bg-slate-950/60 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {entry}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Combat Prediction Modal */}
       {modalAttacker && modalDefender && pendingCombat && (

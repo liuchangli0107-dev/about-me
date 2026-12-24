@@ -54,6 +54,8 @@ export interface HexRenderOptions {
   readonly previewPath?: readonly OffsetCoord[] | null;
   readonly fogOfWar?: FactionFogView | null;
   readonly animations?: BattleAnimationSnapshot | null;
+  /** 預設關閉六角格座標文字以降低視覺雜訊，可由遊戲選單開啟除錯 */
+  readonly showCoordinates?: boolean;
 }
 
 const FACTION_COLORS: Readonly<
@@ -505,6 +507,9 @@ function drawUnitToken(
   const isExhausted = isTurnOwner && unit.hasAttacked;
 
   ctx.save();
+  if (isExhausted) {
+    ctx.globalAlpha = 0.62;
+  }
 
   // Tactile tabletop drop shadow beneath token
   ctx.beginPath();
@@ -1197,7 +1202,7 @@ export function renderHexGrid(
         ctx.stroke();
       }
 
-      if (hexSize * camera.zoom >= 18) {
+      if (options.showCoordinates && hexSize * camera.zoom >= 18) {
         ctx.fillStyle = reachNode
           ? 'rgba(248, 250, 252, 0.85)'
           : 'rgba(226, 232, 240, 0.42)';

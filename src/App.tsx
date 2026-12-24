@@ -182,12 +182,12 @@ const AppContent: React.FC = () => {
         return canAccessWesnoth ? (
           <Suspense
             fallback={
-              <section className="pt-28 pb-20 px-6 bg-ivory text-center text-slate-500">
+              <section className="w-screen h-screen bg-slate-950 flex items-center justify-center text-slate-400">
                 載入六角戰棋模組中...
               </section>
             }
           >
-            <WesnothView />
+            <WesnothView onExitToHome={() => handleTabClick('about')} />
           </Suspense>
         ) : (
           <AdminPortal onNavigateSection={(section) => handleTabClick(section)} />
@@ -202,6 +202,16 @@ const AppContent: React.FC = () => {
         return null;
     }
   };
+
+  const isImmersiveWesnoth = activeTab === 'wesnoth' && canAccessWesnoth;
+
+  if (isImmersiveWesnoth) {
+    return (
+      <div className="w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 font-sans">
+        {renderContent()}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-ivory text-slate-800 font-sans selection:bg-sky-500/20 selection:text-sky-300">

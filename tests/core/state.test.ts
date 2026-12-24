@@ -25,7 +25,10 @@ import { getNeighbors, hexDistance, hexKey, isInBounds } from '../../src/core/he
 import {
   MAP_PRESETS,
   MAP_PRESET_IDS,
+  MIN_BUILDING_SPACING,
   createMapFromAscii,
+  createMapFromPreset,
+  getMinBuildingDistance,
   getTerrainAt,
 } from '../../src/core/map';
 import { computeReachableHexes } from '../../src/core/pathfinding';
@@ -136,8 +139,8 @@ function makeTestState(overrides: Partial<GameState> & Pick<GameState, 'map' | '
 describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
   it('spawns 3 units per side (Human Alliance vs Orc Horde) with initial gold and castle ownership', () => {
     const state = createInitialSkirmishState(42);
-    expect(state.map.cols).toBe(26);
-    expect(state.map.rows).toBe(16);
+    expect(state.map.cols).toBe(52);
+    expect(state.map.rows).toBe(34);
     expect(state.turn).toBe(1);
     expect(state.activeFaction).toBe('player');
     expect(state.timeOfDay).toBe('dawn');
@@ -787,24 +790,26 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(promoted.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
   });
 
-  it('supports all 12 battlefield map presets with valid dimensions, non-overlapping starters, and castles', () => {
+  it('supports all 12 battlefield map presets with valid dimensions, >=12 hex building spacing, non-overlapping starters, and castles', () => {
     const expectedDims: Record<string, [number, number]> = {
-      'classic-river': [26, 16],
-      'bridge-crossing': [28, 18],
-      'forest-ambush': [24, 16],
-      'twin-castles': [34, 22],
-      'six-kingdoms': [36, 24],
-      'eight-realms': [42, 26],
-      'sixteen-castles': [48, 32],
-      'northrend-tundra': [30, 20],
-      'uldum-canyon': [32, 20],
-      'maelstrom-islands': [36, 24],
-      'mercenary-citadel': [34, 22],
-      'azeroth-grand-war': [56, 38],
+      'classic-river': [52, 34],
+      'bridge-crossing': [54, 34],
+      'forest-ambush': [52, 34],
+      'twin-castles': [54, 38],
+      'six-kingdoms': [66, 44],
+      'eight-realms': [76, 52],
+      'sixteen-castles': [96, 66],
+      'northrend-tundra': [54, 38],
+      'uldum-canyon': [56, 38],
+      'maelstrom-islands': [66, 44],
+      'mercenary-citadel': [76, 52],
+      'azeroth-grand-war': [124, 82],
     };
 
     expect(MAP_PRESET_IDS).toHaveLength(12);
     for (const mapId of MAP_PRESET_IDS) {
+      const presetMap = createMapFromPreset(mapId);
+      expect(getMinBuildingDistance(presetMap)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
       const state = createInitialSkirmishState(77, mapId);
       const [cols, rows] = expectedDims[mapId];
       expect(state.mapId).toBe(mapId);
@@ -898,11 +903,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(skipped.turn).toBe(2);
   });
 
-  it('supports a full 21-player all-races grand war on azeroth-grand-war (56x38, 21 castles)', () => {
+  it('supports a full 21-player all-races grand war on azeroth-grand-war (124x82, 21 castles)', () => {
     const state21 = createInitialSkirmishState(2026, 'azeroth-grand-war', undefined, 21);
     expect(state21.mapId).toBe('azeroth-grand-war');
-    expect(state21.map.cols).toBe(56);
-    expect(state21.map.rows).toBe(38);
+    expect(state21.map.cols).toBe(124);
+    expect(state21.map.rows).toBe(82);
     expect(state21.activeSides).toHaveLength(21);
     const expectedStarterCount = state21.activeSides!.reduce(
       (sum, side) => sum + FACTION_PRESETS[state21.factions[side]].starterIds.length,
@@ -1070,7 +1075,6 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const p1 = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 });
     const e1 = createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 4 });
     const villageCoord = { col: 2, row: 1 };
-    const keepStart = { col: 1, row: 2 };
 
     let state = makeTestState({
       map,
@@ -1109,32 +1113,35 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       ...castleState,
       gold: createGoldMap({ player: 500 }),
     };
+    const playerKeepKey = Object.entries(castleState.castleOwners).find(([, o]) => o === 'player')![0];
+    const [pCol, pRow] = playerKeepKey.split(',').map(Number);
+    const classicKeepStart = { col: pCol, row: pRow };
 
-    const initialCluster = getOwnedCastleCluster(castleState, keepStart, 'player');
+    const initialCluster = getOwnedCastleCluster(castleState, classicKeepStart, 'player');
     expect(initialCluster).toHaveLength(3);
 
     for (let lv = 1; lv < MAX_CASTLE_LEVEL; lv++) {
       const goldBefore = castleState.gold.player;
-      const regenBefore = getBuildingRegenAt(castleState, keepStart);
-      const maxHpBefore = getBuildingMaxHpAt(castleState, keepStart);
+      const regenBefore = getBuildingRegenAt(castleState, classicKeepStart);
+      const maxHpBefore = getBuildingMaxHpAt(castleState, classicKeepStart);
       const expectedCost = getCastleUpgradeCost(lv);
-      const res = upgradeBuilding(castleState, keepStart);
+      const res = upgradeBuilding(castleState, classicKeepStart);
       expect(res.upgraded).toBe(true);
       expect(res.nextLevel).toBe(lv + 1);
       expect(res.expandedCoord).toBeUndefined();
       expect(res.state.gold.player).toBe(goldBefore - expectedCost);
       castleState = res.state;
       // Castle stays 3 hexes (no expansion), while max HP and per-turn regen strictly increase
-      expect(getOwnedCastleCluster(castleState, keepStart, 'player')).toHaveLength(3);
-      expect(getBuildingMaxHpAt(castleState, keepStart)).toBeGreaterThan(maxHpBefore);
-      expect(getBuildingRegenAt(castleState, keepStart)).toBeGreaterThan(regenBefore);
+      expect(getOwnedCastleCluster(castleState, classicKeepStart, 'player')).toHaveLength(3);
+      expect(getBuildingMaxHpAt(castleState, classicKeepStart)).toBeGreaterThan(maxHpBefore);
+      expect(getBuildingRegenAt(castleState, classicKeepStart)).toBeGreaterThan(regenBefore);
     }
 
     // Reached Lv7 (still 3 hexes): cannot upgrade further!
-    const keepInfo = getCastleKeepAndLevel(castleState, keepStart, 'player');
+    const keepInfo = getCastleKeepAndLevel(castleState, classicKeepStart, 'player');
     expect(keepInfo?.level).toBe(7);
-    expect(getBuildingUpgradeInfo(castleState, keepStart, 'player')).toBeNull();
-    expect(upgradeBuilding(castleState, keepStart).upgraded).toBe(false);
+    expect(getBuildingUpgradeInfo(castleState, classicKeepStart, 'player')).toBeNull();
+    expect(upgradeBuilding(castleState, classicKeepStart).upgraded).toBe(false);
   });
 
   it('scales castle turn income by castle level (Lv1=6G, +2G per level) and awards it on endTurn', () => {
@@ -1143,7 +1150,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       ...state,
       gold: createGoldMap({ player: 200 }),
     };
-    const keepCoord = { col: 1, row: 2 };
+    const [kCol, kRow] = Object.entries(state.castleOwners)
+      .find(([, o]) => o === 'player')![0]
+      .split(',')
+      .map(Number);
+    const keepCoord = { col: kCol, row: kRow };
 
     // Initial Lv1 castle -> +6G/turn
     const lv1Income = getFactionIncome(state, 'player');
@@ -1224,10 +1235,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(cleared.units.find((u) => u.id === 'p-caravan')?.caravanRoute).toBeUndefined();
   });
 
-  it('provides the 48x32 sixteen-castles grand map with 16 equilateral 3-hex castles and 1 starter castle per player', () => {
+  it('provides the 96x66 sixteen-castles grand map with 16 equilateral 3-hex castles and 1 starter castle per player', () => {
     const state2p = createInitialSkirmishState(505, 'sixteen-castles', undefined, 2);
-    expect(state2p.map.cols).toBe(48);
-    expect(state2p.map.rows).toBe(32);
+    expect(state2p.map.cols).toBe(96);
+    expect(state2p.map.rows).toBe(66);
 
     // Count all connected castle clusters and verify each is an equilateral 3-hex triangle
     const visited = new Set<string>();
@@ -1364,8 +1375,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(nightElfRing.length).toBeGreaterThan(0);
     expect(dwarfRing.length).toBeGreaterThan(0);
 
-    // Night Elf castle perimeter -> forest (preserving nearby village at (2,1))
-    expect(getTerrainAt(state.map, { col: 2, row: 1 })?.id).toBe('village');
+    // Night Elf castle perimeter -> forest (preserving buildings & river)
     for (const coord of nightElfRing) {
       const id = getTerrainAt(state.map, coord)?.id;
       if (id !== 'village' && id !== 'town' && id !== 'castle' && id !== 'river') {
@@ -1373,8 +1383,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       }
     }
 
-    // Dwarf castle perimeter -> hills (preserving nearby village at (22,14))
-    expect(getTerrainAt(state.map, { col: 22, row: 14 })?.id).toBe('village');
+    // Dwarf castle perimeter -> hills (preserving buildings & river)
     for (const coord of dwarfRing) {
       const id = getTerrainAt(state.map, coord)?.id;
       if (id !== 'village' && id !== 'town' && id !== 'castle' && id !== 'river') {
