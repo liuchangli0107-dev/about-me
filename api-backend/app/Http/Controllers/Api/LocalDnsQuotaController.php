@@ -100,11 +100,24 @@ class LocalDnsQuotaController extends Controller
                 gap_threshold INTEGER NOT NULL DEFAULT 10,
                 domains_json TEXT NOT NULL DEFAULT '[]',
                 force_mode TEXT NOT NULL DEFAULT 'auto',
+                force_mode_date TEXT DEFAULT NULL,
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         ");
+
+        $cols = array_column($pdo->query('PRAGMA table_info(quota_groups)')->fetchAll(), 'name');
+        if ($cols !== [] && !in_array('force_mode_date', $cols, true)) {
+            $pdo->exec('ALTER TABLE quota_groups ADD COLUMN force_mode_date TEXT DEFAULT NULL');
+            $pdo->exec("
+                UPDATE quota_groups
+                SET force_mode_date = date(updated_at, 'localtime')
+                WHERE force_mode = 'force_allow'
+                  AND force_mode_date IS NULL
+                  AND updated_at IS NOT NULL
+            ");
+        }
 
         $pdo->exec("
             CREATE TABLE IF NOT EXISTS quota_extensions (
@@ -311,6 +324,19 @@ class LocalDnsQuotaController extends Controller
         }
     }
 
+    private function resetExpiredForceAllow(PDO $pdo, string $todayStr): void
+    {
+        $stmt = $pdo->prepare("
+            UPDATE quota_groups
+            SET force_mode = 'auto',
+                force_mode_date = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE force_mode = 'force_allow'
+              AND (force_mode_date IS NULL OR force_mode_date != ?)
+        ");
+        $stmt->execute([$todayStr]);
+    }
+
     private function buildStatePayload(PDO $pdo, ?array $syncResult = null): array
     {
         $now = Carbon::now();
@@ -318,10 +344,12 @@ class LocalDnsQuotaController extends Controller
         $todayStart = $todayStr . ' 00:00:00';
         $isWeekend = $now->isWeekend();
 
+        $this->resetExpiredForceAllow($pdo, $todayStr);
+
         $settings = $this->loadSettings($pdo);
         $rows = $pdo->query('
             SELECT id, group_name, enabled, weekday_limit, weekend_limit,
-                   gap_threshold, domains_json, force_mode, sort_order, updated_at
+                   gap_threshold, domains_json, force_mode, force_mode_date, sort_order, updated_at
             FROM quota_groups
             ORDER BY sort_order ASC, id ASC
         ')->fetchAll();
@@ -341,6 +369,11 @@ class LocalDnsQuotaController extends Controller
             $forceMode = in_array($row['force_mode'], ['auto', 'force_block', 'force_allow'], true)
                 ? $row['force_mode']
                 : 'auto';
+            $forceModeDate = $row['force_mode_date'] ?? null;
+            if ($forceMode === 'force_allow' && $forceModeDate !== $todayStr) {
+                $forceMode = 'auto';
+                $forceModeDate = null;
+            }
 
             $usedMinutes = $this->calculateGroupUsedMinutes($pdo, $domains, $todayStart, $gapThreshold);
             $extraMinutes = $this->getExtraMinutesToday($pdo, (string) $row['group_name'], $todayStr);
@@ -375,6 +408,7 @@ class LocalDnsQuotaController extends Controller
                 'gap_threshold' => $gapThreshold,
                 'domains' => $domains,
                 'force_mode' => $forceMode,
+                'force_mode_date' => $forceModeDate,
                 'is_blocked' => $isBlocked,
                 'status' => $status,
                 'sort_order' => (int) $row['sort_order'],
@@ -499,12 +533,14 @@ class LocalDnsQuotaController extends Controller
                 return response()->json(['error' => "群組名稱「{$groupName}」已存在"], 422);
             }
 
+            $forceMode = $validated['force_mode'] ?? 'auto';
+            $forceModeDate = $forceMode === 'force_allow' ? Carbon::now()->format('Y-m-d') : null;
             $maxSort = (int) ($pdo->query('SELECT COALESCE(MAX(sort_order), -1) FROM quota_groups')->fetchColumn() ?? -1);
             $stmt = $pdo->prepare('
                 INSERT INTO quota_groups (
                     group_name, enabled, weekday_limit, weekend_limit,
-                    gap_threshold, domains_json, force_mode, sort_order, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    gap_threshold, domains_json, force_mode, force_mode_date, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ');
             $stmt->execute([
                 $groupName,
@@ -513,7 +549,8 @@ class LocalDnsQuotaController extends Controller
                 (int) $validated['weekend_limit'],
                 (int) ($validated['gap_threshold'] ?? self::DEFAULT_GAP_THRESHOLD),
                 json_encode($domains, JSON_UNESCAPED_UNICODE),
-                $validated['force_mode'] ?? 'auto',
+                $forceMode,
+                $forceModeDate,
                 $maxSort + 1,
             ]);
 
@@ -572,6 +609,19 @@ class LocalDnsQuotaController extends Controller
                 $domainsJson = json_encode($domains, JSON_UNESCAPED_UNICODE);
             }
 
+            $todayStr = Carbon::now()->format('Y-m-d');
+            if (array_key_exists('force_mode', $validated)) {
+                $newForceMode = (string) $validated['force_mode'];
+                $newForceModeDate = $newForceMode === 'force_allow' ? $todayStr : null;
+            } else {
+                $newForceMode = (string) $existing['force_mode'];
+                $newForceModeDate = $existing['force_mode_date'] ?? null;
+                if ($newForceMode === 'force_allow' && $newForceModeDate !== $todayStr) {
+                    $newForceMode = 'auto';
+                    $newForceModeDate = null;
+                }
+            }
+
             $stmt = $pdo->prepare('
                 UPDATE quota_groups
                 SET group_name = ?,
@@ -581,6 +631,7 @@ class LocalDnsQuotaController extends Controller
                     gap_threshold = ?,
                     domains_json = ?,
                     force_mode = ?,
+                    force_mode_date = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
             ');
@@ -591,7 +642,8 @@ class LocalDnsQuotaController extends Controller
                 array_key_exists('weekend_limit', $validated) ? (int) $validated['weekend_limit'] : (int) $existing['weekend_limit'],
                 array_key_exists('gap_threshold', $validated) ? (int) $validated['gap_threshold'] : (int) $existing['gap_threshold'],
                 $domainsJson,
-                $validated['force_mode'] ?? (string) $existing['force_mode'],
+                $newForceMode,
+                $newForceModeDate,
                 $id,
             ]);
 

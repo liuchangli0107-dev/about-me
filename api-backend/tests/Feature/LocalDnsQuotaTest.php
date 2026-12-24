@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PDO;
 use Tests\TestCase;
@@ -166,5 +167,78 @@ class LocalDnsQuotaTest extends TestCase
             ->deleteJson("/api/local/dns-quota/groups/{$groupId}")
             ->assertStatus(200)
             ->assertJsonCount(0, 'groups');
+    }
+
+    public function test_force_allow_resets_automatically_on_next_day_while_force_block_persists(): void
+    {
+        $user = User::factory()->create([
+            'username' => 'quotareset',
+            'role' => 'admin',
+            'is_active' => true,
+            'can_access_dns' => true,
+            'can_access_quota' => true,
+            'can_access_wesnoth' => true,
+        ]);
+        $token = $user->createToken('test')->plainTextToken;
+
+        Carbon::setTestNow(Carbon::parse('2026-12-24 14:00:00'));
+
+        try {
+            // 建立兩個群組：YouTube（今日放行）與 Instagram（強制封鎖）
+            $ytRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/local/dns-quota/groups', [
+                    'group_name' => 'YouTube',
+                    'weekday_limit' => 45,
+                    'weekend_limit' => 120,
+                    'domains' => ['*.youtube.com'],
+                    'force_mode' => 'force_allow',
+                ])
+                ->assertStatus(201)
+                ->assertJsonPath('groups.0.force_mode', 'force_allow')
+                ->assertJsonPath('groups.0.force_mode_date', '2026-12-24')
+                ->assertJsonPath('groups.0.status', 'force_allow');
+
+            $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/local/dns-quota/groups', [
+                    'group_name' => 'Instagram',
+                    'weekday_limit' => 15,
+                    'weekend_limit' => 15,
+                    'domains' => ['*.instagram.com'],
+                    'force_mode' => 'force_block',
+                ])
+                ->assertStatus(201)
+                ->assertJsonPath('groups.1.force_mode', 'force_block')
+                ->assertJsonPath('groups.1.force_mode_date', null);
+
+            // 當天稍晚查詢仍為今日放行
+            Carbon::setTestNow(Carbon::parse('2026-12-24 23:55:00'));
+            $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->getJson('/api/local/dns-quota')
+                ->assertStatus(200)
+                ->assertJsonPath('groups.0.force_mode', 'force_allow')
+                ->assertJsonPath('groups.0.status', 'force_allow');
+
+            // 跨日到隔天 00:01：YouTube 自動恢復為 auto，Instagram 維持 force_block
+            Carbon::setTestNow(Carbon::parse('2026-12-25 00:01:00'));
+            $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->getJson('/api/local/dns-quota')
+                ->assertStatus(200)
+                ->assertJsonPath('groups.0.force_mode', 'auto')
+                ->assertJsonPath('groups.0.force_mode_date', null)
+                ->assertJsonPath('groups.0.status', 'active')
+                ->assertJsonPath('groups.1.force_mode', 'force_block')
+                ->assertJsonPath('groups.1.status', 'force_block');
+
+            // 確認 DB 確實已落盤重設
+            $ytId = (int) $ytRes->json('groups.0.id');
+            $pdo = new PDO('sqlite:' . $this->tempDbPath);
+            $stmt = $pdo->prepare('SELECT force_mode, force_mode_date FROM quota_groups WHERE id = ?');
+            $stmt->execute([$ytId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            $this->assertSame('auto', $row['force_mode']);
+            $this->assertNull($row['force_mode_date']);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 }
