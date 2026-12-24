@@ -21,7 +21,6 @@ import LocalDnsQuotaManager from './components/LocalDnsQuotaManager';
 import AdminPortal from './components/AdminPortal';
 import Icon from './components/Icon';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { isLocalHostEnvironment } from './utils/localDnsQuota';
 
 const WesnothView = lazy(() => import('./ui/WesnothView'));
 
@@ -29,9 +28,8 @@ const AppContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState('about');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { user } = useAuth();
-  const isLocalHost = isLocalHostEnvironment();
   const canAccessQuota = Boolean(
-    isLocalHost && user && user.is_active && (user.role === 'admin' || user.can_access_quota),
+    user && user.is_active && (user.role === 'admin' || user.can_access_quota),
   );
   const canAccessWesnoth = Boolean(
     user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),

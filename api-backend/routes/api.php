@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DnsController;
 use App\Http\Controllers\Api\LocalDnsQuotaController;
+use App\Http\Controllers\Api\RemoteDnsQuotaController;
 use App\Http\Controllers\Api\WesnothSaveController;
 use Illuminate\Support\Facades\Route;
 
@@ -36,7 +37,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('/users/{user}', [AdminUserController::class, 'destroy']);
     });
 
-    // 本機限定：~/dns-monitor 域名使用時間控管 API（需本機環境 + can_access_dns 權限）
+    // 本機限定：~/dns-monitor 域名使用時間控管 API（需本機環境 + can_access_quota 權限）
     Route::prefix('local/dns-quota')->group(function () {
         Route::get('/', [LocalDnsQuotaController::class, 'index']);
         Route::patch('/settings', [LocalDnsQuotaController::class, 'updateSettings']);
@@ -46,7 +47,21 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/groups/{id}/extend', [LocalDnsQuotaController::class, 'extendGroup']);
         Route::post('/sync', [LocalDnsQuotaController::class, 'sync']);
     });
+
+    // 遠端多裝置域名使用時間控管 API（三台電腦各自獨立規則與計時，需 can_access_quota 權限）
+    Route::prefix('dns-quota')->group(function () {
+        Route::get('/', [RemoteDnsQuotaController::class, 'index']);
+        Route::patch('/settings', [RemoteDnsQuotaController::class, 'updateSettings']);
+        Route::post('/groups', [RemoteDnsQuotaController::class, 'storeGroup']);
+        Route::patch('/groups/{id}', [RemoteDnsQuotaController::class, 'updateGroup']);
+        Route::delete('/groups/{id}', [RemoteDnsQuotaController::class, 'destroyGroup']);
+        Route::post('/groups/{id}/extend', [RemoteDnsQuotaController::class, 'extendGroup']);
+        Route::post('/devices/{targetDevice}/clone', [RemoteDnsQuotaController::class, 'cloneDevice']);
+    });
 });
+
+// 遠端設備時間控管雙向同步（RSA / Token 驗證，供各台 Mac 的 quota_enforcer.py 與 bot_handler.py 呼叫）
+Route::post('/dns-quota/device-sync', [RemoteDnsQuotaController::class, 'deviceSync']);
 
 // DNS 監控查詢（改由 Sanctum 會員 Token + can_access_dns 權限控制）
 Route::get('/dns', [DnsController::class, 'index']);

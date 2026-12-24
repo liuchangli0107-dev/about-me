@@ -4,7 +4,10 @@ import {
   Bell,
   CheckCircle2,
   Clock,
+  Cloud,
+  Copy,
   Edit3,
+  Laptop,
   Plus,
   Power,
   RefreshCw,
@@ -20,13 +23,16 @@ import {
 import { useAuth } from '../context/AuthContext';
 import LoginCard from './LoginCard';
 import {
+  cloneRemoteDnsQuotaDevice,
   createLocalDnsQuotaGroup,
   deleteLocalDnsQuotaGroup,
   extendLocalDnsQuotaGroup,
   fetchLocalDnsQuota,
+  isLocalHostEnvironment,
   syncLocalDnsQuota,
   updateLocalDnsQuotaGroup,
   updateLocalDnsQuotaSettings,
+  type QuotaApiMode,
   type QuotaForceMode,
   type QuotaGroup,
   type QuotaStatePayload,
@@ -61,6 +67,11 @@ function parseDomainsText(text: string): string[] {
 
 const LocalDnsQuotaManager: React.FC = () => {
   const { user, token, isBootstrapping: authLoading } = useAuth();
+  const isLocalHost = isLocalHostEnvironment();
+  const [apiMode, setApiMode] = useState<QuotaApiMode>(isLocalHost ? 'local' : 'remote');
+  const [selectedDevice, setSelectedDevice] = useState<string>('');
+  const [newDeviceInput, setNewDeviceInput] = useState<string>('');
+  const [cloneSourceDevice, setCloneSourceDevice] = useState<string>('');
   const [data, setData] = useState<QuotaStatePayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -75,6 +86,8 @@ const LocalDnsQuotaManager: React.FC = () => {
 
   const [showBlockList, setShowBlockList] = useState(false);
 
+  const activeDeviceName = apiMode === 'remote' ? (selectedDevice || data?.selected_device || '') : '';
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -82,41 +95,52 @@ const LocalDnsQuotaManager: React.FC = () => {
     }, 3000);
   }, []);
 
-  const loadQuota = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const payload = await fetchLocalDnsQuota(token);
-      setData(payload);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '無法讀取本機域名配額資料');
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const loadQuota = useCallback(
+    async (overrideMode?: QuotaApiMode, overrideDevice?: string) => {
+      if (!token) return;
+      const targetMode = overrideMode ?? apiMode;
+      const targetDevice = overrideDevice ?? (targetMode === 'remote' ? selectedDevice : undefined);
+      setLoading(true);
+      setError(null);
+      try {
+        const payload = await fetchLocalDnsQuota(token, targetMode, targetDevice || undefined);
+        setData(payload);
+        if (targetMode === 'remote' && payload.selected_device && !overrideDevice) {
+          setSelectedDevice(payload.selected_device);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '無法讀取域名配額資料');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token, apiMode, selectedDevice],
+  );
 
   useEffect(() => {
     if (!token || !user?.can_access_quota) {
       return;
     }
     let cancelled = false;
-    fetchLocalDnsQuota(token)
+    fetchLocalDnsQuota(token, apiMode, apiMode === 'remote' ? selectedDevice || undefined : undefined)
       .then((payload) => {
         if (!cancelled) {
           setData(payload);
           setError(null);
+          if (apiMode === 'remote' && payload.selected_device && !selectedDevice) {
+            setSelectedDevice(payload.selected_device);
+          }
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : '無法讀取本機域名配額資料');
+          setError(err instanceof Error ? err.message : '無法讀取域名配額資料');
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [token, user?.can_access_quota]);
+  }, [token, user?.can_access_quota, apiMode, selectedDevice]);
 
   if (authLoading) {
     return (
@@ -155,12 +179,16 @@ const LocalDnsQuotaManager: React.FC = () => {
 
   const handleToggleGlobal = async () => {
     if (!data) return;
+    if (apiMode === 'remote' && !activeDeviceName) return;
     setBusyId('global');
     setError(null);
     try {
-      const next = await updateLocalDnsQuotaSettings(token, {
-        global_enabled: !data.settings.global_enabled,
-      });
+      const next = await updateLocalDnsQuotaSettings(
+        token,
+        { global_enabled: !data.settings.global_enabled },
+        apiMode,
+        activeDeviceName || undefined,
+      );
       setData(next);
       showToast(next.settings.global_enabled ? '已開啟全域域名時間控管' : '已暫停全域域名時間控管');
     } catch (err) {
@@ -172,12 +200,16 @@ const LocalDnsQuotaManager: React.FC = () => {
 
   const handleToggleTelegramNotify = async () => {
     if (!data) return;
+    if (apiMode === 'remote' && !activeDeviceName) return;
     setBusyId('tg');
     setError(null);
     try {
-      const next = await updateLocalDnsQuotaSettings(token, {
-        telegram_notify_enabled: !data.settings.telegram_notify_enabled,
-      });
+      const next = await updateLocalDnsQuotaSettings(
+        token,
+        { telegram_notify_enabled: !data.settings.telegram_notify_enabled },
+        apiMode,
+        activeDeviceName || undefined,
+      );
       setData(next);
       showToast(next.settings.telegram_notify_enabled ? '已開啟超時 Telegram 推播' : '已關閉超時 Telegram 推播');
     } catch (err) {
@@ -188,6 +220,11 @@ const LocalDnsQuotaManager: React.FC = () => {
   };
 
   const handleSyncNow = async () => {
+    if (apiMode === 'remote') {
+      await loadQuota('remote', activeDeviceName || undefined);
+      showToast('已重新載入雲端最新狀態（裝置將於 1 分鐘內自動套用）');
+      return;
+    }
     setBusyId('sync');
     setError(null);
     try {
@@ -205,9 +242,12 @@ const LocalDnsQuotaManager: React.FC = () => {
     setBusyId(`toggle-${group.id}`);
     setError(null);
     try {
-      const next = await updateLocalDnsQuotaGroup(token, group.id, {
-        enabled: !group.enabled,
-      });
+      const next = await updateLocalDnsQuotaGroup(
+        token,
+        group.id,
+        { enabled: !group.enabled },
+        apiMode,
+      );
       setData(next);
       showToast(`${group.group_name} 已${!group.enabled ? '啟用' : '停用'}`);
     } catch (err) {
@@ -222,10 +262,12 @@ const LocalDnsQuotaManager: React.FC = () => {
     setBusyId(`mode-${group.id}`);
     setError(null);
     try {
-      const next = await updateLocalDnsQuotaGroup(token, group.id, { force_mode: mode });
+      const next = await updateLocalDnsQuotaGroup(token, group.id, { force_mode: mode }, apiMode);
       setData(next);
       const label = mode === 'auto' ? '自動計時' : mode === 'force_block' ? '強制封鎖' : '今日放行';
-      showToast(`${group.group_name} 已切換為「${label}」`);
+      showToast(
+        `${group.group_name} 已切換為「${label}」${apiMode === 'remote' ? '（裝置 1 分鐘內同步生效）' : ''}`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : '切換模式失敗');
     } finally {
@@ -237,7 +279,12 @@ const LocalDnsQuotaManager: React.FC = () => {
     setBusyId(`ext-${group.id}`);
     setError(null);
     try {
-      const next = await extendLocalDnsQuotaGroup(token, group.id, reset ? { reset: true } : { minutes });
+      const next = await extendLocalDnsQuotaGroup(
+        token,
+        group.id,
+        reset ? { reset: true } : { minutes },
+        apiMode,
+      );
       setData(next);
       showToast(
         reset
@@ -273,15 +320,20 @@ const LocalDnsQuotaManager: React.FC = () => {
     setBusyId(`save-${groupId}`);
     setError(null);
     try {
-      const next = await updateLocalDnsQuotaGroup(token, groupId, {
-        group_name: editForm.group_name.trim(),
-        weekday_limit: editForm.weekday_limit,
-        weekend_limit: editForm.weekend_limit,
-        gap_threshold: editForm.gap_threshold,
-        domains,
-        force_mode: editForm.force_mode,
-        enabled: editForm.enabled,
-      });
+      const next = await updateLocalDnsQuotaGroup(
+        token,
+        groupId,
+        {
+          group_name: editForm.group_name.trim(),
+          weekday_limit: editForm.weekday_limit,
+          weekend_limit: editForm.weekend_limit,
+          gap_threshold: editForm.gap_threshold,
+          domains,
+          force_mode: editForm.force_mode,
+          enabled: editForm.enabled,
+        },
+        apiMode,
+      );
       setData(next);
       setEditingGroupId(null);
       showToast(`已更新「${editForm.group_name.trim()}」規則並套用`);
@@ -299,18 +351,27 @@ const LocalDnsQuotaManager: React.FC = () => {
       setError('請輸入群組名稱與至少一個網域（如 *.youtube.com）');
       return;
     }
+    if (apiMode === 'remote' && !activeDeviceName) {
+      setError('請先選擇或新增一台裝置');
+      return;
+    }
     setBusyId('create');
     setError(null);
     try {
-      const next = await createLocalDnsQuotaGroup(token, {
-        group_name: createForm.group_name.trim(),
-        enabled: createForm.enabled,
-        weekday_limit: createForm.weekday_limit,
-        weekend_limit: createForm.weekend_limit,
-        gap_threshold: createForm.gap_threshold,
-        domains,
-        force_mode: createForm.force_mode,
-      });
+      const next = await createLocalDnsQuotaGroup(
+        token,
+        {
+          group_name: createForm.group_name.trim(),
+          enabled: createForm.enabled,
+          weekday_limit: createForm.weekday_limit,
+          weekend_limit: createForm.weekend_limit,
+          gap_threshold: createForm.gap_threshold,
+          domains,
+          force_mode: createForm.force_mode,
+        },
+        apiMode,
+        activeDeviceName || undefined,
+      );
       setData(next);
       setShowCreateModal(false);
       setCreateForm(EMPTY_FORM);
@@ -329,7 +390,7 @@ const LocalDnsQuotaManager: React.FC = () => {
     setBusyId(`del-${group.id}`);
     setError(null);
     try {
-      const next = await deleteLocalDnsQuotaGroup(token, group.id);
+      const next = await deleteLocalDnsQuotaGroup(token, group.id, apiMode);
       setData(next);
       if (editingGroupId === group.id) {
         setEditingGroupId(null);
@@ -337,6 +398,24 @@ const LocalDnsQuotaManager: React.FC = () => {
       showToast(`已刪除「${group.group_name}」`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '刪除群組失敗');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCloneFromDevice = async () => {
+    if (!activeDeviceName || !cloneSourceDevice || activeDeviceName === cloneSourceDevice) return;
+    if (!window.confirm(`確定要從「${cloneSourceDevice}」複製全部規則覆蓋到「${activeDeviceName}」嗎？`)) {
+      return;
+    }
+    setBusyId('clone');
+    setError(null);
+    try {
+      const next = await cloneRemoteDnsQuotaDevice(token, activeDeviceName, cloneSourceDevice);
+      setData(next);
+      showToast(`已將「${cloneSourceDevice}」的規則複製至「${activeDeviceName}」`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '複製裝置規則失敗');
     } finally {
       setBusyId(null);
     }
@@ -357,9 +436,37 @@ const LocalDnsQuotaManager: React.FC = () => {
             <div>
               <div className="flex flex-wrap items-center gap-2 mb-2">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                  <Shield size={13} />
-                  127.0.0.1 本機專屬
+                  {apiMode === 'remote' ? <Cloud size={13} /> : <Shield size={13} />}
+                  {apiMode === 'remote' ? '雲端多裝置控管（每台獨立）' : '127.0.0.1 本機直連'}
                 </span>
+                {isLocalHost && (
+                  <div className="inline-flex items-center rounded-full bg-slate-800 p-0.5 border border-slate-700 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiMode('local');
+                        setEditingGroupId(null);
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full font-semibold transition ${
+                        apiMode === 'local' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      💻 本機直連
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiMode('remote');
+                        setEditingGroupId(null);
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full font-semibold transition ${
+                        apiMode === 'remote' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      ☁️ 遠端多裝置
+                    </button>
+                  </div>
+                )}
                 {data && (
                   <span
                     className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold border ${
@@ -377,7 +484,16 @@ const LocalDnsQuotaManager: React.FC = () => {
                 域名使用時間控管中心
               </h1>
               <p className="text-slate-400 text-sm mt-1">
-                直接讀寫 <code className="text-sky-300">~/dns-monitor/dns_monitor.db</code>，與每分鐘 cron 與 Telegram Bot 即時同步。
+                {apiMode === 'remote' ? (
+                  <>
+                    遠端獨立管理每台電腦的規則與計時；各台 Mac 每分鐘透過{' '}
+                    <code className="text-sky-300">quota_enforcer.py</code> 自動雙向同步。
+                  </>
+                ) : (
+                  <>
+                    直接讀寫 <code className="text-sky-300">~/dns-monitor/dns_monitor.db</code>，與每分鐘 cron 與 Telegram Bot 即時同步。
+                  </>
+                )}
               </p>
             </div>
 
@@ -452,6 +568,111 @@ const LocalDnsQuotaManager: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Remote Multi-Device Selector */}
+          {apiMode === 'remote' && (
+            <div className="mt-5 pt-5 border-t border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-300">
+                  <Laptop size={14} className="text-sky-400" />
+                  <span>選擇要控管的電腦（每台獨立規則與計時）：</span>
+                </div>
+                {data?.device_meta && (
+                  <span className="text-[11px] text-slate-400">
+                    版本 r{data.device_meta.revision} ·{' '}
+                    {data.device_meta.last_sync_at
+                      ? `最後同步：${new Date(data.device_meta.last_sync_at).toLocaleString('zh-TW')}`
+                      : '尚未收到此電腦同步'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(data?.devices ?? []).map((dev) => {
+                  const isSelected = dev.device_name === activeDeviceName;
+                  return (
+                    <button
+                      key={dev.device_name}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDevice(dev.device_name);
+                        setEditingGroupId(null);
+                      }}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                        isSelected
+                          ? 'bg-sky-500 text-white border-sky-400 shadow-lg shadow-sky-900/40'
+                          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          dev.last_sync_at ? 'bg-emerald-400' : 'bg-slate-500'
+                        }`}
+                      />
+                      <span>{dev.device_name}</span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-sky-600/80 text-sky-100' : 'bg-slate-900 text-slate-400'}`}>
+                        {dev.group_count} 組
+                      </span>
+                    </button>
+                  );
+                })}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = newDeviceInput.trim();
+                    if (!trimmed) return;
+                    setSelectedDevice(trimmed);
+                    setNewDeviceInput('');
+                  }}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={newDeviceInput}
+                    onChange={(e) => setNewDeviceInput(e.target.value)}
+                    placeholder="輸入新裝置名稱..."
+                    className="w-36 px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+                  >
+                    切換/新增
+                  </button>
+                </form>
+              </div>
+
+              {activeDeviceName && (data?.devices?.length ?? 0) > 1 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <Copy size={13} className="text-slate-400" />
+                  <span>從其他裝置複製規則至「{activeDeviceName}」：</span>
+                  <select
+                    value={cloneSourceDevice}
+                    onChange={(e) => setCloneSourceDevice(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-xs"
+                  >
+                    <option value="">選擇來源裝置...</option>
+                    {(data?.devices ?? [])
+                      .filter((d) => d.device_name !== activeDeviceName && d.group_count > 0)
+                      .map((d) => (
+                        <option key={d.device_name} value={d.device_name}>
+                          {d.device_name}（{d.group_count} 組規則）
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!cloneSourceDevice || busyId === 'clone'}
+                    onClick={() => void handleCloneFromDevice()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 font-semibold"
+                  >
+                    複製套用
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Summary KPI Row */}
           {data && (

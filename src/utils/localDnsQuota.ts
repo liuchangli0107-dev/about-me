@@ -2,6 +2,22 @@ import { getApiEndpoint } from './auth';
 
 export type QuotaForceMode = 'auto' | 'force_block' | 'force_allow';
 export type QuotaGroupStatus = 'active' | 'blocked' | 'force_block' | 'force_allow' | 'disabled';
+export type QuotaApiMode = 'remote' | 'local';
+
+export interface QuotaDeviceSummary {
+  readonly device_name: string;
+  readonly global_enabled: boolean;
+  readonly revision: number;
+  readonly last_sync_at: string | null;
+  readonly group_count: number;
+  readonly block_file_count: number;
+}
+
+export interface QuotaDeviceMeta {
+  readonly device_name: string;
+  readonly revision: number;
+  readonly last_sync_at: string | null;
+}
 
 export interface QuotaSettings {
   readonly global_enabled: boolean;
@@ -45,8 +61,12 @@ export interface QuotaSyncResult {
 }
 
 export interface QuotaStatePayload {
+  readonly mode?: QuotaApiMode;
   readonly date: string;
   readonly is_weekend: boolean;
+  readonly devices?: readonly QuotaDeviceSummary[];
+  readonly selected_device?: string | null;
+  readonly device_meta?: QuotaDeviceMeta | null;
   readonly settings: QuotaSettings;
   readonly groups: readonly QuotaGroup[];
   readonly block_file: QuotaBlockFileStatus;
@@ -128,27 +148,46 @@ async function requestQuotaApi(
   return (await response.json()) as QuotaStatePayload;
 }
 
-export function fetchLocalDnsQuota(token: string): Promise<QuotaStatePayload> {
-  return requestQuotaApi('/api/local/dns-quota', token);
+function quotaBasePath(mode: QuotaApiMode): string {
+  return mode === 'remote' ? '/api/dns-quota' : '/api/local/dns-quota';
+}
+
+export function fetchLocalDnsQuota(
+  token: string,
+  mode: QuotaApiMode = 'local',
+  deviceName?: string,
+): Promise<QuotaStatePayload> {
+  const base = quotaBasePath(mode);
+  const query =
+    mode === 'remote' && deviceName
+      ? `?device=${encodeURIComponent(deviceName)}`
+      : '';
+  return requestQuotaApi(`${base}${query}`, token);
 }
 
 export function updateLocalDnsQuotaSettings(
   token: string,
   payload: Partial<QuotaSettings>,
+  mode: QuotaApiMode = 'local',
+  deviceName?: string,
 ): Promise<QuotaStatePayload> {
-  return requestQuotaApi('/api/local/dns-quota/settings', token, {
+  const body = mode === 'remote' ? { ...payload, device_name: deviceName } : payload;
+  return requestQuotaApi(`${quotaBasePath(mode)}/settings`, token, {
     method: 'PATCH',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
 }
 
 export function createLocalDnsQuotaGroup(
   token: string,
   payload: CreateQuotaGroupPayload,
+  mode: QuotaApiMode = 'local',
+  deviceName?: string,
 ): Promise<QuotaStatePayload> {
-  return requestQuotaApi('/api/local/dns-quota/groups', token, {
+  const body = mode === 'remote' ? { ...payload, device_name: deviceName } : payload;
+  return requestQuotaApi(`${quotaBasePath(mode)}/groups`, token, {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
 }
 
@@ -156,8 +195,9 @@ export function updateLocalDnsQuotaGroup(
   token: string,
   id: number,
   payload: UpdateQuotaGroupPayload,
+  mode: QuotaApiMode = 'local',
 ): Promise<QuotaStatePayload> {
-  return requestQuotaApi(`/api/local/dns-quota/groups/${id}`, token, {
+  return requestQuotaApi(`${quotaBasePath(mode)}/groups/${id}`, token, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
@@ -166,8 +206,9 @@ export function updateLocalDnsQuotaGroup(
 export function deleteLocalDnsQuotaGroup(
   token: string,
   id: number,
+  mode: QuotaApiMode = 'local',
 ): Promise<QuotaStatePayload> {
-  return requestQuotaApi(`/api/local/dns-quota/groups/${id}`, token, {
+  return requestQuotaApi(`${quotaBasePath(mode)}/groups/${id}`, token, {
     method: 'DELETE',
   });
 }
@@ -176,8 +217,9 @@ export function extendLocalDnsQuotaGroup(
   token: string,
   id: number,
   payload: { minutes?: number; reset?: boolean },
+  mode: QuotaApiMode = 'local',
 ): Promise<QuotaStatePayload> {
-  return requestQuotaApi(`/api/local/dns-quota/groups/${id}/extend`, token, {
+  return requestQuotaApi(`${quotaBasePath(mode)}/groups/${id}/extend`, token, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -186,5 +228,16 @@ export function extendLocalDnsQuotaGroup(
 export function syncLocalDnsQuota(token: string): Promise<QuotaStatePayload> {
   return requestQuotaApi('/api/local/dns-quota/sync', token, {
     method: 'POST',
+  });
+}
+
+export function cloneRemoteDnsQuotaDevice(
+  token: string,
+  targetDevice: string,
+  sourceDevice: string,
+): Promise<QuotaStatePayload> {
+  return requestQuotaApi(`/api/dns-quota/devices/${encodeURIComponent(targetDevice)}/clone`, token, {
+    method: 'POST',
+    body: JSON.stringify({ source_device: sourceDevice }),
   });
 }
