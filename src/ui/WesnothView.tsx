@@ -62,6 +62,7 @@ import {
 import {
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
+  GOBROU_HERO_TEMPLATE_ID,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
   PROMOTION_LEVEL,
@@ -85,6 +86,7 @@ import {
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
   getCaravanTradeOptions,
+  getEnvoyTreatyOptions,
   getFactionIncome,
   getMercCampBranch,
   getMercCampOwner,
@@ -94,10 +96,12 @@ import {
   getMinRecruitCost,
   getPromotionCost,
   getRecruitableCastleHexes,
+  getRevivableHeroes,
   getShrineBonus,
   getSideLabel,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hasNonAggressionTreaty,
   hireMercenary,
   isSiegeableBuilding,
   isUnownedBuilding,
@@ -105,13 +109,16 @@ import {
   moveUnit,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  reviveHero,
   setCaravanTradeRoute,
+  signOrCancelTreaty,
   subjugateCreep,
   toggleFogOfWar,
   tradeWithCastle,
   undoLastAction,
   upgradeBuilding,
   waitUnit,
+  type DiplomaticTreatyType,
   type HistoryState,
 } from '../core/state';
 import {
@@ -331,13 +338,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     for (const u of gameState.units) {
       if (
         u.faction !== selectedUnit.faction &&
+        !hasNonAggressionTreaty(gameState, selectedUnit.faction, u.faction) &&
         hexDistance(selectedUnit.position, u.position) === 1
       ) {
         ids.add(u.id);
       }
     }
     return ids;
-  }, [isAiTurn, gameState.units, gameState.activeFaction, gameState.winner, selectedUnit]);
+  }, [isAiTurn, gameState, selectedUnit]);
 
   const availableCastles = useMemo(() => {
     if (isAiTurn || gameState.winner !== null) {
@@ -1666,6 +1674,31 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
   };
 
+  const handleReviveHeroConfirm = (
+    heroUnitId: string,
+    castleCoord: OffsetCoord,
+  ) => {
+    const res = reviveHero(gameState, heroUnitId, castleCoord);
+    if (res.revivedUnit) {
+      playSoundEffect('recruit', soundEnabled);
+      pushFloatingText(
+        castleCoord,
+        `✨ 復活 ${res.revivedUnit.name} Lv${res.revivedUnit.level}`,
+        '#f0abfc',
+        -10,
+        1400,
+      );
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(res.revivedUnit.id);
+      setRecruitCastle(null);
+      setSaveNotice(
+        `✨ 已花費 ${res.costPaid}G 於城堡復活 Lv${res.revivedUnit.level} 英雄「${res.revivedUnit.name}」！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
   const handleHireMercenary = (
     templateId: string,
     campCoord: OffsetCoord,
@@ -1679,6 +1712,27 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       setSelectedUnitId(res.recruitedUnit.id);
       setActiveMercCamp(null);
       setSaveNotice(`⛺ 已僱傭中立傭兵「${res.recruitedUnit.name}」！`);
+    }
+  };
+
+  const handleEnvoyTreaty = (
+    unitId: string,
+    targetFaction: PlayableFactionId,
+    treatyType: DiplomaticTreatyType,
+    action: 'sign' | 'cancel',
+  ) => {
+    const res = signOrCancelTreaty(gameState, unitId, targetFaction, treatyType, action);
+    if (res.ok) {
+      playSoundEffect('capture', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      const label = treatyType === 'mutual_defense' ? '互相安保條約' : '互不侵犯條約';
+      setSaveNotice(
+        action === 'sign'
+          ? `${treatyType === 'mutual_defense' ? '🛡️' : '🕊️'} 已與 ${getSideLabel(gameState, targetFaction)} 簽訂${label}！`
+          : `📜 已取消與 ${getSideLabel(gameState, targetFaction)} 的${label}。`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -2415,6 +2469,91 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             {selectedUnit &&
               !isAiTurn &&
               gameState.winner === null &&
+              selectedUnit.isEnvoy &&
+              !selectedUnit.hasAttacked && (
+                <div className="px-3 py-2 rounded-xl bg-sky-950/92 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-col gap-1.5 text-xs max-w-[92vw]">
+                  <div className="flex items-center justify-between gap-2 text-sky-200 font-bold">
+                    <span>🕊️ 外交使者條約談判（友好 ≥ 50 互不侵犯 · 友好 100 互相安保）</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {getEnvoyTreatyOptions(gameState, selectedUnit.id).map((opt) => (
+                      <div
+                        key={`envoy-${opt.targetFaction}`}
+                        className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700/80"
+                      >
+                        <span className="font-semibold text-slate-200">
+                          {opt.targetLabel}
+                        </span>
+                        <span
+                          className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                            opt.friendliness >= 100
+                              ? 'bg-emerald-500/25 text-emerald-200'
+                              : opt.friendliness >= 50
+                                ? 'bg-sky-500/25 text-sky-200'
+                                : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          友好 {opt.friendliness >= 0 ? `+${opt.friendliness}` : opt.friendliness}
+                        </span>
+                        {opt.canSignNonAggression && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'sign')
+                            }
+                            className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                          >
+                            🕊️ 簽訂互不侵犯
+                          </button>
+                        )}
+                        {opt.canCancelNonAggression && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'cancel')
+                            }
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                          >
+                            ✖ 取消互不侵犯
+                          </button>
+                        )}
+                        {opt.canSignMutualDefense && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'sign')
+                            }
+                            className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
+                          >
+                            🛡️ 簽訂互相安保
+                          </button>
+                        )}
+                        {opt.canCancelMutualDefense && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'cancel')
+                            }
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                          >
+                            ✖ 取消互相安保
+                          </button>
+                        )}
+                        {!opt.canSignNonAggression &&
+                          !opt.canCancelNonAggression &&
+                          !opt.canSignMutualDefense &&
+                          !opt.canCancelMutualDefense && (
+                            <span className="text-[11px] text-slate-500">需友好 ≥ 50</span>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {selectedUnit &&
+              !isAiTurn &&
+              gameState.winner === null &&
               selectedUnit.isCaravan &&
               !selectedUnit.hasAttacked && (
                 <div className="px-3 py-1.5 rounded-xl bg-amber-950/90 border border-amber-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
@@ -3061,11 +3200,16 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               u.faction === gameState.activeFaction &&
               u.isHero &&
               !u.isHybridHero &&
+              u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
               u.hp > 0,
           )}
           livingHybridHeroIds={gameState.units
-            .filter((u) => u.isHybridHero && u.hp > 0)
+            .filter(
+              (u) =>
+                (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) && u.hp > 0,
+            )
             .map((u) => u.typeId)}
+          fallenHeroes={getRevivableHeroes(gameState, gameState.activeFaction)}
           availableCastles={availableCastles}
           selectedCastle={recruitCastle}
           castleUpgradeInfo={getBuildingUpgradeInfo(
@@ -3075,6 +3219,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           )}
           onSelectCastle={setRecruitCastle}
           onRecruit={handleRecruitConfirm}
+          onReviveHero={handleReviveHeroConfirm}
           onUpgradeCastle={(castleCoord) => handleUpgradeBuilding(castleCoord)}
           onCancel={() => setRecruitCastle(null)}
         />

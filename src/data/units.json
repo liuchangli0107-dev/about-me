@@ -380,5 +380,22 @@
       { "id": "caravan-blunderbuss", "name": "護衛火槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
     ],
     "resistances": { "blade": 10, "pierce": 10, "impact": 15 }
+  },
+  "envoy": {
+    "typeId": "envoy",
+    "name": "外交使者",
+    "race": "human",
+    "isEnvoy": true,
+    "specialSummary": "通用外交單位：可與友好度 ≥ 50 玩家簽訂／取消「互不侵犯條約」；與友好度 100 玩家簽訂／取消「互相安保條約」（具游擊能力方便穿梭戰線）",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 12,
+    "alignment": "neutral",
+    "maxHp": 26,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "diplomatic-staff", "name": "使節權杖", "damage": 3, "strikes": 2, "range": "melee", "type": "impact" }
+    ],
+    "resistances": { "fire": 10 }
   }
 }

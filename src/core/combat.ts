@@ -29,7 +29,8 @@ export type UnitAbility =
   | 'cures'
   | 'leadership'
   | 'skirmisher'
-  | 'swarm';
+  | 'swarm'
+  | 'devour';
 export type Alignment = 'lawful' | 'neutral' | 'chaotic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -42,6 +43,7 @@ export const UNIT_ABILITY_LABELS: Readonly<Record<UnitAbility, string>> = {
   leadership: '領袖 +25%',
   skirmisher: '游擊(無視ZoC)',
   swarm: '群聚(+10%/友)',
+  devour: '吞噬(擊殺習技)',
 };
 
 export const SWARM_BONUS_PER_ALLY = 10;

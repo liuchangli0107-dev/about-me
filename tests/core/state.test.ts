@@ -41,7 +41,9 @@ import {
   CREEP_HERO_TEMPLATE_ID,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
+  ENVOY_TEMPLATE_ID,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
+  GOBROU_HERO_TEMPLATE_ID,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
@@ -95,21 +97,29 @@ import {
   getCastleKeepAndLevel,
   getCastleUpgradeCost,
   getEffectiveRecruitCost,
+  getEnvoyTreatyOptions,
+  getHeroReviveCost,
   getHybridHeroesForRace,
   getFactionIncome,
   getLairCoords,
   getOwnedCastleCluster,
   getRecruitableCastleHexes,
+  getRecruitableUnitIds,
+  getRevivableHeroes,
   getShrineBonus,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hasMutualDefenseTreaty,
+  hasNonAggressionTreaty,
   isSiegeableBuilding,
   mediateWithCastle,
   moveUnit,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  reviveHero,
   runCreepPhase,
   setCaravanTradeRoute,
+  signOrCancelTreaty,
   subjugateCreep,
   tradeWithCastle,
   undoLastAction,
@@ -2152,5 +2162,259 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const hordeComm = recruitCaravanAtGoblinCastle(hordeAtBilgewater, partnerCastle);
     expect(hordeComm.recruitedUnit?.isCaravan).toBe(true);
     expect(hordeComm.state.gold.enemy).toBe(10 + GOBLIN_CASTLE_CARAVAN_COMMISSION);
+  });
+
+  it('restricts hybrid heroes to bloodline races and supports Envoy Non-Aggression (>=50) & Mutual Defense (100) treaties', () => {
+    const map = createMapFromAscii([
+      'CGGG',
+      'GGGG',
+      'GGGC',
+    ]);
+    // 1. 混血英雄限有血緣種族召喚：人類不可召喚雷克薩（獸人×食人魔），但可召喚阿拉托爾（人類×高等精靈）與外交使者
+    const humanState = makeTestState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'dwarf', side3: 'orc' },
+      activeSides: ['player', 'enemy', 'side3'],
+      castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+      gold: createGoldMap({ player: 120, enemy: 120, side3: 120 }),
+      units: [
+        createGameUnit('p-w', 'warrior', 'player', { col: 1, row: 0 }, { race: 'human' }),
+        createGameUnit('e-w', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'dwarf' }),
+        createGameUnit('s3-w', 'warrior', 'side3', { col: 2, row: 1 }, { race: 'orc' }),
+      ],
+    });
+
+    expect(getRecruitableUnitIds(humanState, 'player')).not.toContain('hero-hybrid-rexxar');
+    expect(getRecruitableUnitIds(humanState, 'player')).toContain('hero-hybrid-arator');
+    expect(getRecruitableUnitIds(humanState, 'player')).toContain(ENVOY_TEMPLATE_ID);
+
+    const deniedRexxar = recruitUnit(humanState, 'hero-hybrid-rexxar', { col: 0, row: 0 });
+    expect(deniedRexxar.recruitedUnit).toBeNull();
+    expect(deniedRexxar.error).toContain('無法召喚');
+
+    // 召喚通用「外交使者」
+    const recEnvoy = recruitUnit(humanState, ENVOY_TEMPLATE_ID, { col: 0, row: 0 });
+    expect(recEnvoy.recruitedUnit?.isEnvoy).toBe(true);
+    expect(recEnvoy.recruitedUnit?.race).toBe('human');
+
+    // 2. 使者條約測試：人類與矮人設為友好度 +60（>= 50，未滿 100）
+    const state: GameState = {
+      ...recEnvoy.state,
+      units: recEnvoy.state.units.map((u) =>
+        u.id === recEnvoy.recruitedUnit!.id ? { ...u, hasAttacked: false, movesLeft: u.maxMoves } : u,
+      ),
+      racialHatred: adjustRacialFriendliness(
+        undefined,
+        'human',
+        'dwarf',
+        60 - getRacialFriendliness('human', 'dwarf'),
+      ).map,
+    };
+    const envoyId = recEnvoy.recruitedUnit!.id;
+
+    const optsAt60 = getEnvoyTreatyOptions(state, envoyId);
+    const dwarfOpt60 = optsAt60.find((o) => o.targetFaction === 'enemy')!;
+    expect(dwarfOpt60.friendliness).toBe(60);
+    expect(dwarfOpt60.canSignNonAggression).toBe(true);
+    expect(dwarfOpt60.canSignMutualDefense).toBe(false);
+
+    // 友好度 60 不可簽訂互相安保條約（需 100）
+    const failMdp = signOrCancelTreaty(state, envoyId, 'enemy', 'mutual_defense', 'sign');
+    expect(failMdp.ok).toBe(false);
+
+    // 簽訂互不侵犯條約成功 -> 雙方無法互相攻擊
+    const napRes = signOrCancelTreaty(state, envoyId, 'enemy', 'non_aggression', 'sign');
+    expect(napRes.ok).toBe(true);
+    expect(hasNonAggressionTreaty(napRes.state, 'player', 'enemy')).toBe(true);
+
+    const blockedAttack = attackUnit(napRes.state, 'p-w', 'e-w', 'sword', createFixedRng([0.01]));
+    expect(blockedAttack.resolution).toBeNull();
+
+    // 取消互不侵犯條約 -> 恢復可攻擊
+    const resetEnvoyNap: GameState = {
+      ...napRes.state,
+      units: napRes.state.units.map((u) => (u.id === envoyId ? { ...u, hasAttacked: false } : u)),
+    };
+    const cancelNap = signOrCancelTreaty(resetEnvoyNap, envoyId, 'enemy', 'non_aggression', 'cancel');
+    expect(cancelNap.ok).toBe(true);
+    expect(hasNonAggressionTreaty(cancelNap.state, 'player', 'enemy')).toBe(false);
+
+    // 3. 友好度達 100 -> 可簽訂互相安保條約；當第三方 (side3) 攻擊盟友 (enemy) 時觸發安保宣戰
+    const stateAt100: GameState = {
+      ...cancelNap.state,
+      units: cancelNap.state.units.map((u) => (u.id === envoyId ? { ...u, hasAttacked: false } : u)),
+      racialHatred: adjustRacialFriendliness(
+        adjustRacialFriendliness(cancelNap.state.racialHatred, 'human', 'dwarf', 40).map,
+        'human',
+        'orc',
+        10 - getRacialFriendliness('human', 'orc', cancelNap.state.racialHatred),
+      ).map,
+    };
+    const mdpRes = signOrCancelTreaty(stateAt100, envoyId, 'enemy', 'mutual_defense', 'sign');
+    expect(mdpRes.ok).toBe(true);
+    expect(hasMutualDefenseTreaty(mdpRes.state, 'player', 'enemy')).toBe(true);
+    expect(hasNonAggressionTreaty(mdpRes.state, 'player', 'enemy')).toBe(true);
+
+    // 第三方 side3（獸人）攻擊 enemy（矮人），原本與獸人友好度 +10 的 player（人類）觸發互相安保條約轉為敵對！
+    const side3Turn: GameState = { ...mdpRes.state, activeFaction: 'side3' };
+    const attackByThird = attackUnit(side3Turn, 's3-w', 'e-w', 'axe', createFixedRng([0.01]));
+    expect(attackByThird.resolution).not.toBeNull();
+    expect(getRacialFriendliness('human', 'orc', attackByThird.state.racialHatred)).toBeLessThan(0);
+
+    // 可由使者取消互相安保條約
+    const backToPlayer: GameState = {
+      ...attackByThird.state,
+      activeFaction: 'player',
+      units: attackByThird.state.units.map((u) =>
+        u.id === envoyId ? { ...u, hasAttacked: false } : u,
+      ),
+    };
+    const cancelMdp = signOrCancelTreaty(backToPlayer, envoyId, 'enemy', 'mutual_defense', 'cancel');
+    expect(cancelMdp.ok).toBe(true);
+    expect(hasMutualDefenseTreaty(cancelMdp.state, 'player', 'enemy')).toBe(false);
+  });
+
+  it('adds Re:Monster hero Gobrou with baseline Goblin Warrior stats and permanent Devour skill absorption on kill', () => {
+    const map = createMapFromAscii([
+      'CCGG',
+      'GGGG',
+      'GGCC',
+    ]);
+    const gobrouTpl = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
+    expect(gobrouTpl).toBeDefined();
+    expect(gobrouTpl.name).toBe('哥布朗');
+    expect(gobrouTpl.maxHp).toBe(UNIT_TEMPLATES.warrior.maxHp);
+    expect(gobrouTpl.maxMoves).toBe(UNIT_TEMPLATES.warrior.maxMoves);
+    expect(gobrouTpl.abilities).toEqual(['devour']);
+
+    const baseState = makeTestState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      castleOwners: { '0,0': 'player', '1,0': 'player', '2,2': 'enemy', '3,2': 'enemy' },
+      gold: createGoldMap({ player: 120, enemy: 120 }),
+      units: [
+        createGameUnit('p-init', 'warrior', 'player', { col: 0, row: 1 }),
+        createGameUnit('e-paladin', 'paladin', 'enemy', { col: 1, row: 1 }, { hp: 3 }),
+        createGameUnit('e-zeppelin', 'goblin-zeppelin', 'enemy', { col: 2, row: 1 }, { hp: 3 }),
+      ],
+    });
+
+    // 召喚哥布朗（不佔種族英雄名額，全場限 1 位）
+    const recGobrou = recruitUnit(baseState, GOBROU_HERO_TEMPLATE_ID, { col: 0, row: 0 });
+    expect(recGobrou.recruitedUnit?.typeId).toBe(GOBROU_HERO_TEMPLATE_ID);
+    const dupGobrou = recruitUnit(recGobrou.state, GOBROU_HERO_TEMPLATE_ID, { col: 1, row: 0 });
+    expect(dupGobrou.recruitedUnit).toBeNull();
+    const recHumanHero = recruitUnit(recGobrou.state, 'hero-human', { col: 1, row: 0 });
+    expect(recHumanHero.recruitedUnit?.typeId).toBe('hero-human');
+
+    // 讓哥布朗移動至 (0,1) 旁並擊殺殘血聖騎士（擁有 cures 能力、遠程 magical 特效、20% 斬擊抗性）
+    const readyGobrouState: GameState = {
+      ...recHumanHero.state,
+      units: recHumanHero.state.units.map((u) =>
+        u.id === recGobrou.recruitedUnit!.id
+          ? { ...u, position: { col: 1, row: 0 }, hp: 20, hasAttacked: false, movesLeft: 5 }
+          : u,
+      ),
+    };
+    const killPaladin = attackUnit(
+      readyGobrouState,
+      recGobrou.recruitedUnit!.id,
+      'e-paladin',
+      'goblin-blade',
+      createFixedRng([0.01]),
+    );
+    expect(killPaladin.resolution?.defenderKilled).toBe(true);
+
+    const gobrouAfterPaladin = killPaladin.state.units.find(
+      (u) => u.id === recGobrou.recruitedUnit!.id,
+    )!;
+    // 吞噬成功：獲得 cures 主被動能力、遠程武器獲得 magical 特效、斬擊抗性提升、回復生命且記錄於 stackedSkills
+    expect(gobrouAfterPaladin.abilities).toContain('devour');
+    expect(gobrouAfterPaladin.abilities).toContain('cures');
+    expect(gobrouAfterPaladin.weapons.find((w) => w.range === 'ranged')?.specials).toContain('magical');
+    expect(gobrouAfterPaladin.resistances?.blade).toBeGreaterThan(10);
+    expect(gobrouAfterPaladin.stackedSkills?.length).toBeGreaterThanOrEqual(2);
+
+    // 接著擊殺飛行單位「熱砂飛艇」-> 吞噬獲得 flying 與 marksman
+    const readyForZeppelin: GameState = {
+      ...killPaladin.state,
+      units: killPaladin.state.units.map((u) =>
+        u.id === gobrouAfterPaladin.id
+          ? { ...u, position: { col: 2, row: 0 }, hasAttacked: false, movesLeft: 5 }
+          : u,
+      ),
+    };
+    const killZeppelin = attackUnit(
+      readyForZeppelin,
+      gobrouAfterPaladin.id,
+      'e-zeppelin',
+      'goblin-blade',
+      createFixedRng([0.01]),
+    );
+    const gobrouAfterZeppelin = killZeppelin.state.units.find(
+      (u) => u.id === gobrouAfterPaladin.id,
+    )!;
+    expect(gobrouAfterZeppelin.flying).toBe(true);
+    expect(gobrouAfterZeppelin.weapons.find((w) => w.range === 'ranged')?.specials).toContain('marksman');
+  });
+
+  it('allows reviving fallen heroes at a friendly castle for gold while preserving level and devoured skills', () => {
+    const map = createMapFromAscii([
+      'CGGG',
+      'GGGG',
+      'GGGC',
+    ]);
+    // 安排一個已升級至 Lv4 且吞噬過 cures 與 flying 的哥布朗殘血戰死
+    const fallenGobrouBase = createGameUnit('p-gobrou', GOBROU_HERO_TEMPLATE_ID, 'player', { col: 1, row: 0 }, {
+      level: 4,
+      hp: 1,
+    });
+    const poweredGobrou = {
+      ...fallenGobrouBase,
+      maxHp: 56,
+      abilities: ['devour' as const, 'cures' as const],
+      flying: true,
+      stackedSkills: ['【吞噬】淨化 +3', '【吞噬】飛行'],
+    };
+    const state = makeTestState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+      gold: createGoldMap({ player: 100, enemy: 100 }),
+      activeFaction: 'enemy',
+      units: [
+        createGameUnit('p-guard', 'warrior', 'player', { col: 0, row: 1 }),
+        poweredGobrou,
+        createGameUnit('e-killer', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
+      ],
+    });
+
+    // 敵軍擊殺哥布朗
+    const killRes = attackUnit(state, 'e-killer', 'p-gobrou', 'greatsword', createFixedRng([0.01]));
+    expect(killRes.resolution?.defenderKilled).toBe(true);
+
+    // 切回 player 回合：檢查可復活清單
+    const playerTurn: GameState = { ...killRes.state, activeFaction: 'player' };
+    const revivable = getRevivableHeroes(playerTurn, 'player');
+    expect(revivable).toHaveLength(1);
+    expect(revivable[0].unit.typeId).toBe(GOBROU_HERO_TEMPLATE_ID);
+    expect(revivable[0].unit.level).toBe(4);
+
+    const expectedCost = getHeroReviveCost(revivable[0].unit, 'human');
+    expect(expectedCost).toBeGreaterThan(0);
+
+    // 在己方城堡 (0,0) 花費金幣復活 -> 滿血回歸並完整保留等級與吞噬技能
+    const reviveRes = reviveHero(playerTurn, revivable[0].unit.id, { col: 0, row: 0 });
+    expect(reviveRes.revivedUnit).not.toBeNull();
+    expect(reviveRes.costPaid).toBe(expectedCost);
+    expect(reviveRes.state.gold.player).toBe(100 - expectedCost);
+    expect(reviveRes.revivedUnit?.hp).toBe(56);
+    expect(reviveRes.revivedUnit?.level).toBe(4);
+    expect(reviveRes.revivedUnit?.flying).toBe(true);
+    expect(reviveRes.revivedUnit?.abilities).toContain('cures');
+    expect(reviveRes.revivedUnit?.stackedSkills).toEqual(['【吞噬】淨化 +3', '【吞噬】飛行']);
+
+    // 復活後不可重複復活
+    expect(getRevivableHeroes(reviveRes.state, 'player')).toHaveLength(0);
   });
 });

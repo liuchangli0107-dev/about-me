@@ -12,13 +12,17 @@ import {
 import type { OffsetCoord } from '../core/hex';
 import type { PlayableFactionId } from '../core/pathfinding';
 import {
+  ENVOY_TEMPLATE_ID,
   FACTION_LABELS,
+  GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
   MAX_CASTLE_LEVEL,
   UNIT_TEMPLATES,
   getEffectiveRecruitCost,
+  getHeroReviveCost,
   hasParentRaceAffinity,
+  type FallenHeroRecord,
   type UpgradeBuildingInfo,
 } from '../core/state';
 
@@ -28,11 +32,13 @@ interface RecruitModalProps {
   readonly gold: number;
   readonly hasAliveHero?: boolean;
   readonly livingHybridHeroIds?: readonly string[];
+  readonly fallenHeroes?: readonly FallenHeroRecord[];
   readonly availableCastles: readonly OffsetCoord[];
   readonly selectedCastle: OffsetCoord;
   readonly castleUpgradeInfo?: UpgradeBuildingInfo | null;
   readonly onSelectCastle: (coord: OffsetCoord) => void;
   readonly onRecruit: (templateId: string, castle: OffsetCoord) => void;
+  readonly onReviveHero?: (heroUnitId: string, castle: OffsetCoord) => void;
   readonly onUpgradeCastle?: (castle: OffsetCoord) => void;
   readonly onCancel: () => void;
 }
@@ -43,17 +49,22 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   gold,
   hasAliveHero = false,
   livingHybridHeroIds = [],
+  fallenHeroes = [],
   availableCastles,
   selectedCastle,
   castleUpgradeInfo,
   onSelectCastle,
   onRecruit,
+  onReviveHero,
   onUpgradeCastle,
   onCancel,
 }) => {
   const preset = FACTION_PRESETS[factionPresetId];
   const race = RACES[preset.raceId];
   const livingHybridSet = new Set(livingHybridHeroIds);
+  const bloodlineHybridIds = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
+    hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -149,11 +160,61 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           </div>
         )}
 
-        {/* Faction Unit cards (Hero featured first + standard classes + independent hybrid heroes) */}
+        {/* Faction Unit cards (Fallen Hero Revival + Hero featured first + standard classes + envoy + bloodline hybrid heroes) */}
         <div className="p-6 space-y-3 max-h-[65vh] overflow-y-auto">
+          {onReviveHero && fallenHeroes.length > 0 && (
+            <div className="pb-3 mb-2 border-b border-fuchsia-500/35 space-y-2">
+              <div className="text-xs font-bold text-fuchsia-300">
+                ✨ 陣亡英雄復活（於城堡花費金幣復活 · 滿血回歸並保留等級、武器與吞噬技能）
+              </div>
+              {fallenHeroes.map((rec) => {
+                const hero = rec.unit;
+                const reviveCost = getHeroReviveCost(hero, preset.raceId);
+                const canAfford = gold >= reviveCost;
+                return (
+                  <div
+                    key={`revive-${hero.id}`}
+                    className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                      canAfford
+                        ? 'bg-gradient-to-r from-fuchsia-950/60 via-purple-950/45 to-amber-950/40 border-fuchsia-400/75 hover:border-fuchsia-300'
+                        : 'bg-slate-900/60 border-fuchsia-500/25 opacity-60'
+                    }`}
+                  >
+                    <div className="flex-1 min-w-[210px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-fuchsia-100">
+                          ✨ {hero.name}
+                        </span>
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/50">
+                          Lv{hero.level} · HP {hero.maxHp}
+                        </span>
+                        {hero.stackedSkills && hero.stackedSkills.length > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-400/50">
+                            +{hero.stackedSkills.length} 項習得技能
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-1">
+                        第 {rec.turnFallen} 回合陣亡（擊殺者：{rec.killerName}）
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => onReviveHero(hero.id, selectedCastle)}
+                      className="px-4 py-2 rounded-lg text-xs font-bold bg-fuchsia-400 hover:bg-fuchsia-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
+                    >
+                      {canAfford ? `✨ 復活 (${reviveCost}G)` : `需 ${reviveCost}G`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {(preset.heroId
-            ? [preset.heroId, ...preset.recruitIds]
-            : preset.recruitIds
+            ? [preset.heroId, ...preset.recruitIds, ENVOY_TEMPLATE_ID]
+            : [...preset.recruitIds, ENVOY_TEMPLATE_ID]
           ).map((typeId) => {
             const tpl = UNIT_TEMPLATES[typeId];
             if (!tpl) return null;
@@ -167,22 +228,30 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                     ? canAfford
                       ? 'bg-gradient-to-r from-amber-950/50 via-yellow-950/35 to-amber-950/50 border-amber-400/70 hover:border-amber-300'
                       : 'bg-amber-950/20 border-amber-500/30 opacity-60'
-                    : canAfford
-                      ? tpl.unique
-                        ? 'bg-amber-950/25 border-amber-500/45 hover:border-amber-400'
-                        : 'bg-slate-800/70 border-slate-700 hover:border-amber-400/60'
-                      : 'bg-slate-900/60 border-slate-800 opacity-55'
+                    : tpl.isEnvoy
+                      ? canAfford
+                        ? 'bg-sky-950/40 border-sky-400/60 hover:border-sky-300'
+                        : 'bg-sky-950/20 border-sky-500/30 opacity-60'
+                      : canAfford
+                        ? tpl.unique
+                          ? 'bg-amber-950/25 border-amber-500/45 hover:border-amber-400'
+                          : 'bg-slate-800/70 border-slate-700 hover:border-amber-400/60'
+                        : 'bg-slate-900/60 border-slate-800 opacity-55'
                 }`}
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-100">
-                      {tpl.isHero ? '👑 ' : ''}
+                      {tpl.isHero ? '👑 ' : tpl.isEnvoy ? '🕊️ ' : ''}
                       {tpl.name}
                     </span>
                     {tpl.isHero ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-500/25 text-yellow-200 border border-yellow-400/60">
                         👑 種族英雄 · 上限 Lv99 · 不可轉職
+                      </span>
+                    ) : tpl.isEnvoy ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/60">
+                        🕊️ 外交單位 · 互不侵犯(友好≥50) · 互相安保(友好100)
                       </span>
                     ) : tpl.unique ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
@@ -226,18 +295,77 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             );
           })}
 
-          {/* Independent Hybrid Heroes Section */}
-          <div className="pt-3 mt-2 border-t border-cyan-500/30 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-cyan-300">
-                🧬 獨立混血英雄（不佔種族英雄名額 · 全場同名限 1 位 · 上限 Lv99）
+          {/* Re:Monster Crossover Hero: Gobrou */}
+          {(() => {
+            const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
+            if (!gobrou) return null;
+            const alreadyAlive = livingHybridSet.has(GOBROU_HERO_TEMPLATE_ID);
+            const canAfford = gold >= gobrou.cost && !alreadyAlive;
+            return (
+              <div className="pt-3 mt-2 border-t border-emerald-500/30 space-y-2">
+                <div className="text-xs font-bold text-emerald-300">
+                  🍖 《Re:Monster》轉生英雄（不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99）
+                </div>
+                <div
+                  className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                    alreadyAlive
+                      ? 'bg-slate-900/50 border-slate-800 opacity-55'
+                      : canAfford
+                        ? 'bg-gradient-to-r from-emerald-950/55 via-lime-950/35 to-amber-950/40 border-emerald-400/70 hover:border-emerald-300'
+                        : 'bg-slate-900/60 border-slate-800 opacity-60'
+                  }`}
+                >
+                  <div className="flex-1 min-w-[220px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-emerald-100">🍖 {gobrou.name}</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-400/60">
+                        【吞噬】擊殺永久習得敵方技能
+                      </span>
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
+                        {ALIGNMENT_LABELS[gobrou.alignment]} · HP {gobrou.maxHp} · MP {gobrou.maxMoves}
+                      </span>
+                    </div>
+                    {gobrou.specialSummary && (
+                      <div className="text-[11px] text-emerald-200/90 mt-1">
+                        特技：{gobrou.specialSummary}
+                      </div>
+                    )}
+                    <div className="text-xs text-slate-400 font-mono mt-1">
+                      {gobrou.weapons
+                        .map((w) => `${w.name}(${RANGE_LABELS[w.range]} ${w.damage}×${w.strikes})`)
+                        .join(' / ')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canAfford}
+                    onClick={() => onRecruit(GOBROU_HERO_TEMPLATE_ID, selectedCastle)}
+                    className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
+                  >
+                    {alreadyAlive
+                      ? '已在戰場上'
+                      : canAfford
+                        ? `召喚哥布朗 (${gobrou.cost}G)`
+                        : `需 ${gobrou.cost}G`}
+                  </button>
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400">
-                原混血親和種族享 -{HYBRID_AFFINITY_COST_DISCOUNT}G 與相鄰 +15% 傷害共鳴
-              </div>
-            </div>
+            );
+          })()}
 
-            {HYBRID_HERO_TEMPLATE_IDS.map((typeId) => {
+          {/* Bloodline Hybrid Heroes Section (only for races sharing their bloodline) */}
+          {bloodlineHybridIds.length > 0 && (
+            <div className="pt-3 mt-2 border-t border-cyan-500/30 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-cyan-300">
+                  🧬 血緣混血英雄（限有血緣種族召喚 · 不佔種族英雄名額 · 全場同名限 1 位 · 上限 Lv99）
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  血脈親和享 -{HYBRID_AFFINITY_COST_DISCOUNT}G 與相鄰 +15% 傷害共鳴
+                </div>
+              </div>
+
+              {bloodlineHybridIds.map((typeId) => {
               const tpl = UNIT_TEMPLATES[typeId];
               if (!tpl) return null;
               const isAffinity = hasParentRaceAffinity(tpl, preset.raceId);
@@ -316,7 +444,8 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="px-6 py-3 bg-slate-800/60 border-t border-slate-700 flex justify-end">

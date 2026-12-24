@@ -19,6 +19,7 @@ import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '
 import { TERRAINS, getTerrainAt } from './map';
 import type { Rng } from './rng';
 import {
+  GOBROU_HERO_TEMPLATE_ID,
   UNIT_TEMPLATES,
   advanceUnit,
   attackBuilding,
@@ -43,6 +44,7 @@ import {
   getRecruitableUnitIds,
   getShrineBonus,
   getUnitPromotionOptions,
+  hasNonAggressionTreaty,
   hasParentRaceAffinity,
   hireMercenary,
   isSiegeableBuilding,
@@ -221,6 +223,7 @@ function scoreAttackCandidate(
   const canTakeVillage =
     !existingVillageOwner ||
     (existingVillageOwner !== attacker.faction &&
+      !hasNonAggressionTreaty(state, attacker.faction, existingVillageOwner) &&
       canAiAttackTarget(
         attacker.race,
         state.factions[existingVillageOwner],
@@ -272,7 +275,8 @@ function scoreMoveCandidate(
   const isAlliedOwner =
     existingOwner !== undefined &&
     existingOwner !== unit.faction &&
-    !canAiAttackTarget(unit.race, state.factions[existingOwner], state.racialHatred);
+    (hasNonAggressionTreaty(state, unit.faction, existingOwner) ||
+      !canAiAttackTarget(unit.race, state.factions[existingOwner], state.racialHatred));
   const capturesSettlement =
     (terrain.id === 'village' || terrain.id === 'town') &&
     existingOwner !== unit.faction &&
@@ -352,6 +356,7 @@ export function chooseBestUnitAction(
     (u) =>
       u.faction !== unit.faction &&
       u.hp > 0 &&
+      !hasNonAggressionTreaty(state, unit.faction, u.faction) &&
       canAiAttackTarget(unit.race, u.race, state.racialHatred),
   );
   if (enemies.length === 0) {
@@ -643,21 +648,32 @@ export function stepAiRecruit(state: GameState): AiStepResult {
   const gold = state.gold[faction];
   const factionRaceId = FACTION_PRESETS[state.factions[faction]].raceId;
   const hasAliveRacialHero = state.units.some(
-    (u) => u.faction === faction && u.isHero && !u.isHybridHero && u.hp > 0,
+    (u) =>
+      u.faction === faction &&
+      u.isHero &&
+      !u.isHybridHero &&
+      u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
+      u.hp > 0,
   );
-  const livingHybridIds = new Set(
-    state.units.filter((u) => u.isHybridHero && u.hp > 0).map((u) => u.typeId),
+  const livingUniqueSpecialHeroIds = new Set(
+    state.units
+      .filter(
+        (u) =>
+          (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) && u.hp > 0,
+      )
+      .map((u) => u.typeId),
   );
-  const ownUnitCount = state.units.filter((u) => u.faction === faction && u.hp > 0).length;
 
   const recruitIds = getRecruitableUnitIds(state, faction);
   const affordable = recruitIds.filter((id) => {
     const tpl = UNIT_TEMPLATES[id];
     if (!tpl) return false;
-    if (tpl.isHybridHero) {
-      if (livingHybridIds.has(id)) return false;
-      // 非親和混血英雄僅在己方已有足夠基礎部隊時才考慮招募
-      if (!hasParentRaceAffinity(tpl, factionRaceId) && ownUnitCount < 4) {
+    if (tpl.isEnvoy) return false;
+    if (id === GOBROU_HERO_TEMPLATE_ID) {
+      if (livingUniqueSpecialHeroIds.has(id)) return false;
+    } else if (tpl.isHybridHero) {
+      if (livingUniqueSpecialHeroIds.has(id)) return false;
+      if (!hasParentRaceAffinity(tpl, factionRaceId)) {
         return false;
       }
     } else if (tpl.isHero && hasAliveRacialHero) {

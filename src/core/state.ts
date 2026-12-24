@@ -13,6 +13,8 @@ import {
   SHRINE_COMBAT_BONUS,
   TIME_OF_DAY_LABELS,
   TIME_OF_DAY_ORDER,
+  UNIT_ABILITY_LABELS,
+  WEAPON_SPECIAL_LABELS,
   calculateModifiedDamage,
   getHybridAffinityBonus,
   getLeadershipBonus,
@@ -23,6 +25,7 @@ import {
   type Alignment,
   type CombatResolution,
   type CombatUnit,
+  type DamageType,
   type ResistanceMap,
   type TimeOfDay,
   type UnitAbility,
@@ -113,6 +116,7 @@ export interface GameUnit extends CombatUnit {
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
+  readonly isEnvoy?: boolean;
   readonly caravanOrigin?: OffsetCoord;
   readonly caravanTradesCompleted?: number;
   readonly caravanRoute?: CaravanTradeRoute;
@@ -192,6 +196,19 @@ export interface FallenUnitRecord {
   readonly killerName: string;
 }
 
+export interface FallenHeroRecord {
+  readonly unit: GameUnit;
+  readonly turnFallen: number;
+  readonly killerName: string;
+}
+
+export interface ReviveHeroResult {
+  readonly state: GameState;
+  readonly revivedUnit: GameUnit | null;
+  readonly costPaid: number;
+  readonly error?: string;
+}
+
 export type GameWinner = PlayableFactionId | null;
 
 export interface UnitTemplate {
@@ -203,6 +220,7 @@ export interface UnitTemplate {
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
+  readonly isEnvoy?: boolean;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
@@ -252,6 +270,40 @@ export interface MediationPact {
   readonly killsCompleted: number;
 }
 
+export type DiplomaticTreatyType = 'non_aggression' | 'mutual_defense';
+
+export interface DiplomaticTreaty {
+  readonly id: string;
+  readonly type: DiplomaticTreatyType;
+  readonly sideA: PlayableFactionId;
+  readonly sideB: PlayableFactionId;
+  readonly signedTurn: number;
+}
+
+export interface EnvoyTreatyOption {
+  readonly targetFaction: PlayableFactionId;
+  readonly targetLabel: string;
+  readonly targetRace: RaceId;
+  readonly friendliness: number;
+  readonly hasNonAggression: boolean;
+  readonly hasMutualDefense: boolean;
+  readonly canSignNonAggression: boolean;
+  readonly canCancelNonAggression: boolean;
+  readonly canSignMutualDefense: boolean;
+  readonly canCancelMutualDefense: boolean;
+}
+
+export interface EnvoyTreatyActionResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+export const ENVOY_TEMPLATE_ID = 'envoy';
+export const NON_AGGRESSION_MIN_FRIENDLINESS = 50;
+export const MUTUAL_DEFENSE_MIN_FRIENDLINESS = 100;
+export const MUTUAL_DEFENSE_RETALIATION_PENALTY = -60;
+
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
@@ -261,6 +313,7 @@ export interface GameState {
   readonly activeSides?: readonly PlayableFactionId[];
   readonly units: readonly GameUnit[];
   readonly fallenUnits: readonly FallenUnitRecord[];
+  readonly fallenHeroes?: readonly FallenHeroRecord[];
   readonly pendingAdvancement?: PendingAdvancement | null;
   readonly turn: number;
   readonly activeFaction: PlayableFactionId;
@@ -272,6 +325,7 @@ export interface GameState {
   readonly mercCampBranches?: Readonly<Record<string, MercenaryBranchId>>;
   readonly mercHatred?: Readonly<Partial<Record<PlayableFactionId, number>>>;
   readonly mediationPacts?: readonly MediationPact[];
+  readonly treaties?: readonly DiplomaticTreaty[];
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
@@ -418,6 +472,8 @@ export const HYBRID_HERO_TEMPLATE_IDS = [
   'hero-hybrid-arator',
   'hero-hybrid-medan',
 ] as const;
+
+export const GOBROU_HERO_TEMPLATE_ID = 'hero-gobrou';
 
 export const HYBRID_AFFINITY_COST_DISCOUNT = 4;
 
@@ -689,7 +745,528 @@ export function getRecruitableUnitIds(
 ): readonly string[] {
   const preset = FACTION_PRESETS[state.factions[side]];
   const base = preset.heroId ? [...preset.recruitIds, preset.heroId] : [...preset.recruitIds];
-  return [...base, ...HYBRID_HERO_TEMPLATE_IDS];
+  const bloodlineHybrids = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
+    hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
+  );
+  return [...base, ENVOY_TEMPLATE_ID, GOBROU_HERO_TEMPLATE_ID, ...bloodlineHybrids];
+}
+
+/**
+ * 【吞噬（Devour）】《Re:Monster》哥布朗專屬能力：
+ * 擊殺敵方單位後永久吞噬並新增對方的主被動技能、武器特效、飛行能力、高抗性與疊加技能，並回復 20% MaxHP。
+ */
+export function applyDevourOnKill(
+  killer: GameUnit,
+  victim: GameUnit,
+): { readonly unit: GameUnit; readonly gainedDescriptions: readonly string[] } {
+  if (!killer.abilities?.includes('devour')) {
+    return { unit: killer, gainedDescriptions: [] };
+  }
+
+  const gainedDescriptions: string[] = [];
+  const nextAbilities: UnitAbility[] = [...(killer.abilities ?? [])];
+  const nextStacked: string[] = [...(killer.stackedSkills ?? [])];
+
+  // 1. 吞噬對方主動／被動能力
+  for (const ab of victim.abilities ?? []) {
+    if (ab === 'devour' || nextAbilities.includes(ab)) continue;
+    nextAbilities.push(ab);
+    const label = `【吞噬】${UNIT_ABILITY_LABELS[ab]}`;
+    gainedDescriptions.push(label);
+    if (!nextStacked.includes(label)) {
+      nextStacked.push(label);
+    }
+  }
+
+  // 2. 吞噬對方武器特效（依近戰／遠程對應附加到哥布朗武器上）
+  let nextWeapons: Weapon[] = killer.weapons.map((w) => ({
+    ...w,
+    ...(w.specials ? { specials: [...w.specials] } : {}),
+  }));
+  const meleeIdx = nextWeapons.findIndex((w) => w.range === 'melee');
+  const rangedIdx = nextWeapons.findIndex((w) => w.range === 'ranged');
+
+  for (const vw of victim.weapons) {
+    for (const sp of vw.specials ?? []) {
+      const targetIdx =
+        vw.range === 'ranged'
+          ? rangedIdx >= 0
+            ? rangedIdx
+            : 0
+          : meleeIdx >= 0
+            ? meleeIdx
+            : 0;
+      const targetWeapon = nextWeapons[targetIdx];
+      if (!targetWeapon) continue;
+      const curSpecials: WeaponSpecial[] = [...(targetWeapon.specials ?? [])];
+      if (!curSpecials.includes(sp)) {
+        curSpecials.push(sp);
+        nextWeapons[targetIdx] = { ...targetWeapon, specials: curSpecials };
+        const rangeTag = vw.range === 'ranged' ? '遠' : '近';
+        const label = `【吞噬】${rangeTag}・${WEAPON_SPECIAL_LABELS[sp]}`;
+        gainedDescriptions.push(label);
+        if (!nextStacked.includes(label)) {
+          nextStacked.push(label);
+        }
+      }
+    }
+  }
+
+  // 3. 吞噬飛行能力
+  let nextFlying = Boolean(killer.flying);
+  if (victim.flying && !nextFlying) {
+    nextFlying = true;
+    const label = '【吞噬】飛行';
+    gainedDescriptions.push(label);
+    if (!nextStacked.includes(label)) {
+      nextStacked.push(label);
+    }
+  }
+
+  // 4. 吞噬對方的疊加技能（例如雙頭食人魔技能）
+  for (const sk of victim.stackedSkills ?? []) {
+    if (!nextStacked.includes(sk)) {
+      nextStacked.push(sk);
+      gainedDescriptions.push(sk);
+    }
+  }
+
+  // 5. 吞噬較高的傷害抗性（吸收一半差值）
+  const nextResistances: Partial<Record<DamageType, number>> = {
+    ...(killer.resistances ?? {}),
+  };
+  const dmgTypes: readonly DamageType[] = ['blade', 'pierce', 'impact', 'fire', 'cold'];
+  for (const dt of dmgTypes) {
+    const vRes = victim.resistances?.[dt] ?? 0;
+    const kRes = nextResistances[dt] ?? 0;
+    if (vRes > kRes) {
+      const gain = Math.max(1, Math.ceil((vRes - kRes) / 2));
+      const updated = Math.min(vRes, kRes + gain);
+      nextResistances[dt] = updated;
+    }
+  }
+
+  // 6. 若未吸到任何新技能（例如擊殺普通戰士），轉化為肉體進化：MaxHP +2、主武器傷害 +1
+  let nextMaxHp = killer.maxHp;
+  if (gainedDescriptions.length === 0) {
+    nextMaxHp += 2;
+    if (nextWeapons[0]) {
+      nextWeapons = nextWeapons.map((w, idx) =>
+        idx === 0 ? { ...w, damage: w.damage + 1 } : w,
+      );
+    }
+    gainedDescriptions.push('【吞噬】肉體強化(MaxHP +2 / 主武傷 +1)');
+  }
+
+  // 吞噬回血：回復 20% MaxHP（至少 +5）
+  const healAmt = Math.max(5, Math.round(nextMaxHp * 0.2));
+  const nextHp = Math.min(nextMaxHp, killer.hp + healAmt);
+
+  return {
+    unit: {
+      ...killer,
+      maxHp: nextMaxHp,
+      hp: nextHp,
+      abilities: nextAbilities,
+      weapons: nextWeapons,
+      resistances: nextResistances,
+      ...(nextFlying ? { flying: true } : {}),
+      stackedSkills: nextStacked,
+    },
+    gainedDescriptions,
+  };
+}
+
+function treatyMatchesPair(
+  treaty: DiplomaticTreaty,
+  sideA: PlayableFactionId,
+  sideB: PlayableFactionId,
+): boolean {
+  return (
+    (treaty.sideA === sideA && treaty.sideB === sideB) ||
+    (treaty.sideA === sideB && treaty.sideB === sideA)
+  );
+}
+
+export function hasTreaty(
+  state: GameState,
+  sideA: PlayableFactionId,
+  sideB: PlayableFactionId,
+  type: DiplomaticTreatyType,
+): boolean {
+  if (sideA === sideB) return false;
+  return (state.treaties ?? []).some(
+    (t) => t.type === type && treatyMatchesPair(t, sideA, sideB),
+  );
+}
+
+/**
+ * 雙方簽有「互不侵犯條約」或「互相安保條約」時，皆不可互相攻擊或攻打對方建築。
+ */
+export function hasNonAggressionTreaty(
+  state: GameState,
+  sideA: FactionId,
+  sideB: FactionId,
+): boolean {
+  if (sideA === 'creep' || sideB === 'creep' || sideA === sideB) return false;
+  return (state.treaties ?? []).some(
+    (t) =>
+      (t.type === 'non_aggression' || t.type === 'mutual_defense') &&
+      treatyMatchesPair(t, sideA, sideB),
+  );
+}
+
+export function hasMutualDefenseTreaty(
+  state: GameState,
+  sideA: FactionId,
+  sideB: FactionId,
+): boolean {
+  if (sideA === 'creep' || sideB === 'creep' || sideA === sideB) return false;
+  return hasTreaty(state, sideA, sideB, 'mutual_defense');
+}
+
+export function getTreatiesForFaction(
+  state: GameState,
+  side: PlayableFactionId,
+): readonly DiplomaticTreaty[] {
+  return (state.treaties ?? []).filter((t) => t.sideA === side || t.sideB === side);
+}
+
+export function getEnvoyTreatyOptions(
+  state: GameState,
+  envoyId: string,
+): readonly EnvoyTreatyOption[] {
+  if (state.winner !== null) return [];
+  const envoy = state.units.find((u) => u.id === envoyId);
+  if (
+    !envoy ||
+    !envoy.isEnvoy ||
+    envoy.hp <= 0 ||
+    envoy.faction !== state.activeFaction ||
+    envoy.hasAttacked
+  ) {
+    return [];
+  }
+
+  const ownSide = envoy.faction;
+  const ownRace = FACTION_PRESETS[state.factions[ownSide]].raceId;
+  const activeSides = getActiveSides(state);
+  const options: EnvoyTreatyOption[] = [];
+
+  for (const targetFaction of activeSides) {
+    if (targetFaction === ownSide) continue;
+    const isAlive = state.units.some((u) => u.faction === targetFaction && u.hp > 0);
+    if (!isAlive) continue;
+
+    const targetRace = FACTION_PRESETS[state.factions[targetFaction]].raceId;
+    const friendliness = getRacialFriendliness(ownRace, targetRace, state.racialHatred);
+    const hasNap = hasTreaty(state, ownSide, targetFaction, 'non_aggression');
+    const hasMdp = hasTreaty(state, ownSide, targetFaction, 'mutual_defense');
+
+    options.push({
+      targetFaction,
+      targetLabel: getSideLabel(state, targetFaction),
+      targetRace,
+      friendliness,
+      hasNonAggression: hasNap,
+      hasMutualDefense: hasMdp,
+      canSignNonAggression: !hasNap && friendliness >= NON_AGGRESSION_MIN_FRIENDLINESS,
+      canCancelNonAggression: hasNap,
+      canSignMutualDefense: !hasMdp && friendliness >= MUTUAL_DEFENSE_MIN_FRIENDLINESS,
+      canCancelMutualDefense: hasMdp,
+    });
+  }
+
+  return options;
+}
+
+export function signOrCancelTreaty(
+  state: GameState,
+  envoyId: string,
+  targetFaction: PlayableFactionId,
+  treatyType: DiplomaticTreatyType,
+  action: 'sign' | 'cancel',
+): EnvoyTreatyActionResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const envoy = state.units.find((u) => u.id === envoyId);
+  if (!envoy || !envoy.isEnvoy || envoy.hp <= 0) {
+    return { state, ok: false, error: '找不到存活的外交使者單位' };
+  }
+  if (envoy.faction !== state.activeFaction) {
+    return { state, ok: false, error: '非目前行動陣營之使者' };
+  }
+  if (envoy.hasAttacked) {
+    return { state, ok: false, error: '此使者本回合已執行過行動' };
+  }
+  const ownSide = envoy.faction;
+  if (targetFaction === ownSide) {
+    return { state, ok: false, error: '無法與己方簽訂條約' };
+  }
+  const targetAlive = state.units.some((u) => u.faction === targetFaction && u.hp > 0);
+  if (!targetAlive) {
+    return { state, ok: false, error: '目標勢力已無存活單位' };
+  }
+
+  const ownRace = FACTION_PRESETS[state.factions[ownSide]].raceId;
+  const targetRace = FACTION_PRESETS[state.factions[targetFaction]].raceId;
+  const friendliness = getRacialFriendliness(ownRace, targetRace, state.racialHatred);
+  const currentTreaties = state.treaties ?? [];
+  const exists = hasTreaty(state, ownSide, targetFaction, treatyType);
+  const treatyLabel =
+    treatyType === 'mutual_defense' ? '互相安保條約' : '互不侵犯條約';
+
+  let nextTreaties: DiplomaticTreaty[];
+  let logMsg: string;
+
+  if (action === 'sign') {
+    if (exists) {
+      return { state, ok: false, error: `雙方已簽訂${treatyLabel}` };
+    }
+    const minFriendliness =
+      treatyType === 'mutual_defense'
+        ? MUTUAL_DEFENSE_MIN_FRIENDLINESS
+        : NON_AGGRESSION_MIN_FRIENDLINESS;
+    if (friendliness < minFriendliness) {
+      return {
+        state,
+        ok: false,
+        error: `簽訂${treatyLabel}需要友好度至少 ${minFriendliness}（目前 ${friendliness >= 0 ? `+${friendliness}` : friendliness}）`,
+      };
+    }
+
+    const newTreaty: DiplomaticTreaty = {
+      id: `${treatyType}:${[ownSide, targetFaction].sort().join('-')}:t${state.turn}`,
+      type: treatyType,
+      sideA: ownSide,
+      sideB: targetFaction,
+      signedTurn: state.turn,
+    };
+    nextTreaties = [...currentTreaties, newTreaty];
+    logMsg =
+      treatyType === 'mutual_defense'
+        ? `🛡️ 外交使者締結「互相安保條約」！${getSideLabel(state, ownSide)} 與 ${getSideLabel(state, targetFaction)} 互不侵犯並承諾遭第三勢力攻擊時共同迎敵！`
+        : `🕊️ 外交使者締結「互不侵犯條約」！${getSideLabel(state, ownSide)} 與 ${getSideLabel(state, targetFaction)} 雙方不得互相攻擊或攻打彼此建築。`;
+  } else {
+    if (!exists) {
+      return { state, ok: false, error: `雙方尚未簽訂${treatyLabel}` };
+    }
+    nextTreaties = currentTreaties.filter(
+      (t) => !(t.type === treatyType && treatyMatchesPair(t, ownSide, targetFaction)),
+    );
+    logMsg = `📜 外交使者宣布取消${treatyLabel}：${getSideLabel(state, ownSide)} 與 ${getSideLabel(state, targetFaction)} 已終止該條約。`;
+  }
+
+  const nextUnits = state.units.map((u) =>
+    u.id === envoy.id ? { ...u, hasAttacked: true, movesLeft: 0 } : u,
+  );
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      treaties: nextTreaties,
+      log: appendLog(state.log, logMsg),
+    },
+    ok: true,
+  };
+}
+
+function triggerMutualDefenseRetaliation(
+  state: GameState,
+  attackerFaction: PlayableFactionId,
+  defenderFaction: PlayableFactionId,
+  currentRacialHatred: RacialHatredMap | undefined,
+  currentTreaties: readonly DiplomaticTreaty[] | undefined,
+): {
+  readonly racialHatred: RacialHatredMap | undefined;
+  readonly treaties: readonly DiplomaticTreaty[] | undefined;
+  readonly logs: readonly string[];
+} {
+  const treaties = currentTreaties ?? [];
+  const defenseAllies = treaties
+    .filter(
+      (t) =>
+        t.type === 'mutual_defense' &&
+        (t.sideA === defenderFaction || t.sideB === defenderFaction),
+    )
+    .map((t) => (t.sideA === defenderFaction ? t.sideB : t.sideA))
+    .filter(
+      (ally) =>
+        ally !== attackerFaction &&
+        state.units.some((u) => u.faction === ally && u.hp > 0),
+    );
+
+  if (defenseAllies.length === 0) {
+    return { racialHatred: currentRacialHatred, treaties: currentTreaties, logs: [] };
+  }
+
+  let nextRacialHatred = currentRacialHatred;
+  let nextTreaties = [...treaties];
+  const logs: string[] = [];
+  const attackerRace = FACTION_PRESETS[state.factions[attackerFaction]].raceId;
+
+  for (const ally of defenseAllies) {
+    // 解除盟友與入侵者之間既有條約
+    nextTreaties = nextTreaties.filter(
+      (t) => !treatyMatchesPair(t, ally, attackerFaction),
+    );
+    const allyRace = FACTION_PRESETS[state.factions[ally]].raceId;
+    const prevFriendliness = getRacialFriendliness(allyRace, attackerRace, nextRacialHatred);
+    if (prevFriendliness >= 0) {
+      nextRacialHatred = adjustRacialFriendliness(
+        nextRacialHatred,
+        allyRace,
+        attackerRace,
+        MUTUAL_DEFENSE_RETALIATION_PENALTY - prevFriendliness,
+      ).map;
+      logs.push(
+        `🛡️ 互相安保條約觸發！${getSideLabel(state, ally)} 因安保盟友 ${getSideLabel(state, defenderFaction)} 遭 ${getSideLabel(state, attackerFaction)} 攻擊，立即對入侵者轉為敵對宣戰！`,
+      );
+    }
+  }
+
+  return {
+    racialHatred: nextRacialHatred,
+    treaties: nextTreaties,
+    logs,
+  };
+}
+
+export function getHeroReviveCost(
+  hero: GameUnit,
+  factionRaceId: RaceId,
+): number {
+  const baseCost = getEffectiveRecruitCost(hero.typeId, factionRaceId);
+  return Math.max(12, Math.round(baseCost * 0.75) + Math.max(0, hero.level - 1) * 3);
+}
+
+export function getRevivableHeroes(
+  state: GameState,
+  faction: PlayableFactionId,
+): readonly FallenHeroRecord[] {
+  const records = (state.fallenHeroes ?? []).filter(
+    (r) => r.unit.faction === faction,
+  );
+  const hasAliveRacialHero = state.units.some(
+    (u) =>
+      u.faction === faction &&
+      u.isHero &&
+      !u.isHybridHero &&
+      u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
+      u.hp > 0,
+  );
+  return records.filter((r) => {
+    const u = r.unit;
+    if (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) {
+      return !state.units.some((alive) => alive.typeId === u.typeId && alive.hp > 0);
+    }
+    return !hasAliveRacialHero;
+  });
+}
+
+function upsertFallenHeroRecords(
+  existing: readonly FallenHeroRecord[] | undefined,
+  additions: readonly FallenHeroRecord[],
+): readonly FallenHeroRecord[] | undefined {
+  if (additions.length === 0) return existing;
+  let next = [...(existing ?? [])];
+  for (const add of additions) {
+    next = next.filter(
+      (r) => !(r.unit.faction === add.unit.faction && r.unit.typeId === add.unit.typeId),
+    );
+    next.unshift(add);
+  }
+  return next;
+}
+
+/**
+ * 在己方空城堡格花費金幣復活陣亡英雄（保留原等級、經驗、武器、抗性與吞噬／疊加技能，並以滿血登場）。
+ */
+export function reviveHero(
+  state: GameState,
+  heroUnitId: string,
+  castleCoord: OffsetCoord,
+): ReviveHeroResult {
+  if (state.winner !== null) {
+    return { state, revivedUnit: null, costPaid: 0, error: '對戰已結束' };
+  }
+
+  const faction = state.activeFaction;
+  const revivable = getRevivableHeroes(state, faction);
+  const record = revivable.find((r) => r.unit.id === heroUnitId);
+  if (!record) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: '找不到可復活的己方陣亡英雄（或該英雄已在戰場上）',
+    };
+  }
+
+  const key = hexKey(castleCoord);
+  const terrain = getTerrainAt(state.map, castleCoord);
+  if (terrain?.id !== 'castle' || state.castleOwners[key] !== faction) {
+    return { state, revivedUnit: null, costPaid: 0, error: '只能在己方城堡格復活英雄' };
+  }
+  if (state.units.some((u) => hexEquals(u.position, castleCoord))) {
+    return { state, revivedUnit: null, costPaid: 0, error: '該城堡格已有單位駐守' };
+  }
+
+  const factionPreset = getFactionPreset(state.factions[faction]);
+  const cost = getHeroReviveCost(record.unit, factionPreset.raceId);
+  const currentGold = state.gold[faction];
+  if (currentGold < cost) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: `金幣不足（復活需 ${cost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  const revivedUnit: GameUnit = {
+    ...record.unit,
+    id: `${faction === 'player' ? 'p' : 'e'}-revive-${state.nextUnitSeq}`,
+    position: castleCoord,
+    hp: record.unit.maxHp,
+    poisoned: false,
+    slowed: false,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+
+  const nextGold = currentGold - cost;
+  const nextFallenHeroes = (state.fallenHeroes ?? []).filter(
+    (r) => r.unit.id !== heroUnitId,
+  );
+  const skillTag =
+    revivedUnit.stackedSkills && revivedUnit.stackedSkills.length > 0
+      ? `（保留 ${revivedUnit.stackedSkills.length} 項技能）`
+      : '';
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, revivedUnit],
+    fallenHeroes: nextFallenHeroes,
+    gold: {
+      ...state.gold,
+      [faction]: nextGold,
+    },
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `✨ ${getSideLabel(state, faction)} 花費 ${cost}G 於城堡 (${castleCoord.col},${castleCoord.row}) 復活了 Lv${revivedUnit.level} 英雄「${revivedUnit.name}」${skillTag}（剩餘 ${nextGold}G）！`,
+    ),
+  });
+
+  return {
+    state: nextState,
+    revivedUnit,
+    costPaid: cost,
+  };
 }
 
 export function getMinRecruitCost(
@@ -1387,6 +1964,7 @@ export function createGameUnit(
           caravanTradesCompleted: 0,
         }
       : {}),
+    ...(tpl.isEnvoy ? { isEnvoy: true } : {}),
     ...(tpl.mercBranch ? { mercBranch: tpl.mercBranch } : {}),
     ...(typeof tpl.upkeepPerTurn === 'number' ? { upkeepPerTurn: tpl.upkeepPerTurn } : {}),
     ...(tpl.flying ? { flying: true } : {}),
@@ -2082,7 +2660,24 @@ export function recruitUnit(
     return { state, recruitedUnit: null, error: '未知的單位類型' };
   }
 
-  if (tpl.isHybridHero) {
+  const factionPreset = getFactionPreset(state.factions[faction]);
+
+  if (tpl.typeId === GOBROU_HERO_TEMPLATE_ID) {
+    if (state.units.some((u) => u.typeId === GOBROU_HERO_TEMPLATE_ID && u.hp > 0)) {
+      return {
+        state,
+        recruitedUnit: null,
+        error: `轉生英雄「${tpl.name}」已在戰場上（陣亡後方可重新召喚）`,
+      };
+    }
+  } else if (tpl.isHybridHero) {
+    if (!hasParentRaceAffinity(tpl, factionPreset.raceId)) {
+      return {
+        state,
+        recruitedUnit: null,
+        error: `混血英雄「${tpl.name}」僅限具備血緣關係的種族方可召喚`,
+      };
+    }
     if (state.units.some((u) => u.typeId === templateId && u.hp > 0)) {
       return {
         state,
@@ -2093,7 +2688,12 @@ export function recruitUnit(
   } else if (
     tpl.isHero &&
     state.units.some(
-      (u) => u.faction === faction && u.isHero && !u.isHybridHero && u.hp > 0,
+      (u) =>
+        u.faction === faction &&
+        u.isHero &&
+        !u.isHybridHero &&
+        u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
+        u.hp > 0,
     )
   ) {
     return {
@@ -2103,7 +2703,6 @@ export function recruitUnit(
     };
   }
 
-  const factionPreset = getFactionPreset(state.factions[faction]);
   const effectiveCost = getEffectiveRecruitCost(templateId, factionPreset.raceId);
   const hasAffinityDiscount = effectiveCost < tpl.cost;
   const currentGold = state.gold[faction];
@@ -2131,7 +2730,7 @@ export function recruitUnit(
     templateId,
     faction,
     castleCoord,
-    tpl.isHybridHero
+    tpl.isHybridHero || tpl.typeId === GOBROU_HERO_TEMPLATE_ID
       ? {
           movesLeft: 0,
           hasMoved: true,
@@ -2152,9 +2751,15 @@ export function recruitUnit(
     : tpl.isHybridHero
       ? '（🧬 獨立混血英雄）'
       : '';
+  const nextFallenHeroes = tpl.isHero
+    ? (state.fallenHeroes ?? []).filter(
+        (r) => !(r.unit.faction === faction && r.unit.typeId === templateId),
+      )
+    : state.fallenHeroes;
   const nextState = refreshFogForState({
     ...state,
     units: [...state.units, newUnit],
+    ...(nextFallenHeroes !== undefined ? { fallenHeroes: nextFallenHeroes } : {}),
     gold: {
       ...state.gold,
       [faction]: nextGold,
@@ -2265,6 +2870,9 @@ export function isSiegeableBuilding(
   }
   const owner = getBuildingOwner(state, coord);
   if (owner === attackerFaction) {
+    return false;
+  }
+  if (owner && hasNonAggressionTreaty(state, attackerFaction, owner)) {
     return false;
   }
   if (state.units.some((u) => u.hp > 0 && hexEquals(u.position, coord))) {
@@ -2688,6 +3296,21 @@ export function attackBuilding(
   const pendingAdvancement =
     state.winner === null ? findNextPendingAdvancement() : null;
 
+  const buildingOwner = getBuildingOwner(state, targetCoord);
+  const retaliation =
+    buildingOwner
+      ? triggerMutualDefenseRetaliation(
+          state,
+          attacker.faction,
+          buildingOwner,
+          state.racialHatred,
+          state.treaties,
+        )
+      : { racialHatred: state.racialHatred, treaties: state.treaties, logs: [] };
+  if (retaliation.logs.length > 0) {
+    newLogs.push(...retaliation.logs);
+  }
+
   return {
     state: {
       ...state,
@@ -2697,6 +3320,8 @@ export function attackBuilding(
         [key]: remainingHp,
       },
       ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+      ...(retaliation.racialHatred ? { racialHatred: retaliation.racialHatred } : {}),
+      ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
       pendingAdvancement,
       rngSeed: (state.rngSeed + 1) >>> 0,
       log: appendLog(state.log, ...newLogs),
@@ -3718,12 +4343,21 @@ export function moveUnit(
   const isVillage = terrain?.id === 'village';
   const isCastle = terrain?.id === 'castle';
   const isMercCamp = terrain?.id === 'merc-camp';
+  const villageOwner = state.villageOwners[destKey];
+  const castleOwner = state.castleOwners[destKey];
+  const mercCampOwner = state.mercCampOwners?.[destKey];
   const capturedVillage =
-    (isVillage || isTown) && state.villageOwners[destKey] !== unit.faction;
+    (isVillage || isTown) &&
+    villageOwner !== unit.faction &&
+    !(villageOwner && hasNonAggressionTreaty(state, unit.faction, villageOwner));
   const capturedCastle =
-    isCastle && state.castleOwners[destKey] !== unit.faction;
+    isCastle &&
+    castleOwner !== unit.faction &&
+    !(castleOwner && hasNonAggressionTreaty(state, unit.faction, castleOwner));
   const capturedMercCamp =
-    isMercCamp && state.mercCampOwners?.[destKey] !== unit.faction;
+    isMercCamp &&
+    mercCampOwner !== unit.faction &&
+    !(mercCampOwner && hasNonAggressionTreaty(state, unit.faction, mercCampOwner));
   const wasUnownedMercCamp =
     isMercCamp && state.mercCampOwners?.[destKey] === undefined;
 
@@ -3836,6 +4470,7 @@ export function attackUnit(
     !defender ||
     attacker.faction !== state.activeFaction ||
     defender.faction === attacker.faction ||
+    hasNonAggressionTreaty(state, attacker.faction, defender.faction) ||
     attacker.hasAttacked ||
     hexDistance(attacker.position, defender.position) !== 1
   ) {
@@ -3939,6 +4574,7 @@ export function attackUnit(
 
   const nextUnits: GameUnit[] = [];
   const newlyFallen: FallenUnitRecord[] = [];
+  const newlyFallenHeroes: FallenHeroRecord[] = [];
 
   for (const u of state.units) {
     if (u.id === attacker.id) {
@@ -3954,6 +4590,13 @@ export function attackUnit(
           turnFallen: state.turn,
           killerName: defender.name,
         });
+        if (attacker.isHero) {
+          newlyFallenHeroes.push({
+            unit: { ...attacker, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: defender.name,
+          });
+        }
         newLogs.push(`💀 ${attacker.name} 戰死於 ${defender.name} 的反擊！`);
         continue;
       }
@@ -3999,6 +4642,13 @@ export function attackUnit(
           turnFallen: state.turn,
           killerName: attacker.name,
         });
+        if (defender.isHero && defender.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...defender, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: attacker.name,
+          });
+        }
         newLogs.push(
           `⚔️ ${attacker.name} 擊殺了 ${defender.name}（+${attackerXpGain} XP）！`,
         );
@@ -4079,6 +4729,13 @@ export function attackUnit(
             turnFallen: state.turn,
             killerName: `${attacker.name}（吐息濺射）`,
           });
+          if (u.isHero && u.faction !== 'creep') {
+            newlyFallenHeroes.push({
+              unit: { ...u, hp: 0, poisoned: false, slowed: false },
+              turnFallen: state.turn,
+              killerName: `${attacker.name}（吐息濺射）`,
+            });
+          }
           newLogs.push(
             `🐉 ${attacker.name} 吐息範圍濺射擊倒了鄰格的 ${u.name}（-${u.hp - nextHp}）！`,
           );
@@ -4093,6 +4750,46 @@ export function attackUnit(
       afterSplash.push(u);
     }
     finalUnits = afterSplash;
+  }
+
+  // 【吞噬】擊殺敵方單位時永久吞噬並新增對方技能
+  if (resolution.defenderKilled && !resolution.attackerKilled) {
+    const idx = finalUnits.findIndex((u) => u.id === attacker.id && u.hp > 0);
+    if (idx >= 0 && finalUnits[idx].abilities?.includes('devour')) {
+      const devoured = applyDevourOnKill(finalUnits[idx], defender);
+      finalUnits = finalUnits.map((u, i) => (i === idx ? devoured.unit : u));
+      if (devoured.gainedDescriptions.length > 0) {
+        newLogs.push(
+          `🍖 【吞噬】${devoured.unit.name} 吞噬了「${defender.name}」，獲得：${devoured.gainedDescriptions.join('、')}！`,
+        );
+      }
+    }
+  }
+  if (resolution.attackerKilled && !resolution.defenderKilled) {
+    const idx = finalUnits.findIndex((u) => u.id === defender.id && u.hp > 0);
+    if (idx >= 0 && finalUnits[idx].abilities?.includes('devour')) {
+      const devoured = applyDevourOnKill(finalUnits[idx], attacker);
+      finalUnits = finalUnits.map((u, i) => (i === idx ? devoured.unit : u));
+      if (devoured.gainedDescriptions.length > 0) {
+        newLogs.push(
+          `🍖 【吞噬】${devoured.unit.name} 反殺並吞噬了「${attacker.name}」，獲得：${devoured.gainedDescriptions.join('、')}！`,
+        );
+      }
+    }
+  }
+  for (const hit of splashHits) {
+    if (!hit.killed) continue;
+    const victim = state.units.find((u) => u.id === hit.unitId);
+    const idx = finalUnits.findIndex((u) => u.id === attacker.id && u.hp > 0);
+    if (victim && idx >= 0 && finalUnits[idx].abilities?.includes('devour')) {
+      const devoured = applyDevourOnKill(finalUnits[idx], victim);
+      finalUnits = finalUnits.map((u, i) => (i === idx ? devoured.unit : u));
+      if (devoured.gainedDescriptions.length > 0) {
+        newLogs.push(
+          `🍖 【吞噬】${devoured.unit.name} 吞噬了遭吐息擊倒的「${victim.name}」，獲得：${devoured.gainedDescriptions.join('、')}！`,
+        );
+      }
+    }
   }
 
   // 攻擊或擊殺傭兵集團成員時提升傭兵集團仇恨值
@@ -4220,6 +4917,21 @@ export function attackUnit(
   const pendingAdvancement =
     winner === null ? findNextPendingAdvancement() : null;
 
+  const retaliation =
+    defender.faction !== 'creep'
+      ? triggerMutualDefenseRetaliation(
+          state,
+          attacker.faction,
+          defender.faction,
+          nextRacialHatred,
+          state.treaties,
+        )
+      : { racialHatred: nextRacialHatred, treaties: state.treaties, logs: [] };
+  if (retaliation.logs.length > 0) {
+    newLogs.push(...retaliation.logs);
+  }
+  nextRacialHatred = retaliation.racialHatred;
+
   return {
     state: {
       ...state,
@@ -4228,8 +4940,12 @@ export function attackUnit(
         newlyFallen.length > 0
           ? [...newlyFallen, ...state.fallenUnits]
           : state.fallenUnits,
+      ...(newlyFallenHeroes.length > 0
+        ? { fallenHeroes: upsertFallenHeroRecords(state.fallenHeroes, newlyFallenHeroes) }
+        : {}),
       ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+      ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
       ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
       pendingAdvancement,
       winner,
@@ -4583,6 +5299,7 @@ export function runCreepPhase(state: GameState): GameState {
 
   let nextUnitSeq = state.nextUnitSeq;
   let fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits;
+  let fallenHeroes: readonly FallenHeroRecord[] | undefined = state.fallenHeroes;
   const creepLogs: string[] = [];
 
   // 1. 定期產生野怪並由巢穴向外擴張領域半徑（第 2 回合首次產怪，之後每 3 回合擴張 +1 並產怪）
@@ -4928,6 +5645,15 @@ export function runCreepPhase(state: GameState): GameState {
             turnFallen: state.turn,
             killerName: updatedCreep.name,
           });
+          if (updatedDefender.isHero && updatedDefender.faction !== 'creep') {
+            fallenHeroes = upsertFallenHeroRecords(fallenHeroes, [
+              {
+                unit: { ...updatedDefender, hp: 0, poisoned: false, slowed: false },
+                turnFallen: state.turn,
+                killerName: updatedCreep.name,
+              },
+            ]);
+          }
         }
 
         nextUnits = nextUnits
@@ -5015,6 +5741,7 @@ export function runCreepPhase(state: GameState): GameState {
     ...state,
     units: nextUnits,
     fallenUnits,
+    ...(fallenHeroes !== undefined ? { fallenHeroes } : {}),
     lairTerritories: nextTerritories,
     nextUnitSeq,
     pendingAdvancement,
