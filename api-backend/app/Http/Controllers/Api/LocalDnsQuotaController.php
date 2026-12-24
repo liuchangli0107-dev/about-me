@@ -64,14 +64,20 @@ class LocalDnsQuotaController extends Controller
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
-        $pdo->exec('PRAGMA busy_timeout = 5000');
-        $pdo->exec('PRAGMA journal_mode = WAL');
+        $pdo->exec('PRAGMA busy_timeout = 15000');
         $this->ensureQuotaSchema($pdo);
         return $pdo;
     }
 
     private function ensureQuotaSchema(PDO $pdo): void
     {
+        // 快速唯讀檢查：若最新版欄位已存在，略過所有 DDL / WAL 寫鎖
+        $cols = array_column($pdo->query('PRAGMA table_info(quota_groups)')->fetchAll(), 'name');
+        if ($cols !== [] && in_array('force_mode_date', $cols, true)) {
+            return;
+        }
+
+        $pdo->exec('PRAGMA journal_mode = WAL');
         $pdo->exec("
             CREATE TABLE IF NOT EXISTS quota_settings (
                 key TEXT PRIMARY KEY,
@@ -326,6 +332,17 @@ class LocalDnsQuotaController extends Controller
 
     private function resetExpiredForceAllow(PDO $pdo, string $todayStr): void
     {
+        $check = $pdo->prepare("
+            SELECT 1 FROM quota_groups
+            WHERE force_mode = 'force_allow'
+              AND (force_mode_date IS NULL OR force_mode_date != ?)
+            LIMIT 1
+        ");
+        $check->execute([$todayStr]);
+        if (!$check->fetch()) {
+            return;
+        }
+
         $stmt = $pdo->prepare("
             UPDATE quota_groups
             SET force_mode = 'auto',
