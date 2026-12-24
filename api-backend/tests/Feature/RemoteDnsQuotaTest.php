@@ -179,6 +179,43 @@ class RemoteDnsQuotaTest extends TestCase
                 ->assertJsonPath('selected_device', 'Mac-C')
                 ->assertJsonPath('groups.0.group_name', 'YouTube')
                 ->assertJsonPath('groups.0.weekday_limit', 45);
+
+            // 8. Mac-A 在本機介面新增 czbooks.net 後透過 push_local 推上雲端，不被舊遠端覆蓋
+            $this->postJson('/api/dns-quota/device-sync', [
+                'device_name' => 'Mac-A',
+                'date' => '2026-12-25',
+                'push_local' => [
+                    'settings' => [
+                        'global_enabled' => true,
+                        'default_gap_threshold' => 10,
+                        'telegram_notify_enabled' => true,
+                    ],
+                    'groups' => [
+                        [
+                            'group_name' => 'YouTube',
+                            'enabled' => true,
+                            'weekday_limit' => 45,
+                            'weekend_limit' => 120,
+                            'gap_threshold' => 5,
+                            'domains' => ['*.youtube.com', 'youtu.be'],
+                            'force_mode' => 'auto',
+                        ],
+                        [
+                            'group_name' => 'czbooks.net',
+                            'enabled' => true,
+                            'weekday_limit' => 30,
+                            'weekend_limit' => 60,
+                            'gap_threshold' => 10,
+                            'domains' => ['*.czbooks.net', 'czbooks.net'],
+                            'force_mode' => 'auto',
+                        ],
+                    ],
+                    'extensions' => [],
+                ],
+            ])
+                ->assertStatus(200)
+                ->assertJsonCount(2, 'groups')
+                ->assertJsonPath('groups.1.group_name', 'czbooks.net');
         } finally {
             Carbon::setTestNow();
         }

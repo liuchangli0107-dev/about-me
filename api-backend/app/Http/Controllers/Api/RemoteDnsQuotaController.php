@@ -733,6 +733,7 @@ class RemoteDnsQuotaController extends Controller
             'block_file.domains' => ['sometimes', 'array'],
             'block_file.corefile_mounted' => ['sometimes', 'boolean'],
             'bootstrap' => ['sometimes', 'array'],
+            'push_local' => ['sometimes', 'array'],
             'actions' => ['sometimes', 'array'],
         ]);
 
@@ -814,6 +815,115 @@ class RemoteDnsQuotaController extends Controller
                             'source' => 'local',
                             'created_at' => $now,
                         ]);
+                    }
+                });
+                $this->bumpDeviceRevision($deviceName);
+            }
+
+            // 1.5. 若本機透過 localhost 介面異動過規則（local_dirty），將本機完整設定推送同步上雲
+            if (!empty($validated['push_local']) && is_array($validated['push_local'])) {
+                $push = $validated['push_local'];
+                $pushSettings = is_array($push['settings'] ?? null) ? $push['settings'] : [];
+                $pushGroups = is_array($push['groups'] ?? null) ? $push['groups'] : null;
+                $pushExtensions = is_array($push['extensions'] ?? null) ? $push['extensions'] : null;
+
+                DB::transaction(function () use ($deviceName, $pushSettings, $pushGroups, $pushExtensions, $todayStr, $now) {
+                    if ($pushSettings !== []) {
+                        DB::table('dns_quota_devices')->where('device_name', $deviceName)->update([
+                            'global_enabled' => (bool) ($pushSettings['global_enabled'] ?? true),
+                            'default_gap_threshold' => max(1, (int) ($pushSettings['default_gap_threshold'] ?? self::DEFAULT_GAP_THRESHOLD)),
+                            'telegram_notify_enabled' => (bool) ($pushSettings['telegram_notify_enabled'] ?? true),
+                            'updated_at' => $now,
+                        ]);
+                    }
+
+                    if ($pushGroups !== null) {
+                        $keepNames = [];
+                        foreach ($pushGroups as $idx => $g) {
+                            if (!is_array($g) || empty($g['group_name'])) {
+                                continue;
+                            }
+                            $gName = trim((string) $g['group_name']);
+                            $domains = $this->normalizeDomains($g['domains'] ?? []);
+                            if ($gName === '' || $domains === []) {
+                                continue;
+                            }
+                            $keepNames[] = $gName;
+                            $fMode = in_array($g['force_mode'] ?? 'auto', ['auto', 'force_block', 'force_allow'], true)
+                                ? (string) $g['force_mode']
+                                : 'auto';
+                            $fDate = ($fMode === 'force_allow' && ($g['force_mode_date'] ?? null) === $todayStr)
+                                ? $todayStr
+                                : null;
+                            if ($fMode === 'force_allow' && $fDate === null) {
+                                $fMode = 'auto';
+                            }
+
+                            $exists = DB::table('dns_quota_groups')
+                                ->where('device_name', $deviceName)
+                                ->where('group_name', $gName)
+                                ->exists();
+
+                            $attrs = [
+                                'enabled' => (bool) ($g['enabled'] ?? true),
+                                'weekday_limit' => max(0, (int) ($g['weekday_limit'] ?? 60)),
+                                'weekend_limit' => max(0, (int) ($g['weekend_limit'] ?? 120)),
+                                'gap_threshold' => max(1, (int) ($g['gap_threshold'] ?? self::DEFAULT_GAP_THRESHOLD)),
+                                'domains_json' => json_encode($domains, JSON_UNESCAPED_UNICODE),
+                                'force_mode' => $fMode,
+                                'force_mode_date' => $fDate,
+                                'sort_order' => (int) ($g['sort_order'] ?? $idx),
+                                'updated_at' => $now,
+                            ];
+
+                            if ($exists) {
+                                DB::table('dns_quota_groups')
+                                    ->where('device_name', $deviceName)
+                                    ->where('group_name', $gName)
+                                    ->update($attrs);
+                            } else {
+                                $attrs['device_name'] = $deviceName;
+                                $attrs['group_name'] = $gName;
+                                $attrs['created_at'] = $now;
+                                DB::table('dns_quota_groups')->insert($attrs);
+                            }
+                        }
+
+                        if ($keepNames !== []) {
+                            DB::table('dns_quota_groups')
+                                ->where('device_name', $deviceName)
+                                ->whereNotIn('group_name', $keepNames)
+                                ->delete();
+                        } else {
+                            DB::table('dns_quota_groups')
+                                ->where('device_name', $deviceName)
+                                ->delete();
+                        }
+                    }
+
+                    if ($pushExtensions !== null) {
+                        DB::table('dns_quota_extensions')
+                            ->where('device_name', $deviceName)
+                            ->where('date_str', $todayStr)
+                            ->delete();
+
+                        foreach ($pushExtensions as $ext) {
+                            if (!is_array($ext) || empty($ext['group_name'])) {
+                                continue;
+                            }
+                            $mins = (int) ($ext['extra_minutes'] ?? 0);
+                            if ($mins === 0) {
+                                continue;
+                            }
+                            DB::table('dns_quota_extensions')->insert([
+                                'device_name' => $deviceName,
+                                'date_str' => $todayStr,
+                                'group_name' => trim((string) $ext['group_name']),
+                                'extra_minutes' => $mins,
+                                'source' => 'local',
+                                'created_at' => $now,
+                            ]);
+                        }
                     }
                 });
                 $this->bumpDeviceRevision($deviceName);

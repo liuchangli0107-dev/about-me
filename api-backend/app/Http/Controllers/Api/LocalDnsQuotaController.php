@@ -297,6 +297,15 @@ class LocalDnsQuotaController extends Controller
         ];
     }
 
+    private function markLocalDirty(PDO $pdo): void
+    {
+        $pdo->exec("
+            INSERT INTO quota_settings (key, value, updated_at)
+            VALUES ('local_dirty', '1', CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = CURRENT_TIMESTAMP
+        ");
+    }
+
     private function runEnforcerSync(): array
     {
         $script = $this->resolveLocalFilePath('enforcer_script', 'quota_enforcer.py');
@@ -510,6 +519,7 @@ class LocalDnsQuotaController extends Controller
                 $stmt->execute(['telegram_notify_enabled', $validated['telegram_notify_enabled'] ? '1' : '0']);
             }
 
+            $this->markLocalDirty($pdo);
             $sync = $this->runEnforcerSync();
             return response()->json($this->buildStatePayload($pdo, $sync));
         } catch (Throwable $e) {
@@ -571,6 +581,7 @@ class LocalDnsQuotaController extends Controller
                 $maxSort + 1,
             ]);
 
+            $this->markLocalDirty($pdo);
             $sync = $this->runEnforcerSync();
             return response()->json($this->buildStatePayload($pdo, $sync), 201);
         } catch (Throwable $e) {
@@ -670,6 +681,7 @@ class LocalDnsQuotaController extends Controller
                 $updExt->execute([$newGroupName, (string) $existing['group_name']]);
             }
 
+            $this->markLocalDirty($pdo);
             $sync = $this->runEnforcerSync();
             return response()->json($this->buildStatePayload($pdo, $sync));
         } catch (Throwable $e) {
@@ -693,6 +705,7 @@ class LocalDnsQuotaController extends Controller
                 return response()->json(['error' => '找不到指定的域名群組'], 404);
             }
 
+            $this->markLocalDirty($pdo);
             $sync = $this->runEnforcerSync();
             return response()->json($this->buildStatePayload($pdo, $sync));
         } catch (Throwable $e) {
@@ -735,6 +748,7 @@ class LocalDnsQuotaController extends Controller
                 return response()->json(['error' => '請指定延長分鐘數或重設旗標'], 422);
             }
 
+            $this->markLocalDirty($pdo);
             $sync = $this->runEnforcerSync();
             return response()->json($this->buildStatePayload($pdo, $sync));
         } catch (Throwable $e) {
