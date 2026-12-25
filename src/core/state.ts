@@ -475,6 +475,10 @@ export const HYBRID_HERO_TEMPLATE_IDS = [
 
 export const GOBROU_HERO_TEMPLATE_ID = 'hero-gobrou';
 
+export function isGoblinRace(raceId: RaceId): boolean {
+  return raceId === 'goblin' || raceId === 'bilgewater-goblin';
+}
+
 export const HYBRID_AFFINITY_COST_DISCOUNT = 4;
 
 /**
@@ -748,7 +752,8 @@ export function getRecruitableUnitIds(
   const bloodlineHybrids = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
     hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
   );
-  return [...base, ENVOY_TEMPLATE_ID, GOBROU_HERO_TEMPLATE_ID, ...bloodlineHybrids];
+  const gobrouList = isGoblinRace(preset.raceId) ? [GOBROU_HERO_TEMPLATE_ID] : [];
+  return [...base, ENVOY_TEMPLATE_ID, ...gobrouList, ...bloodlineHybrids];
 }
 
 /**
@@ -2663,6 +2668,13 @@ export function recruitUnit(
   const factionPreset = getFactionPreset(state.factions[faction]);
 
   if (tpl.typeId === GOBROU_HERO_TEMPLATE_ID) {
+    if (!isGoblinRace(factionPreset.raceId)) {
+      return {
+        state,
+        recruitedUnit: null,
+        error: '轉生英雄「哥布朗」僅限哥布林勢力（熱砂企業／污水企業哥布林）方可召喚',
+      };
+    }
     if (state.units.some((u) => u.typeId === GOBROU_HERO_TEMPLATE_ID && u.hp > 0)) {
       return {
         state,
@@ -4081,8 +4093,8 @@ export function isGoblinEnterpriseRace(raceId: RaceId | undefined): boolean {
 }
 
 /**
- * 查詢非地精企業勢力（與目標地精企業友好度 >= 0）目前有存活單位相鄰（距離 <= 1）之
- * 「熱砂企業地精（中立）或污水企業地精（部落）城堡」列表，可委託招募免維持費科多獸商隊（18G，地精獲 +8G 分潤）。
+ * 查詢非哥布林企業勢力（與目標哥布林企業友好度 >= 0）目前有存活單位相鄰（距離 <= 1）之
+ * 「熱砂企業哥布林（中立）或污水企業哥布林（部落）城堡」列表，可委託招募免維持費科多獸商隊（18G，哥布林獲 +8G 分潤）。
  * - 熱砂企業（中立）：對聯盟／部落／中立預設友好 0，所有勢力皆可和平委託。
  * - 污水企業（部落）：對部落／中立預設友好 >= 0，可委託；聯盟預設 < 0 靠近會遭攻擊並拒絕委託。
  */
@@ -4128,7 +4140,7 @@ export function getAccessibleGoblinCaravanCastles(
     if (seenAnchors.has(anchorKey)) continue;
     seenAnchors.add(anchorKey);
 
-    // 收集此地精城堡周圍（優先城堡鄰近可通行空地）的部署空位
+    // 收集此哥布林城堡周圍（優先城堡鄰近可通行空地）的部署空位
     const cluster = getOwnedCastleCluster(state, coord, owner);
     const spawnSet = new Set<string>();
     const spawnHexes: OffsetCoord[] = [];
@@ -4163,8 +4175,8 @@ export function getAccessibleGoblinCaravanCastles(
 }
 
 /**
- * 非地精企業勢力（與該地精企業友好度 >= 0）派遣單位移動至熱砂企業／污水企業地精城堡旁，
- * 花費 18G 招募科多獸商隊（免維持費），該地精城堡擁有者直接獲得 +8G 金幣分潤，並提升雙方友好度 +5。
+ * 非哥布林企業勢力（與該哥布林企業友好度 >= 0）派遣單位移動至熱砂企業／污水企業哥布林城堡旁，
+ * 花費 18G 招募科多獸商隊（免維持費），該哥布林城堡擁有者直接獲得 +8G 金幣分潤，並提升雙方友好度 +5。
  */
 export function recruitCaravanAtGoblinCastle(
   state: GameState,
@@ -4190,7 +4202,7 @@ export function recruitCaravanAtGoblinCastle(
       costPaid: 0,
       goblinCommission: 0,
       goblinOwner: null,
-      error: '地精企業請直接於自家城堡原價（16G）生產科多獸商隊',
+      error: '哥布林企業請直接於自家城堡原價（16G）生產科多獸商隊',
     };
   }
 
@@ -4207,7 +4219,7 @@ export function recruitCaravanAtGoblinCastle(
       costPaid: 0,
       goblinCommission: 0,
       goblinOwner: null,
-      error: '需有己方單位移動至地精城堡旁（距離 1 格內，且非 -100 世仇）方可招募商隊',
+      error: '需有己方單位移動至哥布林城堡旁（距離 1 格內，且非 -100 世仇）方可招募商隊',
     };
   }
 
@@ -4219,7 +4231,7 @@ export function recruitCaravanAtGoblinCastle(
       costPaid: 0,
       goblinCommission: 0,
       goblinOwner: option.goblinOwner,
-      error: `金幣不足（委託地精城堡招募商隊需 ${option.cost}G，目前僅 ${currentGold}G）`,
+      error: `金幣不足（委託哥布林城堡招募商隊需 ${option.cost}G，目前僅 ${currentGold}G）`,
     };
   }
 
@@ -4230,7 +4242,7 @@ export function recruitCaravanAtGoblinCastle(
       costPaid: 0,
       goblinCommission: 0,
       goblinOwner: option.goblinOwner,
-      error: '地精城堡周圍已無空位可部署科多獸商隊',
+      error: '哥布林城堡周圍已無空位可部署科多獸商隊',
     };
   }
 
@@ -4279,7 +4291,7 @@ export function recruitCaravanAtGoblinCastle(
     nextUnitSeq: state.nextUnitSeq + 1,
     log: appendLog(
       state.log,
-      `🐪 ${getSideLabel(state, faction)} 派員至地精城堡 (${option.castleCoord.col},${option.castleCoord.row}) 花費 ${option.cost}G 招募「科多獸商隊」（${getSideLabel(state, option.goblinOwner)}獲得 +${option.goblinCommission}G 商會分潤，雙方友好度 +${HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN}）！`,
+      `🐪 ${getSideLabel(state, faction)} 派員至哥布林城堡 (${option.castleCoord.col},${option.castleCoord.row}) 花費 ${option.cost}G 招募「科多獸商隊」（${getSideLabel(state, option.goblinOwner)}獲得 +${option.goblinCommission}G 商會分潤，雙方友好度 +${HORDE_GOBLIN_CARAVAN_FRIENDLINESS_GAIN}）！`,
     ),
   });
 

@@ -1808,7 +1808,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       setHistory((prev) => commitState(prev, res.state));
       setSelectedUnitId(res.recruitedUnit.id);
       setSaveNotice(
-        `🐪 已於地精城堡花費 ${res.costPaid}G 招募科多獸商隊（地精獲得 +${res.goblinCommission}G 分潤）！`,
+        `🐪 已於哥布林城堡花費 ${res.costPaid}G 招募科多獸商隊（哥布林獲得 +${res.goblinCommission}G 分潤）！`,
       );
     } else if (res.error) {
       setSaveNotice(`⚠️ ${res.error}`);
@@ -2451,7 +2451,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               gameState.winner === null &&
               accessibleGoblinCaravanCastles.length > 0 && (
                 <div className="px-3 py-1.5 rounded-xl bg-orange-950/90 border border-orange-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-orange-200 font-bold">🐪 地精商隊委託</span>
+                  <span className="text-orange-200 font-bold">🐪 哥布林商隊委託</span>
                   {accessibleGoblinCaravanCastles.map((opt) => (
                     <button
                       key={`${opt.castleCoord.col},${opt.castleCoord.row}`}

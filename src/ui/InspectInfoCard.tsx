@@ -842,8 +842,8 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   !isGoblinEnterpriseRace(activeRace) && (
                     <div className="text-amber-200">
                       {friendliness >= 0
-                        ? `🐪 地精企業主城：派己方單位靠近即可花 ${HORDE_GOBLIN_CASTLE_CARAVAN_COST}G 委託招募「科多獸商隊」（地精獲 +${GOBLIN_CASTLE_CARAVAN_COMMISSION}G 分潤且友好 +5）。`
-                        : '⚠️ 地精企業敵對中（友好 < 0）：靠近會遭攻擊，無法委託招募商隊。'}
+                        ? `🐪 哥布林企業主城：派己方單位靠近即可花 ${HORDE_GOBLIN_CASTLE_CARAVAN_COST}G 委託招募「科多獸商隊」（哥布林獲 +${GOBLIN_CASTLE_CARAVAN_COMMISSION}G 分潤且友好 +5）。`
+                        : '⚠️ 哥布林企業敵對中（友好 < 0）：靠近會遭攻擊，無法委託招募商隊。'}
                     </div>
                   )}
               </div>

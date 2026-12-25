@@ -2287,30 +2287,45 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(gobrouTpl.maxMoves).toBe(UNIT_TEMPLATES.warrior.maxMoves);
     expect(gobrouTpl.abilities).toEqual(['devour']);
 
-    const baseState = makeTestState({
+    // 非哥布林勢力（例如人類）不可召喚哥布朗
+    const humanState = makeTestState({
       map,
       factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      castleOwners: { '0,0': 'player', '2,2': 'enemy' },
+      gold: createGoldMap({ player: 120, enemy: 120 }),
+      units: [
+        createGameUnit('p-h', 'warrior', 'player', { col: 0, row: 1 }),
+        createGameUnit('e-o', 'warrior', 'enemy', { col: 2, row: 1 }),
+      ],
+    });
+    expect(getRecruitableUnitIds(humanState, 'player')).not.toContain(GOBROU_HERO_TEMPLATE_ID);
+    expect(recruitUnit(humanState, GOBROU_HERO_TEMPLATE_ID, { col: 0, row: 0 }).recruitedUnit).toBeNull();
+
+    // 哥布林勢力（熱砂企業哥布林／污水企業哥布林）皆可召喚哥布朗
+    const baseState = makeTestState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'goblin', enemy: 'orc' },
       castleOwners: { '0,0': 'player', '1,0': 'player', '2,2': 'enemy', '3,2': 'enemy' },
       gold: createGoldMap({ player: 120, enemy: 120 }),
       units: [
-        createGameUnit('p-init', 'warrior', 'player', { col: 0, row: 1 }),
+        createGameUnit('p-init', 'goblin-sapper', 'player', { col: 0, row: 1 }),
         createGameUnit('e-paladin', 'paladin', 'enemy', { col: 1, row: 1 }, { hp: 3 }),
         createGameUnit('e-zeppelin', 'goblin-zeppelin', 'enemy', { col: 2, row: 1 }, { hp: 3 }),
       ],
     });
 
-    // 召喚哥布朗（不佔種族英雄名額，全場限 1 位）
+    // 召喚哥布朗（限哥布林勢力、不佔種族英雄名額、全場限 1 位）
     const recGobrou = recruitUnit(baseState, GOBROU_HERO_TEMPLATE_ID, { col: 0, row: 0 });
     expect(recGobrou.recruitedUnit?.typeId).toBe(GOBROU_HERO_TEMPLATE_ID);
     const dupGobrou = recruitUnit(recGobrou.state, GOBROU_HERO_TEMPLATE_ID, { col: 1, row: 0 });
     expect(dupGobrou.recruitedUnit).toBeNull();
-    const recHumanHero = recruitUnit(recGobrou.state, 'hero-human', { col: 1, row: 0 });
-    expect(recHumanHero.recruitedUnit?.typeId).toBe('hero-human');
+    const recGoblinHero = recruitUnit(recGobrou.state, 'hero-goblin', { col: 1, row: 0 });
+    expect(recGoblinHero.recruitedUnit?.typeId).toBe('hero-goblin');
 
-    // 讓哥布朗移動至 (0,1) 旁並擊殺殘血聖騎士（擁有 cures 能力、遠程 magical 特效、20% 斬擊抗性）
+    // 讓哥布朗移動至 (1,0) 並擊殺殘血聖騎士（擁有 cures 能力、遠程 magical 特效、20% 斬擊抗性）
     const readyGobrouState: GameState = {
-      ...recHumanHero.state,
-      units: recHumanHero.state.units.map((u) =>
+      ...recGoblinHero.state,
+      units: recGoblinHero.state.units.map((u) =>
         u.id === recGobrou.recruitedUnit!.id
           ? { ...u, position: { col: 1, row: 0 }, hp: 20, hasAttacked: false, movesLeft: 5 }
           : u,

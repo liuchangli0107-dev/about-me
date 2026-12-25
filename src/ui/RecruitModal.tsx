@@ -22,6 +22,7 @@ import {
   getEffectiveRecruitCost,
   getHeroReviveCost,
   hasParentRaceAffinity,
+  isGoblinRace,
   type FallenHeroRecord,
   type UpgradeBuildingInfo,
 } from '../core/state';
@@ -295,8 +296,8 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             );
           })}
 
-          {/* Re:Monster Crossover Hero: Gobrou */}
-          {(() => {
+          {/* Re:Monster Crossover Hero: Gobrou (Goblin factions only) */}
+          {isGoblinRace(preset.raceId) && (() => {
             const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
             if (!gobrou) return null;
             const alreadyAlive = livingHybridSet.has(GOBROU_HERO_TEMPLATE_ID);
@@ -304,7 +305,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             return (
               <div className="pt-3 mt-2 border-t border-emerald-500/30 space-y-2">
                 <div className="text-xs font-bold text-emerald-300">
-                  🍖 《Re:Monster》轉生英雄（不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99）
+                  🍖 《Re:Monster》哥布林專屬轉生英雄（限哥布林勢力召喚 · 不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99）
                 </div>
                 <div
                   className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${

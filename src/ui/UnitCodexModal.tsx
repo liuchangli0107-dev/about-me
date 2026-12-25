@@ -19,15 +19,21 @@ import {
   CREEP_HERO_TEMPLATE_ID,
   CREEP_LV1_TEMPLATE_IDS,
   CREEP_OGRE_ELITE_TEMPLATE_ID,
+  ENVOY_TEMPLATE_ID,
+  GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  MAX_CASTLE_LEVEL,
   MERCENARY_BRANCHES,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
   OGRE_UPGRADE_SKILL_POOL,
+  TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
+  VILLAGE_TO_TOWN_COST,
   getAdvancementOptions,
   getHybridHeroesForRace,
+  isGoblinRace,
   type UnitTemplate,
 } from '../core/state';
 
@@ -36,7 +42,13 @@ interface UnitCodexModalProps {
   readonly onClose: () => void;
 }
 
-type CodexTab = FactionPresetId | 'hybrids' | 'mercenaries' | 'creeps' | 'rules';
+type CodexTab =
+  | FactionPresetId
+  | 'hybrids'
+  | 'buildings'
+  | 'mercenaries'
+  | 'creeps'
+  | 'rules';
 
 const DAMAGE_TYPE_LABELS: Readonly<Record<DamageType, string>> = {
   blade: '斬擊',
@@ -149,6 +161,11 @@ const UNIT_ABILITY_DOCS: ReadonlyArray<{
     name: '群聚加成（魚人／豺狼人傭兵）',
     desc: '身旁每有 1 名相鄰己方單位，攻防傷害 +10%（最高疊加至 +40%），愈聚愈強。',
   },
+  {
+    code: 'devour',
+    name: '吞噬（《Re:Monster》哥布朗專屬）',
+    desc: '擊殺敵方單位時永久吞噬並新增對方的主被動技能、武器特效、飛行能力與較高抗性（無新技能時轉為 MaxHP +2、主武傷 +1），並回復 20% 生命。',
+  },
 ];
 
 const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
@@ -254,18 +271,49 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             <div className="p-3.5 rounded-xl bg-cyan-950/30 border border-cyan-500/45 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <span className="font-bold text-cyan-200">
-                  🧬 血脈親和獨立混血英雄：
+                  🧬 可召喚之血緣混血英雄：
                 </span>
                 <span className="text-slate-200 ml-1">
                   {affinityHybrids.map((h) => h.name).join('、')}
                 </span>
               </div>
               <span className="text-[11px] text-emerald-300 font-mono">
-                招募 -{HYBRID_AFFINITY_COST_DISCOUNT}G · 相鄰戰鬥 +15% 傷害共鳴 · 不佔種族英雄名額
+                限血緣種族召喚 · -{HYBRID_AFFINITY_COST_DISCOUNT}G · 相鄰 +15% 傷 · 不佔種族英雄名額
               </span>
             </div>
           );
         })()}
+
+        {/* Goblin-exclusive Re:Monster Hero: Gobrou */}
+        {isGoblinRace(preset.raceId) && UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID] && (
+          <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div>
+              <span className="font-bold text-emerald-200">
+                🍖 哥布林專屬轉生英雄：{UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID].name}
+              </span>
+              <span className="text-slate-300 ml-2">
+                （{UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID].cost}G · 初始哥布林戰士能力 · 【吞噬】擊殺永久習技）
+              </span>
+            </div>
+            <span className="text-[11px] text-emerald-300 font-mono">
+              不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99
+            </span>
+          </div>
+        )}
+
+        {/* Universal Envoy Diplomatic Unit note */}
+        {UNIT_TEMPLATES[ENVOY_TEMPLATE_ID] && (
+          <div className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div>
+              <span className="font-bold text-sky-200">
+                🕊️ 通用外交兵種：{UNIT_TEMPLATES[ENVOY_TEMPLATE_ID].name}（{UNIT_TEMPLATES[ENVOY_TEMPLATE_ID].cost}G · MP {UNIT_TEMPLATES[ENVOY_TEMPLATE_ID].maxMoves}）
+              </span>
+              <span className="text-slate-300 ml-2">
+                友好 ≥ 50 簽訂／取消互不侵犯條約 · 友好 100 簽訂／取消互相安保條約
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Ogre-exclusive Two-Headed Ogre Evolution Showcase */}
         {factionId === 'ogre' && UNIT_TEMPLATES['two-headed-ogre'] && (
@@ -437,17 +485,65 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     <div className="space-y-4">
       <div className="p-4 rounded-xl bg-cyan-950/35 border border-cyan-500/45 space-y-1.5 text-xs">
         <h4 className="text-sm font-extrabold text-cyan-200">
-          🧬 獨立混血英雄與原混血種族親和規則
+          🧬 血緣混血英雄、哥布林轉生英雄與英雄復活規則
         </h4>
         <p className="text-slate-300 leading-relaxed">
-          • <strong>獨立單位定位</strong>：混血英雄不隸屬單一陣營或單一種族，所有勢力皆可在己方城堡獨立召喚，<strong>不佔用該勢力的種族英雄上限</strong>；同名混血英雄全場同時限存 1 位（陣亡可重召），保留自身獨立晝夜傾向，等級上限 <strong>Lv99</strong> 且不可轉職。
+          • <strong>血緣召喚限制</strong>：混血英雄<strong>僅限具備該英雄血緣關係的種族</strong>方可於己方城堡召喚，<strong>不佔用種族英雄名額</strong>；同名混血英雄全場同時限存 1 位（陣亡可重召或於城堡復活），保留自身獨立晝夜傾向，等級上限 <strong>Lv99</strong> 且不可轉職。
           <br />• <strong>原混血種族親和性（4 項連動）</strong>：
-          <br />1. <strong>招募優惠</strong>：原混血親和種族招募享 <strong>-{HYBRID_AFFINITY_COST_DISCOUNT}G</strong> 折扣。
+          <br />1. <strong>招募優惠</strong>：具備血緣之種族召喚享 <strong>-{HYBRID_AFFINITY_COST_DISCOUNT}G</strong> 折扣。
           <br />2. <strong>血脈地形天賦</strong>：自動繼承所有原混血種族中的最優移動消耗與最高地形閃避率。
           <br />3. <strong>相鄰共鳴光環（+15%）</strong>：與相鄰 1 格的己方原混血種族單位並肩作戰時，雙方攻防皆獲得 <strong>+15% 傷害加成</strong>。
           <br />4. <strong>外交仇恨親和</strong>：AI 面對具血脈親和的目標時敵意減半；具食人魔血脈的<strong>雷克薩</strong>亦可招降相鄰野怪「荒野食人魔」。
+          <br />• <strong>✨ 戰死英雄城堡復活</strong>：所有己方陣亡英雄（種族英雄、混血英雄、哥布朗）皆可於己方空城堡花費金幣復活（基礎費 75% ＋ 每級 +3G），<strong>滿血回歸並完整保留等級、武器成長與已吞噬技能</strong>。
         </p>
       </div>
+
+      {/* Gobrou Re:Monster Hero Card */}
+      {(() => {
+        const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
+        if (!gobrou) return null;
+        return (
+          <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-950/50 via-lime-950/30 to-amber-950/35 border border-emerald-400/60 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-extrabold text-emerald-200">
+                  🍖 {gobrou.name}（《Re:Monster》轉生英雄）
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">
+                  限哥布林勢力召喚（熱砂企業／污水企業哥布林）
+                </span>
+                <span className="text-[11px] font-mono text-slate-300">
+                  {ALIGNMENT_LABELS[gobrou.alignment]} · 費用 {gobrou.cost}G · 初始 HP {gobrou.maxHp} · MP {gobrou.maxMoves}
+                </span>
+              </div>
+              <span className="text-[11px] text-emerald-300 font-mono">
+                抗性：{formatResistances(gobrou)}
+              </span>
+            </div>
+            {gobrou.specialSummary && (
+              <div className="text-xs text-emerald-100/90 leading-relaxed">
+                {gobrou.specialSummary}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              {(gobrou.abilities ?? []).map((ab) => (
+                <span
+                  key={ab}
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+                >
+                  ✦ {UNIT_ABILITY_LABELS[ab]}
+                </span>
+              ))}
+            </div>
+            <div className="text-[11px] font-mono text-slate-300">
+              初始武器：
+              {gobrou.weapons
+                .map((w) => `${w.name} (${RANGE_LABELS[w.range]} ${DAMAGE_TYPE_LABELS[w.type]} ${w.damage}×${w.strikes})`)
+                .join(' ｜ ')}
+            </div>
+          </div>
+        );
+      })()}
 
       <div className="space-y-3">
         {HYBRID_HERO_TEMPLATE_IDS.map((id) => {
@@ -707,6 +803,87 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     );
   };
 
+  const renderBuildingsTab = () => (
+    <div className="space-y-4 text-xs">
+      <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/40 space-y-1.5">
+        <h4 className="text-sm font-extrabold text-amber-200">
+          🏰 戰場建築物、攻城佔領與間距總覽
+        </h4>
+        <p className="text-slate-300 leading-relaxed">
+          • <strong>攻城與佔領規則</strong>：無主或敵方建築（村落、城鎮、城堡、中立傭兵營地）皆具有建築血量（HP），須先以相鄰單位攻城將其 HP 耗盡至 <strong>0</strong> 後方可進駐佔領；佔領後自動恢復初始修復血量，並於每個己方回合開始持續自動修復建築 HP。
+          <br />• <strong>戰略間距規則</strong>：全 12 張內建戰場地圖的所有建築群（城堡、城鎮、村落、傭兵營地、野怪巢穴）之間皆維持至少 <strong>12 格</strong> 距離，確保戰線推進與兵力調度空間。
+          <br />• <strong>條約保護</strong>：與己方簽訂「互不侵犯條約」或「互相安保條約」之盟友建築，無法攻打或進駐佔領。
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <h5 className="font-bold text-emerald-300 text-sm">🏘️ 村落（Village）</h5>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300">1 格 · 30 HP</span>
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>每回合產金</strong>：+2G<br />
+            • <strong>駐軍回血／視野</strong>：回合開始單位回血 +8 HP、提供 2 格視野<br />
+            • <strong>建築自動修復</strong>：每回合 +4 HP<br />
+            • <strong>原地升級</strong>：花費 <strong>{VILLAGE_TO_TOWN_COST}G</strong> 原地升級為「城鎮（1 格）」
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <h5 className="font-bold text-sky-300 text-sm">🏛️ 城鎮（Town）</h5>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300">1 格 · 45 HP</span>
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>每回合產金</strong>：+3G<br />
+            • <strong>駐軍回血／視野</strong>：回合開始單位回血 +8 HP、提供 2 格視野<br />
+            • <strong>建築自動修復</strong>：每回合 +6 HP<br />
+            • <strong>原地升級</strong>：花費 <strong>{TOWN_TO_CASTLE_COST}G</strong> 原地升級為「城堡 Lv1」
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-800/70 border border-amber-500/45 space-y-1.5 md:col-span-2">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h5 className="font-bold text-amber-300 text-sm">🏰 城堡（Castle · 最高 Lv{MAX_CASTLE_LEVEL}）</h5>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-amber-200">
+              開局主城 3 格三角 · 升級不擴張格數
+            </span>
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>核心功能</strong>：可於空城堡格召喚種族兵種、種族英雄、血緣混血英雄、哥布朗（限哥布林勢力）、外交使者，以及<strong>花費金幣復活陣亡英雄（保留等級與吞噬技能）</strong>；亦是科多獸商隊跨城貿易與哥布林商隊委託的據點。<br />
+            • <strong>等級產金</strong>：Lv1 每回合產金 <strong>+6G</strong>，之後每升 1 級 <strong>+2G</strong>（Lv7 達 <strong>+18G／回合</strong>）。<br />
+            • <strong>升級成長（不擴張格數）</strong>：升級花費為 <strong>22 + (Lv - 1) × 10 G</strong>（最高 Lv{MAX_CASTLE_LEVEL}），升級不再新增額外城堡格，而是大幅提升每回合產金、城堡最大 HP 與每回合建築自動回血量。<br />
+            • <strong>駐軍回血／視野</strong>：回合開始單位回血 +8 HP、提供 3 格視野。
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <h5 className="font-bold text-orange-300 text-sm">⛺ 中立傭兵營地（Merc Camp）</h5>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300">1 格 · 45 HP</span>
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>專屬種族分支</strong>：依地形配置 8 大中立傭兵分支（含五大龍軍團）。<br />
+            • <strong>中立僱傭</strong>：派單位靠近 1 格內即可原價僱傭（外圍有中立守衛巡邏）。<br />
+            • <strong>攻破佔領</strong>：擊破 45 HP 並進駐後享 <strong>75 折（-25%）</strong>、免駐軍遠端僱傭、停止刷怪並提供 2 格視野。
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <h5 className="font-bold text-purple-300 text-sm">⛩️ 遠古神殿 & 🕳️ 野怪巢穴</h5>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300">特殊地標</span>
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            • <strong>⛩️ 遠古神殿</strong>：單位駐守於上時每回合開始回復 <strong>+4 HP</strong>，且攻防戰鬥獲得 <strong>+15% 傷害祝福</strong>。<br />
+            • <strong>🕳️ 野怪巢穴</strong>：<strong>不可佔領</strong>，第 2 回合起定期產出荒越野怪並每 3 回合向外擴張領域（R2 → R6），會孵出野怪英雄「豺狼王霍格」與「遠古巨龍・奧妮克希亞」。
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+
   const renderRulesTab = () => (
     <div className="space-y-5">
       {/* Core Mechanics Summary */}
@@ -717,18 +894,19 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             每回合依序切換「黎明 → 白天 → 黃昏 → 黑夜」：
             <br />• <strong className="text-sky-300">守序</strong>：白天 +25%、黑夜 -25%｜<strong className="text-rose-300">混亂</strong>：黑夜 +25%、白天 -25%｜<strong className="text-emerald-300">中立（含半龍人）</strong>：全時段不受影響。
             <br />• <strong>🤝 友好度外交（+100 至 -100）、🐪 科多獸商隊貿易與 🕊️ 付費協調</strong>：聯盟內／部落內預設友好度 <strong>+50～0</strong>、<strong>中立種族與其他種族預設為 0</strong>、聯盟↔部落為 <strong>-50 以下</strong>（<strong>-100 為不可調和世仇</strong>）。跨勢力友好度 <strong>≥ 0</strong> 時可派「<strong>科多獸商隊</strong>」於主城貿易賺金並提升友好 <strong>+15</strong>；友好度 <strong>&lt; 0</strong>（非 -100）時<strong>不可貿易</strong>，須由商隊花費 <strong>12G</strong>（對方獲 6G）簽訂外交協調，隨後<strong>擊殺對方的世仇種族單位</strong>每次提升 <strong>+20</strong> 友好度直至開放通商！
-            <br />• <strong>🐪 雙地精企業商隊生產與城堡委託</strong>：<strong>部落「污水企業地精」</strong>與<strong>中立「熱砂企業地精」</strong>皆可於自家城堡直接生產免維持費科多獸商隊（16G，貿易金幣 +20%）；<strong>其他勢力</strong>只要與任一地精企業友好度 <strong>≥ 0</strong>（例如任何勢力前往中立「熱砂企業」城堡，或部落／中立前往部落「污水企業」城堡），派單位至其城堡旁即可花費 <strong>18G</strong> 委託招募免維持費商隊（地精企業獲得 <strong>+8G</strong> 分潤且雙方友好 +5）。
+            <br />• <strong>🐪 雙哥布林企業商隊生產與城堡委託</strong>：<strong>部落「污水企業哥布林」</strong>與<strong>中立「熱砂企業哥布林」</strong>皆可於自家城堡直接生產免維持費科多獸商隊（16G，貿易金幣 +20%）；<strong>其他勢力</strong>只要與任一哥布林企業友好度 <strong>≥ 0</strong>（例如任何勢力前往中立「熱砂企業」城堡，或部落／中立前往部落「污水企業」城堡），派單位至其城堡旁即可花費 <strong>18G</strong> 委託招募免維持費商隊（哥布林企業獲得 <strong>+8G</strong> 分潤且雙方友好 +5）。
+            <br />• <strong>🕊️ 外交使者與雙邊條約</strong>：全種族皆可於城堡花費 <strong>12G</strong> 召喚「外交使者」（MP 7、游擊）：與友好度 <strong>≥ 50</strong> 勢力可簽訂／取消「<strong>互不侵犯條約</strong>」（雙方禁止互攻與攻打／佔領對方建築）；與友好度 <strong>100</strong> 勢力可簽訂／取消「<strong>互相安保條約</strong>」（遭第三勢力攻擊時安保盟友立即解除與入侵者條約並轉為敵對宣戰）。
             <br />• <strong>鏡頭控制</strong>：支援手動按鈕縮放（－／＋／百分比歸 100%／↺，80%～280%，不觸發滑鼠滾輪誤縮放）與右鍵／中鍵／Shift＋左鍵拖曳平移。
             <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製 14 種地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
-            <br />• <strong>🏔️ 14 種戰術地形與 12 張主題戰場（最高 21 全種族大戰）</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（地精／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並收錄<strong>艾澤拉斯全種族大戰（56×38 · 21 城 · 聯盟 8 + 部落 8 + 中立 5 同時上場）</strong>、北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 12 張地圖。
+            <br />• <strong>🏔️ 14 種戰術地形與 12 張主題戰場（最高 21 全種族大戰）</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（哥布林／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並收錄<strong>艾澤拉斯全種族大戰（56×38 · 21 城 · 聯盟 8 + 部落 8 + 中立 5 同時上場）</strong>、北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 12 張地圖。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
           <h4 className="font-bold text-emerald-300">🏰 建築經濟、Lv9 升級與 Lv99 英雄</h4>
           <p className="text-slate-300 leading-relaxed">
-            • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ 12G 升城鎮（2 格 +3G）→ 20G 升城堡（3 格每級 +2G，最高 Lv7 每級 +1 格）；無主建築須先攻城耗盡 HP 方可佔領。
+            • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ {VILLAGE_TO_TOWN_COST}G 原地升城鎮（1 格 +3G）→ {TOWN_TO_CASTLE_COST}G 原地升城堡（Lv1 +6G、每升 1 級 +2G，最高 Lv{MAX_CASTLE_LEVEL}，不擴張格數並提升最大血量與回血）；無主建築須先攻城耗盡 HP 方可佔領，全地圖建築群間距至少 12 格（詳見「🏰 建築物」分頁）。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
-            <br />• <strong>種族與混血英雄（Lv99）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆可於城堡召喚 1 名專屬英雄，另有 4 位獨立混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安，不佔種族英雄名額，與原混血種族享 -4G、最優地形、相鄰 +15% 傷害與仇恨親和），皆不可轉職、最高可升至 Lv99。
+            <br />• <strong>種族、混血與轉生英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆有專屬種族英雄；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>；《Re:Monster》轉生英雄「<strong>哥布朗</strong>」<strong>限哥布林勢力召喚</strong>並具【吞噬】擊殺永久習技。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
           </p>
         </div>
       </div>
@@ -796,9 +974,9 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-bold">📖 魔獸種族、英雄與規則圖鑑</h3>
+            <h3 className="text-lg font-bold">📖 魔獸種族、英雄、建築與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業地精、熱砂企業地精、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、24 支 Lv5 專精、27 位 Lv99 英雄（含 4 位獨立混血英雄）、8 大中立傭兵分支與野怪巢穴生態
+              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業哥布林、熱砂企業哥布林、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、24 支 Lv5 專精、28 位 Lv99 英雄（含 4 位血緣混血英雄與哥布林轉生英雄「哥布朗」）、建築物升級與復活、8 大中立傭兵分支與野怪巢穴生態
             </p>
           </div>
           <button
@@ -848,7 +1026,18 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
             }`}
           >
-            🧬 混血英雄
+            🧬 特殊／混血英雄
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('buildings')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+              activeTab === 'buildings'
+                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            🏰 建築物
           </button>
           <button
             type="button"
@@ -891,11 +1080,13 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             ? renderRulesTab()
             : activeTab === 'hybrids'
               ? renderHybridsTab()
-              : activeTab === 'mercenaries'
-                ? renderMercenariesTab()
-                : activeTab === 'creeps'
-                  ? renderCreepsTab()
-                  : renderFactionUnits(activeTab)}
+              : activeTab === 'buildings'
+                ? renderBuildingsTab()
+                : activeTab === 'mercenaries'
+                  ? renderMercenariesTab()
+                  : activeTab === 'creeps'
+                    ? renderCreepsTab()
+                    : renderFactionUnits(activeTab)}
         </div>
 
         {/* Footer */}
