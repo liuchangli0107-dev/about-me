@@ -5,7 +5,8 @@ set -euo pipefail
 # 跨 Mac 節點一鍵同步與修正腳本（iMac Intel / MacBook M1 / M2 通用）
 # 用法：
 #   bash ~/about-me/scripts/sync-mac-node.sh            # 完整同步（DNS 互動確認）
-#   bash ~/about-me/scripts/sync-mac-node.sh --fix-dns  # 一併以 sudo 修正 DNS 與清快取
+#   bash ~/about-me/scripts/sync-mac-node.sh --fix-dns  # 完整同步並以 sudo 修正 DNS 與清快取
+#   bash ~/about-me/scripts/sync-mac-node.sh --dns-only # 僅修正 DNS 為 127.0.0.1 並清快取（系統更新後快速修復）
 #   bash ~/about-me/scripts/sync-mac-node.sh --skip-pull
 # ==============================================================================
 
@@ -15,12 +16,14 @@ DNS_MONITOR_DIR="${DNS_MONITOR_DIR:-${HOME}/dns-monitor}"
 
 FIX_DNS="0"
 SKIP_PULL="0"
+DNS_ONLY="0"
 for arg in "$@"; do
   case "${arg}" in
     --fix-dns) FIX_DNS="1" ;;
     --skip-pull) SKIP_PULL="1" ;;
+    --dns-only) DNS_ONLY="1"; FIX_DNS="1" ;;
     -h|--help)
-      echo "用法: bash scripts/sync-mac-node.sh [--fix-dns] [--skip-pull]"
+      echo "用法: bash scripts/sync-mac-node.sh [--fix-dns] [--skip-pull] [--dns-only]"
       exit 0
       ;;
     *)
@@ -32,146 +35,151 @@ done
 export PATH="/opt/homebrew/opt/php@8.3/bin:/usr/local/opt/php@8.3/bin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 
 echo "============================================================"
-echo "🚀 開始同步本機節點：$(hostname) ($(uname -m))"
-echo "   - about-me    : ${PROJECT_DIR}"
-echo "   - dns-monitor : ${DNS_MONITOR_DIR}"
+if [[ "${DNS_ONLY}" == "1" ]]; then
+  echo "🔧 執行本機節點 DNS 快速修正：$(hostname) ($(uname -m))"
+else
+  echo "🚀 開始同步本機節點：$(hostname) ($(uname -m))"
+  echo "   - about-me    : ${PROJECT_DIR}"
+  echo "   - dns-monitor : ${DNS_MONITOR_DIR}"
+fi
 echo "============================================================"
 
-# ------------------------------------------------------------------------------
-# 1. Git 同步與消除 filemode 雜訊
-# ------------------------------------------------------------------------------
-sync_git_repo() {
-  local repo_dir="$1"
-  local repo_name="$2"
+if [[ "${DNS_ONLY}" == "0" ]]; then
+  # ------------------------------------------------------------------------------
+  # 1. Git 同步與消除 filemode 雜訊
+  # ------------------------------------------------------------------------------
+  sync_git_repo() {
+    local repo_dir="$1"
+    local repo_name="$2"
 
-  if [[ ! -d "${repo_dir}/.git" ]]; then
-    echo "⚠️ 找不到 Git 儲存庫 ${repo_dir}，略過 ${repo_name} 同步"
-    return 0
-  fi
-
-  git -C "${repo_dir}" config core.fileMode false || true
-
-  if [[ "${SKIP_PULL}" == "1" ]]; then
-    echo "⏭️ 已略過 ${repo_name} 的 git pull (--skip-pull)"
-    return 0
-  fi
-
-  if [[ -n "$(git -C "${repo_dir}" status --porcelain --untracked-files=no)" ]]; then
-    echo "⚠️ ${repo_name} 有未提交變更，略過 git pull（請手動確認）："
-    git -C "${repo_dir}" status -sb
-    return 0
-  fi
-
-  echo "📥 同步 ${repo_name} (git pull --ff-only)..."
-  git -C "${repo_dir}" pull --ff-only
-}
-
-echo ""
-echo "【步驟 1/6】Git 同步與權限設定"
-sync_git_repo "${PROJECT_DIR}" "about-me"
-sync_git_repo "${DNS_MONITOR_DIR}" "dns-monitor"
-
-# ------------------------------------------------------------------------------
-# 2. 檢查 Node / PHP 環境、重建相容架構之 node_modules、執行後端遷移
-# ------------------------------------------------------------------------------
-echo ""
-echo "【步驟 2/6】檢查執行環境與相依套件"
-
-# 優先選擇 Laravel 11 相容的 PHP 8.3（避免誤抓 Homebrew 預設 PHP 8.5/8.6）
-resolve_php_bin() {
-  local candidates=(
-    "/opt/homebrew/opt/php@8.3/bin/php"
-    "/usr/local/opt/php@8.3/bin/php"
-    "${HOME}/.local/bin/php"
-    "/opt/homebrew/opt/php@8.4/bin/php"
-    "/usr/local/opt/php@8.4/bin/php"
-  )
-  for c in "${candidates[@]}"; do
-    if [[ -x "${c}" ]]; then
-      echo "${c}"
+    if [[ ! -d "${repo_dir}/.git" ]]; then
+      echo "⚠️ 找不到 Git 儲存庫 ${repo_dir}，略過 ${repo_name} 同步"
       return 0
     fi
-  done
-  command -v php || true
-}
 
-PHP_BIN="$(resolve_php_bin)"
-NODE_BIN="$(command -v node || true)"
-NPM_BIN="$(command -v npm || true)"
+    git -C "${repo_dir}" config core.fileMode false || true
 
-if [[ -z "${NODE_BIN}" || -z "${NPM_BIN}" ]]; then
-  echo "❌ 找不到 node / npm。請先安裝：" >&2
-  echo "   brew install node" >&2
-  exit 1
-fi
-
-if [[ -z "${PHP_BIN}" ]]; then
-  echo "❌ 找不到 php。請先安裝 PHP 8.3：" >&2
-  echo "   brew install php@8.3 && brew link --force php@8.3" >&2
-  exit 1
-fi
-
-echo "   - node: $("${NODE_BIN}" -v) (${NODE_BIN})"
-echo "   - php : $("${PHP_BIN}" -r 'echo PHP_VERSION;') (${PHP_BIN})"
-
-ARCH="$(uname -m)"
-EXPECTED_ESBUILD_DIR="darwin-arm64"
-if [[ "${ARCH}" == "x86_64" ]]; then
-  EXPECTED_ESBUILD_DIR="darwin-x64"
-fi
-
-if [[ ! -d "${PROJECT_DIR}/node_modules" || ! -d "${PROJECT_DIR}/node_modules/@esbuild/${EXPECTED_ESBUILD_DIR}" ]]; then
-  echo "📦 偵測到 node_modules 缺失或平台架構不符（需要 ${EXPECTED_ESBUILD_DIR}），執行 npm ci..."
-  (cd "${PROJECT_DIR}" && "${NPM_BIN}" ci)
-else
-  echo "✅ node_modules 已符合本機架構 (${EXPECTED_ESBUILD_DIR})"
-fi
-
-if [[ -f "${API_DIR}/.env" ]]; then
-  if [[ ! -d "${API_DIR}/vendor" ]]; then
-    COMPOSER_BIN="$(command -v composer || true)"
-    if [[ -n "${COMPOSER_BIN}" ]]; then
-      echo "📦 安裝 Laravel vendor (composer install)..."
-      (cd "${API_DIR}" && "${COMPOSER_BIN}" install --no-interaction)
-    else
-      echo "⚠️ 缺少 api-backend/vendor 且找不到 composer，請先安裝 composer 後執行 composer install" >&2
-      exit 1
+    if [[ "${SKIP_PULL}" == "1" ]]; then
+      echo "⏭️ 已略過 ${repo_name} 的 git pull (--skip-pull)"
+      return 0
     fi
-  fi
-  echo "🗄️ 確認 Laravel 資料庫遷移..."
-  (cd "${API_DIR}" && "${PHP_BIN}" artisan migrate --force)
-else
-  echo "⚠️ 找不到 ${API_DIR}/.env，略過 artisan migrate（請確認已複製本機 .env 與私鑰）"
-fi
 
-# ------------------------------------------------------------------------------
-# 3. 更新 dns_monitor.db 內 YouTube / Instagram 補強網域並執行 quota_enforcer.py
-# ------------------------------------------------------------------------------
-echo ""
-echo "【步驟 3/6】初始化與補齊域名時間控管規則"
+    if [[ -n "$(git -C "${repo_dir}" status --porcelain --untracked-files=no)" ]]; then
+      echo "⚠️ ${repo_name} 有未提交變更，略過 git pull（請手動確認）："
+      git -C "${repo_dir}" status -sb
+      return 0
+    fi
 
-QUOTA_SCRIPT="${DNS_MONITOR_DIR}/quota_enforcer.py"
-DNS_DB="${DNS_MONITOR_DIR}/dns_monitor.db"
+    echo "📥 同步 ${repo_name} (git pull --ff-only)..."
+    git -C "${repo_dir}" pull --ff-only
+  }
 
-if [[ -f "${QUOTA_SCRIPT}" ]]; then
-  if [[ -x "${DNS_MONITOR_DIR}/venv/bin/python" ]]; then
-    PYTHON_BIN="${DNS_MONITOR_DIR}/venv/bin/python"
-  else
-    PYTHON_BIN="$(command -v python3 || true)"
-  fi
+  echo ""
+  echo "【步驟 1/6】Git 同步與權限設定"
+  sync_git_repo "${PROJECT_DIR}" "about-me"
+  sync_git_repo "${DNS_MONITOR_DIR}" "dns-monitor"
 
-  if [[ -z "${PYTHON_BIN}" ]]; then
-    echo "❌ 找不到 python3，無法執行 quota_enforcer.py" >&2
+  # ------------------------------------------------------------------------------
+  # 2. 檢查 Node / PHP 環境、重建相容架構之 node_modules、執行後端遷移
+  # ------------------------------------------------------------------------------
+  echo ""
+  echo "【步驟 2/6】檢查執行環境與相依套件"
+
+  # 優先選擇 Laravel 11 相容的 PHP 8.3（避免誤抓 Homebrew 預設 PHP 8.5/8.6）
+  resolve_php_bin() {
+    local candidates=(
+      "/opt/homebrew/opt/php@8.3/bin/php"
+      "/usr/local/opt/php@8.3/bin/php"
+      "${HOME}/.local/bin/php"
+      "/opt/homebrew/opt/php@8.4/bin/php"
+      "/usr/local/opt/php@8.4/bin/php"
+    )
+    for c in "${candidates[@]}"; do
+      if [[ -x "${c}" ]]; then
+        echo "${c}"
+        return 0
+      fi
+    done
+    command -v php || true
+  }
+
+  PHP_BIN="$(resolve_php_bin)"
+  NODE_BIN="$(command -v node || true)"
+  NPM_BIN="$(command -v npm || true)"
+
+  if [[ -z "${NODE_BIN}" || -z "${NPM_BIN}" ]]; then
+    echo "❌ 找不到 node / npm。請先安裝：" >&2
+    echo "   brew install node" >&2
     exit 1
   fi
 
-  echo "   - python: ${PYTHON_BIN}"
-  # 先執行一次確保資料表與初始群組已建立
-  (cd "${DNS_MONITOR_DIR}" && "${PYTHON_BIN}" -W ignore "${QUOTA_SCRIPT}")
+  if [[ -z "${PHP_BIN}" ]]; then
+    echo "❌ 找不到 php。請先安裝 PHP 8.3：" >&2
+    echo "   brew install php@8.3 && brew link --force php@8.3" >&2
+    exit 1
+  fi
 
-  # 冪等補齊 YouTube 與 Instagram 衍生網域（串流 / 縮圖 / CDN）
-  if [[ -f "${DNS_DB}" ]]; then
-    "${PYTHON_BIN}" -W ignore - "${DNS_DB}" <<'PY'
+  echo "   - node: $("${NODE_BIN}" -v) (${NODE_BIN})"
+  echo "   - php : $("${PHP_BIN}" -r 'echo PHP_VERSION;') (${PHP_BIN})"
+
+  ARCH="$(uname -m)"
+  EXPECTED_ESBUILD_DIR="darwin-arm64"
+  if [[ "${ARCH}" == "x86_64" ]]; then
+    EXPECTED_ESBUILD_DIR="darwin-x64"
+  fi
+
+  if [[ ! -d "${PROJECT_DIR}/node_modules" || ! -d "${PROJECT_DIR}/node_modules/@esbuild/${EXPECTED_ESBUILD_DIR}" ]]; then
+    echo "📦 偵測到 node_modules 缺失或平台架構不符（需要 ${EXPECTED_ESBUILD_DIR}），執行 npm ci..."
+    (cd "${PROJECT_DIR}" && "${NPM_BIN}" ci)
+  else
+    echo "✅ node_modules 已符合本機架構 (${EXPECTED_ESBUILD_DIR})"
+  fi
+
+  if [[ -f "${API_DIR}/.env" ]]; then
+    if [[ ! -d "${API_DIR}/vendor" ]]; then
+      COMPOSER_BIN="$(command -v composer || true)"
+      if [[ -n "${COMPOSER_BIN}" ]]; then
+        echo "📦 安裝 Laravel vendor (composer install)..."
+        (cd "${API_DIR}" && "${COMPOSER_BIN}" install --no-interaction)
+      else
+        echo "⚠️ 缺少 api-backend/vendor 且找不到 composer，請先安裝 composer 後執行 composer install" >&2
+        exit 1
+      fi
+    fi
+    echo "🗄️ 確認 Laravel 資料庫遷移..."
+    (cd "${API_DIR}" && "${PHP_BIN}" artisan migrate --force)
+  else
+    echo "⚠️ 找不到 ${API_DIR}/.env，略過 artisan migrate（請確認已複製本機 .env 與私鑰）"
+  fi
+
+  # ------------------------------------------------------------------------------
+  # 3. 更新 dns_monitor.db 內 YouTube / Instagram 補強網域並執行 quota_enforcer.py
+  # ------------------------------------------------------------------------------
+  echo ""
+  echo "【步驟 3/6】初始化與補齊域名時間控管規則"
+
+  QUOTA_SCRIPT="${DNS_MONITOR_DIR}/quota_enforcer.py"
+  DNS_DB="${DNS_MONITOR_DIR}/dns_monitor.db"
+
+  if [[ -f "${QUOTA_SCRIPT}" ]]; then
+    if [[ -x "${DNS_MONITOR_DIR}/venv/bin/python" ]]; then
+      PYTHON_BIN="${DNS_MONITOR_DIR}/venv/bin/python"
+    else
+      PYTHON_BIN="$(command -v python3 || true)"
+    fi
+
+    if [[ -z "${PYTHON_BIN}" ]]; then
+      echo "❌ 找不到 python3，無法執行 quota_enforcer.py" >&2
+      exit 1
+    fi
+
+    echo "   - python: ${PYTHON_BIN}"
+    # 先執行一次確保資料表與初始群組已建立
+    (cd "${DNS_MONITOR_DIR}" && "${PYTHON_BIN}" -W ignore "${QUOTA_SCRIPT}")
+
+    # 冪等補齊 YouTube 與 Instagram 衍生網域（串流 / 縮圖 / CDN）
+    if [[ -f "${DNS_DB}" ]]; then
+      "${PYTHON_BIN}" -W ignore - "${DNS_DB}" <<'PY'
 import json
 import sqlite3
 import sys
@@ -222,31 +230,31 @@ if changed:
 conn.close()
 PY
 
-    # 新增常用網站預設群組（TikTok / Facebook / X / Netflix / Roblox / Discord / Twitch / Bilibili）
-    # 冪等：只新增缺少的群組、不覆蓋既有設定；僅首次種入，刪除後不會被加回
-    SEED_SCRIPT="${PROJECT_DIR}/scripts/seed-quota-presets.py"
-    if [[ -f "${SEED_SCRIPT}" ]]; then
-      "${PYTHON_BIN}" -W ignore "${SEED_SCRIPT}" "${DNS_DB}"
+      # 新增常用網站預設群組（TikTok / Facebook / X / Netflix / Roblox / Discord / Twitch / Bilibili）
+      # 冪等：只新增缺少的群組、不覆蓋既有設定；僅首次種入，刪除後不會被加回
+      SEED_SCRIPT="${PROJECT_DIR}/scripts/seed-quota-presets.py"
+      if [[ -f "${SEED_SCRIPT}" ]]; then
+        "${PYTHON_BIN}" -W ignore "${SEED_SCRIPT}" "${DNS_DB}"
+      fi
     fi
+
+    # 再次執行確保 active_block.conf 與 active_block.hosts 反映最新規則
+    (cd "${DNS_MONITOR_DIR}" && "${PYTHON_BIN}" -W ignore "${QUOTA_SCRIPT}")
+    echo "✅ 已更新 ${DNS_MONITOR_DIR}/active_block.conf 與 active_block.hosts"
+  else
+    echo "⚠️ 找不到 ${QUOTA_SCRIPT}，略過配額規則更新"
   fi
 
-  # 再次執行確保 active_block.conf 與 active_block.hosts 反映最新規則
-  (cd "${DNS_MONITOR_DIR}" && "${PYTHON_BIN}" -W ignore "${QUOTA_SCRIPT}")
-  echo "✅ 已更新 ${DNS_MONITOR_DIR}/active_block.conf 與 active_block.hosts"
-else
-  echo "⚠️ 找不到 ${QUOTA_SCRIPT}，略過配額規則更新"
-fi
+  # ------------------------------------------------------------------------------
+  # 4. 檢查並安全修補 ~/dns-monitor/Corefile
+  # ------------------------------------------------------------------------------
+  echo ""
+  echo "【步驟 4/6】檢查 CoreDNS Corefile 掛載狀態"
 
-# ------------------------------------------------------------------------------
-# 4. 檢查並安全修補 ~/dns-monitor/Corefile
-# ------------------------------------------------------------------------------
-echo ""
-echo "【步驟 4/6】檢查 CoreDNS Corefile 掛載狀態"
-
-COREFILE="${DNS_MONITOR_DIR}/Corefile"
-if [[ -f "${COREFILE}" ]]; then
-  PYTHON_FOR_COREFILE="${PYTHON_BIN:-$(command -v python3)}"
-  "${PYTHON_FOR_COREFILE}" -W ignore - "${COREFILE}" <<'PY'
+  COREFILE="${DNS_MONITOR_DIR}/Corefile"
+  if [[ -f "${COREFILE}" ]]; then
+    PYTHON_FOR_COREFILE="${PYTHON_BIN:-$(command -v python3)}"
+    "${PYTHON_FOR_COREFILE}" -W ignore - "${COREFILE}" <<'PY'
 import re
 import shutil
 import sys
@@ -304,16 +312,17 @@ else:
 corefile.write_text(updated, encoding="utf-8")
 print("✅ 已更新 Corefile 掛載 import active_block.conf 與 hosts active_block.hosts（CoreDNS 將在 10 秒內熱重載）")
 PY
-else
-  echo "⚠️ 找不到 ${COREFILE}，略過 Corefile 檢查"
-fi
+  else
+    echo "⚠️ 找不到 ${COREFILE}，略過 Corefile 檢查"
+  fi
 
-# ------------------------------------------------------------------------------
-# 5. 註冊並重啟全部本機常駐服務 (API :8000 / Web :5173 / Quota Enforcer 60s)
-# ------------------------------------------------------------------------------
-echo ""
-echo "【步驟 5/6】註冊並啟動本機常駐服務 (launchd)"
-bash "${PROJECT_DIR}/scripts/setup-local-daemons.sh"
+  # ------------------------------------------------------------------------------
+  # 5. 註冊並重啟全部本機常駐服務 (API :8000 / Web :5173 / Quota Enforcer 60s)
+  # ------------------------------------------------------------------------------
+  echo ""
+  echo "【步驟 5/6】註冊並啟動本機常駐服務 (launchd)"
+  bash "${PROJECT_DIR}/scripts/setup-local-daemons.sh"
+fi
 
 # ------------------------------------------------------------------------------
 # 6. 檢查網路 DNS 設定與服務健康狀態
@@ -321,20 +330,29 @@ bash "${PROJECT_DIR}/scripts/setup-local-daemons.sh"
 echo ""
 echo "【步驟 6/6】檢查 DNS 設定與服務健康狀態"
 
-# 檢查主要網路介面 DNS（支援 Wi-Fi 與 Ethernet）
+# 判斷介面是否處於連線狀態（已取得 IPv4 位址）
+is_service_active() {
+  local svc="$1"
+  local info
+  info="$(networksetup -getinfo "${svc}" 2>/dev/null || true)"
+  echo "${info}" | grep -qE '^IP address: [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+}
+
+# 檢查所有連線中的網路介面 DNS（支援 Wi-Fi 與 Ethernet）
 NEED_DNS_FIX_SERVICES=()
 while IFS= read -r svc; do
   [[ -z "${svc}" || "${svc}" == *"*"* || "${svc}" == "An asterisk"* ]] && continue
+  if ! is_service_active "${svc}"; then
+    continue
+  fi
+
   dns_out="$(networksetup -getdnsservers "${svc}" 2>/dev/null || true)"
-  if echo "${dns_out}" | grep -qx "127.0.0.1"; then
-    other_dns="$(echo "${dns_out}" | grep -vx "127.0.0.1" || true)"
-    if [[ -n "${other_dns}" ]]; then
-      echo "⚠️ 網路介面「${svc}」除了 127.0.0.1 還包含其他 DNS："
-      echo "${other_dns}" | sed 's/^/      - /'
-      NEED_DNS_FIX_SERVICES+=("${svc}")
-    else
-      echo "✅ 網路介面「${svc}」DNS 已為僅 127.0.0.1"
-    fi
+  if [[ "${dns_out}" == "127.0.0.1" ]]; then
+    echo "✅ 網路介面「${svc}」DNS 已為僅 127.0.0.1"
+  else
+    echo "⚠️ 網路介面「${svc}」DNS 非僅 127.0.0.1（目前設定）："
+    echo "${dns_out}" | sed 's/^/      - /'
+    NEED_DNS_FIX_SERVICES+=("${svc}")
   fi
 done < <(networksetup -listallnetworkservices 2>/dev/null || true)
 
@@ -356,7 +374,7 @@ if [[ ${#NEED_DNS_FIX_SERVICES[@]} -gt 0 ]]; then
     sudo killall -HUP mDNSResponder
     echo "✅ 已清除 macOS DNS 快取"
   else
-    echo "👉 請手動執行以下指令移除備援 DNS（避免繞過 CoreDNS 封鎖）："
+    echo "👉 請手動執行以下指令修正 DNS（避免繞過 CoreDNS 封鎖）："
     for svc in "${NEED_DNS_FIX_SERVICES[@]}"; do
       echo "   sudo networksetup -setdnsservers \"${svc}\" 127.0.0.1"
     done
@@ -364,35 +382,37 @@ if [[ ${#NEED_DNS_FIX_SERVICES[@]} -gt 0 ]]; then
   fi
 fi
 
-# 等待並驗證 API (:8000) 與 Web (:5173)
-API_OK="0"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS http://127.0.0.1:8000/api/debug-php >/dev/null 2>&1; then
-    API_OK="1"
-    break
+# 等待並驗證 API (:8000) 與 Web (:5173)（--dns-only 模式下略過）
+if [[ "${DNS_ONLY}" == "0" ]]; then
+  API_OK="0"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS http://127.0.0.1:8000/api/debug-php >/dev/null 2>&1; then
+      API_OK="1"
+      break
+    fi
+    sleep 0.5
+  done
+
+  WEB_OK="0"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS -o /dev/null http://127.0.0.1:5173/ 2>/dev/null; then
+      WEB_OK="1"
+      break
+    fi
+    sleep 0.5
+  done
+
+  if [[ "${API_OK}" == "1" ]]; then
+    echo "✅ 後端 API (:8000) 健康檢查通過"
+  else
+    echo "❌ 後端 API (:8000) 無回應，請檢查 /tmp/about-me-api.err.log" >&2
   fi
-  sleep 0.5
-done
 
-WEB_OK="0"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS -o /dev/null http://127.0.0.1:5173/ 2>/dev/null; then
-    WEB_OK="1"
-    break
+  if [[ "${WEB_OK}" == "1" ]]; then
+    echo "✅ 前端 Web (:5173) 健康檢查通過"
+  else
+    echo "❌ 前端 Web (:5173) 無回應，請檢查 /tmp/about-me-web.err.log" >&2
   fi
-  sleep 0.5
-done
-
-if [[ "${API_OK}" == "1" ]]; then
-  echo "✅ 後端 API (:8000) 健康檢查通過"
-else
-  echo "❌ 後端 API (:8000) 無回應，請檢查 /tmp/about-me-api.err.log" >&2
-fi
-
-if [[ "${WEB_OK}" == "1" ]]; then
-  echo "✅ 前端 Web (:5173) 健康檢查通過"
-else
-  echo "❌ 前端 Web (:5173) 無回應，請檢查 /tmp/about-me-web.err.log" >&2
 fi
 
 if command -v dig >/dev/null 2>&1; then
@@ -403,9 +423,15 @@ if command -v dig >/dev/null 2>&1; then
   fi
 fi
 
-echo ""
-echo "📋 最後手動提醒（首次設定時執行一次即可）："
-echo "   1. Chrome 前往 chrome://settings/security → 關閉「使用安全 DNS (DoH)」"
-echo "   2. 完全退出 Chrome (Cmd + Q) 再重開，確保釋放既有 QUIC (UDP 443) 連線"
+if [[ "${DNS_ONLY}" == "0" ]]; then
+  echo ""
+  echo "📋 最後手動提醒（首次設定時執行一次即可）："
+  echo "   1. Chrome 前往 chrome://settings/security → 關閉「使用安全 DNS (DoH)」"
+  echo "   2. 完全退出 Chrome (Cmd + Q) 再重開，確保釋放既有 QUIC (UDP 443) 連線"
+fi
 echo "============================================================"
-echo "🎉 節點同步與修正完成！"
+if [[ "${DNS_ONLY}" == "1" ]]; then
+  echo "🎉 本機 DNS 檢查與修正完成！"
+else
+  echo "🎉 節點同步與修正完成！"
+fi
