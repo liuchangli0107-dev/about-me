@@ -264,7 +264,8 @@ from pathlib import Path
 corefile = Path(sys.argv[1])
 content = corefile.read_text(encoding="utf-8")
 
-has_import = re.search(r"^\s*import\s+active_block\.conf\b", content, re.M) is not None
+import_matches = re.findall(r"^\s*import\s+\S*active_block\.conf\b", content, re.M)
+has_single_import = len(import_matches) == 1
 hosts_blocks = re.findall(r"^\s*hosts\s+\S+\s*\{[^}]*\}", content, re.M | re.S)
 has_single_active_hosts = (
     len(hosts_blocks) == 1
@@ -273,8 +274,8 @@ has_single_active_hosts = (
     and "fallthrough" in hosts_blocks[0]
 )
 
-if has_import and has_single_active_hosts:
-    print("✅ Corefile 已正確掛載 import active_block.conf 與單一 hosts active_block.hosts")
+if has_single_import and has_single_active_hosts:
+    print("✅ Corefile 已正確掛載單一 import active_block.conf 與單一 hosts active_block.hosts")
     sys.exit(0)
 
 backup = corefile.with_name(f"Corefile.bak.{datetime.now().strftime('%Y%m%d_%H%M%S')}")
@@ -284,8 +285,8 @@ print(f"📦 已備份原 Corefile 至 {backup}")
 updated = content
 # 移除所有舊的 hosts { ... } 區塊（CoreDNS 每個 server block 僅允許單一 hosts，且 quota_enforcer.py 已合併 my_blacklist.txt）
 updated = re.sub(r"\n?[ \t]*hosts\s+\S+\s*\{[^}]*\}[ \t]*\n?", "\n", updated, flags=re.M | re.S)
-# 若已有 import active_block.conf 先移除以便統一插回正確位置
-updated = re.sub(r"\n?[ \t]*import\s+active_block\.conf[ \t]*\n?", "\n", updated, flags=re.M)
+# 移除所有既有 import *active_block.conf（含相對與絕對路徑），避免重複掛載
+updated = re.sub(r"\n?[ \t]*import\s+\S*active_block\.conf[ \t]*\n?", "\n", updated, flags=re.M)
 
 snippet = (
     "\n    # 動態時間控管萬用字元 NXDOMAIN 規則（由 quota_enforcer.py 自動產生）\n"
@@ -356,29 +357,51 @@ while IFS= read -r svc; do
   fi
 done < <(networksetup -listallnetworkservices 2>/dev/null || true)
 
-if [[ ${#NEED_DNS_FIX_SERVICES[@]} -gt 0 ]]; then
-  DO_FIX="${FIX_DNS}"
-  if [[ "${DO_FIX}" == "0" && -t 0 ]]; then
-    read -r -p "是否立即以 sudo 將上述介面 DNS 設為僅 127.0.0.1 並清除 DNS 快取？[y/N] " ans
-    if [[ "${ans}" =~ ^[Yy]$ ]]; then
-      DO_FIX="1"
-    fi
+# 先確認本機 CoreDNS (127.0.0.1:53) 是否可正常解析，避免在 CoreDNS 未啟動時移除備援 DNS 造成斷網
+COREDNS_OK="0"
+if command -v dig >/dev/null 2>&1; then
+  if dig @127.0.0.1 google.com +short +time=3 +tries=1 2>/dev/null | grep -qE '^[0-9]+\.'; then
+    COREDNS_OK="1"
   fi
+fi
 
-  if [[ "${DO_FIX}" == "1" ]]; then
-    for svc in "${NEED_DNS_FIX_SERVICES[@]}"; do
-      sudo networksetup -setdnsservers "${svc}" 127.0.0.1
-      echo "✅ 已更新「${svc}」DNS 為僅 127.0.0.1"
-    done
-    sudo dscacheutil -flushcache
-    sudo killall -HUP mDNSResponder
-    echo "✅ 已清除 macOS DNS 快取"
+if [[ ${#NEED_DNS_FIX_SERVICES[@]} -gt 0 ]]; then
+  if [[ "${COREDNS_OK}" != "1" ]]; then
+    echo "🛑 本機 CoreDNS (127.0.0.1:53) 尚未啟動或無法解析，已跳過修改系統 DNS（保留現有備援 DNS 以免斷網）！"
+    COREDNS_BIN="$(command -v coredns || true)"
+    COREDNS_PLIST="/Library/LaunchDaemons/com.charlie.coredns.plist"
+    if [[ -n "${COREDNS_BIN}" && -f "${COREDNS_PLIST}" ]] && ! grep -q "${COREDNS_BIN}" "${COREDNS_PLIST}" 2>/dev/null; then
+      echo "👉 偵測到 ${COREDNS_PLIST} 中的 coredns 路徑與本機 (${COREDNS_BIN}) 不符，請先執行以下指令修復並啟動 CoreDNS："
+      echo "   sudo sed -i '' 's|/usr/local/bin/coredns|${COREDNS_BIN}|g; s|/opt/homebrew/bin/coredns|${COREDNS_BIN}|g' ${COREDNS_PLIST}"
+      echo "   sudo launchctl bootout system/com.charlie.coredns 2>/dev/null || true"
+      echo "   sudo launchctl bootstrap system ${COREDNS_PLIST}"
+    else
+      echo "👉 請先啟動 CoreDNS 並確認 \`dig @127.0.0.1 google.com +short\` 有回應後，再重新執行 --fix-dns。"
+    fi
   else
-    echo "👉 請手動執行以下指令修正 DNS（避免繞過 CoreDNS 封鎖）："
-    for svc in "${NEED_DNS_FIX_SERVICES[@]}"; do
-      echo "   sudo networksetup -setdnsservers \"${svc}\" 127.0.0.1"
-    done
-    echo "   sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder"
+    DO_FIX="${FIX_DNS}"
+    if [[ "${DO_FIX}" == "0" && -t 0 ]]; then
+      read -r -p "是否立即以 sudo 將上述介面 DNS 設為僅 127.0.0.1 並清除 DNS 快取？[y/N] " ans
+      if [[ "${ans}" =~ ^[Yy]$ ]]; then
+        DO_FIX="1"
+      fi
+    fi
+
+    if [[ "${DO_FIX}" == "1" ]]; then
+      for svc in "${NEED_DNS_FIX_SERVICES[@]}"; do
+        sudo networksetup -setdnsservers "${svc}" 127.0.0.1
+        echo "✅ 已更新「${svc}」DNS 為僅 127.0.0.1"
+      done
+      sudo dscacheutil -flushcache
+      sudo killall -HUP mDNSResponder
+      echo "✅ 已清除 macOS DNS 快取"
+    else
+      echo "👉 請手動執行以下指令修正 DNS（避免繞過 CoreDNS 封鎖）："
+      for svc in "${NEED_DNS_FIX_SERVICES[@]}"; do
+        echo "   sudo networksetup -setdnsservers \"${svc}\" 127.0.0.1"
+      done
+      echo "   sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder"
+    fi
   fi
 fi
 
