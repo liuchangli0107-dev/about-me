@@ -428,9 +428,9 @@
       "camp": "horde",
       "raceId": "bilgewater-goblin",
       "alignment": "chaotic",
-      "description": "加入部落的污水企業哥布林（對應聯盟矮人），混亂黑夜 +25%，擅長丘陵沙漠機動並可於自家城堡生產免維持費「科多獸商隊」（貿易金幣 +20%）。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "kodo-caravan"],
-      "starterIds": ["rogue", "hunter", "shaman"],
+      "description": "加入部落的污水企業哥布林（對應聯盟矮人），混亂黑夜 +25%，擅長丘陵沙漠機動；坐擁哥布林炸彈兵、工程師、飛行飛艇與免維持費「科多獸商隊」（貿易金幣 +20%）。",
+      "recruitIds": ["goblin-sapper", "goblin-engineer", "goblin-zeppelin", "kodo-caravan", "hunter", "rogue", "mage", "warlock"],
+      "starterIds": ["goblin-sapper", "goblin-engineer", "hunter"],
       "heroId": "hero-bilgewater-goblin"
     },
     "zandalari-troll": {

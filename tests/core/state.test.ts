@@ -1982,7 +1982,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-sapper');
     expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-engineer');
     expect(FACTION_PRESETS.goblin.recruitIds).toContain('goblin-zeppelin');
-    expect(FACTION_PRESETS['bilgewater-goblin'].recruitIds).toContain('kodo-caravan');
+    expect(FACTION_PRESETS['bilgewater-goblin'].recruitIds).toEqual(
+      FACTION_PRESETS.goblin.recruitIds,
+    );
+    expect(FACTION_PRESETS['bilgewater-goblin'].starterIds).toEqual(
+      FACTION_PRESETS.goblin.starterIds,
+    );
     expect(FACTION_PRESETS.gnome.recruitIds).not.toContain('kodo-caravan');
     expect(FACTION_PRESETS.human.recruitIds).not.toContain('kodo-caravan');
     expect(FACTION_PRESETS.orc.recruitIds).not.toContain('kodo-caravan');
