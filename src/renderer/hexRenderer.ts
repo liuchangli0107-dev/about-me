@@ -27,6 +27,15 @@ import {
   type FloatingText,
 } from './animations';
 import type { CameraState } from './camera';
+import {
+  PIECE_VISUAL_CONFIG,
+  drawChessPiece25D,
+} from './chessPieceRenderer';
+
+const lastUnitPosMap = new Map<string, string>();
+const unitLandedAtMap = new Map<string, number>();
+let lastTrackedSelectedUnitId: string | null = null;
+let lastTrackedSelectedAt = 0;
 
 export interface HexRenderOptions {
   readonly map: GameMap;
@@ -487,7 +496,7 @@ function drawMiniBadge(
   ctx.fillText(label, bx, by + 0.5);
 }
 
-function drawUnitToken(
+export function drawUnitToken(
   ctx: CanvasRenderingContext2D,
   unit: GameUnit,
   cx: number,
@@ -1307,11 +1316,40 @@ export function renderHexGrid(
   }
 
   // 4. Units (respect Fog of War visibility and apply smooth movement / lunge animations)
+  const renderNow =
+    animations?.now ??
+    (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  if (selectedUnitId !== lastTrackedSelectedUnitId) {
+    lastTrackedSelectedUnitId = selectedUnitId;
+    lastTrackedSelectedAt = renderNow;
+  }
+
   for (const unit of units) {
+    const posKey = hexKey(unit.position);
+    const prevPosKey = lastUnitPosMap.get(unit.id);
+    const activeTween = animations?.moveTweens.find((t) => t.unitId === unit.id);
+    if (activeTween) {
+      const tweenEnd = activeTween.startTime + activeTween.durationMs;
+      if (renderNow >= tweenEnd) {
+        unitLandedAtMap.set(unit.id, tweenEnd);
+      }
+    } else if (prevPosKey !== undefined && prevPosKey !== posKey) {
+      unitLandedAtMap.set(unit.id, renderNow);
+    }
+    lastUnitPosMap.set(unit.id, posKey);
+
+    const landedAt = unitLandedAtMap.get(unit.id);
+    if (
+      landedAt !== undefined &&
+      renderNow - landedAt >= PIECE_VISUAL_CONFIG.landingBounceMs
+    ) {
+      unitLandedAtMap.delete(unit.id);
+    }
+
     if (
       fogEnabled &&
       unit.faction !== fogOfWar?.viewerFaction &&
-      !fogOfWar?.visibleHexes.has(hexKey(unit.position))
+      !fogOfWar?.visibleHexes.has(posKey)
     ) {
       continue;
     }
@@ -1321,17 +1359,18 @@ export function renderHexGrid(
       hexSize,
       animations,
     );
-    drawUnitToken(
-      ctx,
-      unit,
-      center.x,
-      center.y,
+    drawChessPiece25D(ctx, center.x, center.y, unit, {
       hexSize,
       activeFaction,
-      unit.id === selectedUnitId,
-      Boolean(attackableUnitIds?.has(unit.id)),
-      Boolean(promotableUnitIds?.has(unit.id)),
-    );
+      isSelected: unit.id === selectedUnitId,
+      isAttackable: Boolean(attackableUnitIds?.has(unit.id)),
+      isPromotable: Boolean(promotableUnitIds?.has(unit.id)),
+      sideColor: FACTION_COLORS[unit.faction],
+      now: renderNow,
+      selectChangedAt:
+        unit.id === selectedUnitId ? lastTrackedSelectedAt : undefined,
+      landedAt: unitLandedAtMap.get(unit.id),
+    });
   }
 
   // 5. Floating combat / heal / level-up texts

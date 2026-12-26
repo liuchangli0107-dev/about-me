@@ -133,6 +133,7 @@ import {
 import {
   applyCameraViewTransform,
   createFittedCamera,
+  getMapWorldRect,
   pickHexAtClientPoint,
   syncCanvasResolution,
   type CameraState,
@@ -289,6 +290,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef<CameraState | null>(null);
+  const hScrollTrackRef = useRef<HTMLDivElement | null>(null);
+  const vScrollTrackRef = useRef<HTMLDivElement | null>(null);
+  const scrollbarDragRef = useRef<{
+    axis: 'x' | 'y' | null;
+    startClient: number;
+    startRatio: number;
+  }>({
+    axis: null,
+    startClient: 0,
+    startRatio: 0.5,
+  });
 
   const selectedUnit = useMemo(
     () => gameState.units.find((u) => u.id === selectedUnitId) ?? null,
@@ -1330,6 +1342,83 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return set;
   }, [hoveredVisibleUnit, gameState.activeFaction, gameState.map, gameState.units]);
 
+  const mapScrollMetrics = useMemo(() => {
+    const baseCam = createFittedCamera(
+      gameState.map,
+      BASE_HEX_SIZE,
+      viewport.width,
+      viewport.height,
+      1,
+      20,
+    );
+    const worldRect = getMapWorldRect(gameState.map, BASE_HEX_SIZE);
+    const scaledZoom = baseCam.zoom * cameraView.zoomScale;
+    const contentWidth = worldRect.width * scaledZoom + 80;
+    const contentHeight = worldRect.height * scaledZoom + 120;
+    const overflowX = Math.max(0, contentWidth - viewport.width);
+    const overflowY = Math.max(0, contentHeight - viewport.height);
+    const maxPanX = overflowX / 2;
+    const maxPanY = overflowY / 2;
+    const clampedPanX =
+      maxPanX > 0 ? Math.max(-maxPanX, Math.min(maxPanX, cameraView.panX)) : 0;
+    const clampedPanY =
+      maxPanY > 0 ? Math.max(-maxPanY, Math.min(maxPanY, cameraView.panY)) : 0;
+    const ratioX = maxPanX > 0 ? (maxPanX - clampedPanX) / (2 * maxPanX) : 0.5;
+    const ratioY = maxPanY > 0 ? (maxPanY - clampedPanY) / (2 * maxPanY) : 0.5;
+    const thumbRatioX = Math.max(
+      0.12,
+      Math.min(1, viewport.width / Math.max(1, contentWidth)),
+    );
+    const thumbRatioY = Math.max(
+      0.12,
+      Math.min(1, viewport.height / Math.max(1, contentHeight)),
+    );
+    return {
+      showX: cameraView.zoomScale > 1 && overflowX > 4,
+      showY: cameraView.zoomScale > 1 && overflowY > 4,
+      maxPanX,
+      maxPanY,
+      clampedPanX,
+      clampedPanY,
+      ratioX,
+      ratioY,
+      thumbRatioX,
+      thumbRatioY,
+    };
+  }, [
+    gameState.map,
+    viewport.width,
+    viewport.height,
+    cameraView.zoomScale,
+    cameraView.panX,
+    cameraView.panY,
+  ]);
+
+  const setPanByScrollRatio = useCallback(
+    (axis: 'x' | 'y', nextRatio: number) => {
+      const clampedRatio = Math.max(0, Math.min(1, nextRatio));
+      setCameraView((prev) => {
+        if (axis === 'x') {
+          if (mapScrollMetrics.maxPanX <= 0) return prev;
+          return {
+            ...prev,
+            panX: Math.round(
+              mapScrollMetrics.maxPanX - clampedRatio * 2 * mapScrollMetrics.maxPanX,
+            ),
+          };
+        }
+        if (mapScrollMetrics.maxPanY <= 0) return prev;
+        return {
+          ...prev,
+          panY: Math.round(
+            mapScrollMetrics.maxPanY - clampedRatio * 2 * mapScrollMetrics.maxPanY,
+          ),
+        };
+      });
+    },
+    [mapScrollMetrics.maxPanX, mapScrollMetrics.maxPanY],
+  );
+
   // Render map + village flags + units + highlights + Fog of War + Threat Range + Animations
   useEffect(() => {
     if (!isUnlocked) {
@@ -1358,8 +1447,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     const camera = applyCameraViewTransform(
       baseCamera,
       cameraView.zoomScale,
-      cameraView.panX,
-      cameraView.panY,
+      mapScrollMetrics.clampedPanX,
+      mapScrollMetrics.clampedPanY,
     );
     cameraRef.current = camera;
 
@@ -1421,9 +1510,99 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     promotableUnitIds,
     hoveredPath,
     cameraView,
+    mapScrollMetrics.clampedPanX,
+    mapScrollMetrics.clampedPanY,
     fogView,
     showCoordinates,
   ]);
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!mapScrollMetrics.showX && !mapScrollMetrics.showY) {
+      return;
+    }
+    e.preventDefault();
+    const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+    const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
+    setCameraView((prev) => {
+      const nextPanX = mapScrollMetrics.showX
+        ? Math.max(
+            -mapScrollMetrics.maxPanX,
+            Math.min(mapScrollMetrics.maxPanX, Math.round(mapScrollMetrics.clampedPanX - dx)),
+          )
+        : prev.panX;
+      const nextPanY = mapScrollMetrics.showY
+        ? Math.max(
+            -mapScrollMetrics.maxPanY,
+            Math.min(mapScrollMetrics.maxPanY, Math.round(mapScrollMetrics.clampedPanY - dy)),
+          )
+        : prev.panY;
+      return {
+        ...prev,
+        panX: nextPanX,
+        panY: nextPanY,
+      };
+    });
+  };
+
+  const handleScrollbarTrackPointerDown = (
+    axis: 'x' | 'y',
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    e.stopPropagation();
+    const track = axis === 'x' ? hScrollTrackRef.current : vScrollTrackRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const trackLen = axis === 'x' ? rect.width : rect.height;
+    const thumbRatio =
+      axis === 'x' ? mapScrollMetrics.thumbRatioX : mapScrollMetrics.thumbRatioY;
+    const usableLen = Math.max(1, trackLen * (1 - thumbRatio));
+    const offsetPx =
+      (axis === 'x' ? e.clientX - rect.left : e.clientY - rect.top) -
+      (trackLen * thumbRatio) / 2;
+    const nextRatio = Math.max(0, Math.min(1, offsetPx / usableLen));
+    setPanByScrollRatio(axis, nextRatio);
+  };
+
+  const handleScrollbarThumbPointerDown = (
+    axis: 'x' | 'y',
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    scrollbarDragRef.current = {
+      axis,
+      startClient: axis === 'x' ? e.clientX : e.clientY,
+      startRatio: axis === 'x' ? mapScrollMetrics.ratioX : mapScrollMetrics.ratioY,
+    };
+  };
+
+  const handleScrollbarThumbPointerMove = (
+    axis: 'x' | 'y',
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (scrollbarDragRef.current.axis !== axis) return;
+    e.stopPropagation();
+    const track = axis === 'x' ? hScrollTrackRef.current : vScrollTrackRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const trackLen = axis === 'x' ? rect.width : rect.height;
+    const thumbRatio =
+      axis === 'x' ? mapScrollMetrics.thumbRatioX : mapScrollMetrics.thumbRatioY;
+    const usableLen = Math.max(1, trackLen * (1 - thumbRatio));
+    const delta =
+      (axis === 'x' ? e.clientX : e.clientY) - scrollbarDragRef.current.startClient;
+    setPanByScrollRatio(axis, scrollbarDragRef.current.startRatio + delta / usableLen);
+  };
+
+  const handleScrollbarThumbPointerUp = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    scrollbarDragRef.current.axis = null;
+  };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     // Right-click (2), middle-click (1), or Shift + left-click drags the camera
@@ -1433,8 +1612,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
         active: true,
         startX: e.clientX,
         startY: e.clientY,
-        origPanX: cameraView.panX,
-        origPanY: cameraView.panY,
+        origPanX: mapScrollMetrics.clampedPanX,
+        origPanY: mapScrollMetrics.clampedPanY,
         moved: false,
       };
     }
@@ -2033,6 +2212,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       <div ref={containerRef} className="absolute inset-0 w-full h-full">
         <canvas
           ref={canvasRef}
+          onWheel={handleCanvasWheel}
           onMouseDown={handleCanvasMouseDown}
           onMouseUp={handleCanvasMouseUp}
           onContextMenu={(e) => e.preventDefault()}
@@ -2042,6 +2222,68 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           className="block w-full h-full cursor-pointer select-none"
           aria-label="魔獸六角戰棋戰場地圖"
         />
+
+        {/* Horizontal Map Scrollbar (visible when zoomed in beyond viewport width) */}
+        {mapScrollMetrics.showX && (
+          <div
+            ref={hScrollTrackRef}
+            role="scrollbar"
+            aria-orientation="horizontal"
+            aria-label="地圖水平捲軸"
+            aria-valuenow={Math.round(mapScrollMetrics.ratioX * 100)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            onPointerDown={(e) => handleScrollbarTrackPointerDown('x', e)}
+            className="absolute bottom-1 left-3 right-6 z-30 h-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
+          >
+            <div
+              onPointerDown={(e) => handleScrollbarThumbPointerDown('x', e)}
+              onPointerMove={(e) => handleScrollbarThumbPointerMove('x', e)}
+              onPointerUp={handleScrollbarThumbPointerUp}
+              onPointerCancel={handleScrollbarThumbPointerUp}
+              style={{
+                width: `${(mapScrollMetrics.thumbRatioX * 100).toFixed(2)}%`,
+                left: `${(
+                  mapScrollMetrics.ratioX *
+                  (1 - mapScrollMetrics.thumbRatioX) *
+                  100
+                ).toFixed(2)}%`,
+              }}
+              className="absolute top-0.5 bottom-0.5 rounded-full bg-sky-400/80 hover:bg-sky-300 active:bg-sky-200 transition-colors cursor-grab active:cursor-grabbing"
+            />
+          </div>
+        )}
+
+        {/* Vertical Map Scrollbar (visible when zoomed in beyond viewport height) */}
+        {mapScrollMetrics.showY && (
+          <div
+            ref={vScrollTrackRef}
+            role="scrollbar"
+            aria-orientation="vertical"
+            aria-label="地圖垂直捲軸"
+            aria-valuenow={Math.round(mapScrollMetrics.ratioY * 100)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            onPointerDown={(e) => handleScrollbarTrackPointerDown('y', e)}
+            className="absolute top-14 bottom-5 right-1 z-30 w-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
+          >
+            <div
+              onPointerDown={(e) => handleScrollbarThumbPointerDown('y', e)}
+              onPointerMove={(e) => handleScrollbarThumbPointerMove('y', e)}
+              onPointerUp={handleScrollbarThumbPointerUp}
+              onPointerCancel={handleScrollbarThumbPointerUp}
+              style={{
+                height: `${(mapScrollMetrics.thumbRatioY * 100).toFixed(2)}%`,
+                top: `${(
+                  mapScrollMetrics.ratioY *
+                  (1 - mapScrollMetrics.thumbRatioY) *
+                  100
+                ).toFixed(2)}%`,
+              }}
+              className="absolute left-0.5 right-0.5 rounded-full bg-sky-400/80 hover:bg-sky-300 active:bg-sky-200 transition-colors cursor-grab active:cursor-grabbing"
+            />
+          </div>
+        )}
       </div>
 
       {/* Floating Game HUD Overlay (pointer-events-none outer; pointer-events-auto on interactive controls) */}
