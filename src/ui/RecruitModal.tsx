@@ -244,7 +244,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-100">
                       {tpl.isHero ? '👑 ' : tpl.isEnvoy ? '🕊️ ' : ''}
-                      {tpl.name}
+                      {tpl.isEnvoy ? `${race.name}使者` : tpl.name}
                     </span>
                     {tpl.isHero ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-500/25 text-yellow-200 border border-yellow-400/60">
@@ -252,7 +252,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                       </span>
                     ) : tpl.isEnvoy ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/60">
-                        🕊️ 外交單位 · 互不侵犯(友好≥50) · 互相安保(友好100)
+                        🕊️ {race.name}外交單位 · 勢力／傭兵條約
                       </span>
                     ) : tpl.unique ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">

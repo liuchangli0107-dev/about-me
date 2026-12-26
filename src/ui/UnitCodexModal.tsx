@@ -15,14 +15,15 @@ import {
 } from '../core/factions';
 import {
   CREEP_DRAGON_HERO_TEMPLATE_ID,
-  CREEP_ELITE_TEMPLATE_ID,
+  CREEP_ELITE_TEMPLATE_IDS,
   CREEP_HERO_TEMPLATE_ID,
   CREEP_LV1_TEMPLATE_IDS,
-  CREEP_OGRE_ELITE_TEMPLATE_ID,
   ENVOY_TEMPLATE_ID,
   GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  LAIR_SPECIES_DEFS,
+  LAIR_SPECIES_IDS,
   MAX_CASTLE_LEVEL,
   MERCENARY_BRANCHES,
   MERCENARY_BRANCH_IDS,
@@ -716,21 +717,41 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     const creepIds: readonly string[] = [
       CREEP_DRAGON_HERO_TEMPLATE_ID,
       CREEP_HERO_TEMPLATE_ID,
-      CREEP_ELITE_TEMPLATE_ID,
-      CREEP_OGRE_ELITE_TEMPLATE_ID,
+      ...CREEP_ELITE_TEMPLATE_IDS,
       ...CREEP_LV1_TEMPLATE_IDS,
     ];
     return (
       <div className="space-y-4">
         <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-1.5 text-xs">
           <h4 className="text-sm font-extrabold text-purple-200">
-            🕳️ 野怪巢穴與領域擴張規則
+            🕳️ 野怪巢穴（每座巢穴專屬一種野怪＋菁英野怪）與領域擴張規則
           </h4>
           <p className="text-slate-300 leading-relaxed">
-            • <strong>不可佔領</strong>：荒野巢穴不可通行、不可攻城亦不可佔領，每座巢穴場上最多同時存活 3 隻野怪。
+            • <strong>一巢一族（1 般＋1 菁英）</strong>：每座野怪巢穴於開局指派專屬野怪種族（豺狼人、魚人、狗頭人、森林巨魔、荒野食人魔 5 大巢穴），前期僅孵化該族 Lv1 一般野怪，擴張至 R4 或第 8 回合後額外孵化該族 Lv2 菁英野怪；每座巢穴場上最多同時存活 3 隻野怪。
             <br />• <strong>定期產怪與領域擴張</strong>：第 2 回合起首次孵化野怪，之後每 3 回合領域半徑向外擴張 +1（初始 R2 → 上限 R6）；R3 起有機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R5 或第 11 回合覺醒特殊野怪英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
             <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>食人妖（Troll）</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>食人魔（Ogre）</strong>與<strong>雷克薩</strong>限定可招降相鄰的「<strong>荒野食人魔</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
           </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2">
+            {LAIR_SPECIES_IDS.map((sid) => {
+              const spec = LAIR_SPECIES_DEFS[sid];
+              return (
+                <div
+                  key={sid}
+                  className="px-3 py-2 rounded-lg bg-slate-900/75 border border-purple-500/30 text-[11px]"
+                >
+                  <div className="font-bold text-purple-200">
+                    {spec.icon} {spec.name}
+                  </div>
+                  <div className="text-slate-300 mt-0.5">
+                    一般：{UNIT_TEMPLATES[spec.basicTemplateId]?.name}
+                  </div>
+                  <div className="text-amber-300">
+                    菁英：{UNIT_TEMPLATES[spec.eliteTemplateId]?.name}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="space-y-3">

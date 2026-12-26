@@ -86,6 +86,7 @@ import {
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
   getCaravanTradeOptions,
+  getEnvoyMercTreatyOption,
   getEnvoyTreatyOptions,
   getFactionIncome,
   getMercCampBranch,
@@ -101,6 +102,7 @@ import {
   getSideLabel,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hasMercNonAggressionTreaty,
   hasNonAggressionTreaty,
   hireMercenary,
   isSiegeableBuilding,
@@ -111,6 +113,7 @@ import {
   recruitUnit,
   reviveHero,
   setCaravanTradeRoute,
+  signOrCancelMercTreaty,
   signOrCancelTreaty,
   subjugateCreep,
   toggleFogOfWar,
@@ -339,6 +342,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       if (
         u.faction !== selectedUnit.faction &&
         !hasNonAggressionTreaty(gameState, selectedUnit.faction, u.faction) &&
+        !(
+          u.faction === 'creep' &&
+          Boolean(u.homeMercCamp) &&
+          hasMercNonAggressionTreaty(gameState, selectedUnit.faction)
+        ) &&
         hexDistance(selectedUnit.position, u.position) === 1
       ) {
         ids.add(u.id);
@@ -1715,6 +1723,26 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
   };
 
+  const handleEnvoyMercTreaty = (
+    unitId: string,
+    treatyType: DiplomaticTreatyType,
+    action: 'sign' | 'cancel',
+  ) => {
+    const res = signOrCancelMercTreaty(gameState, unitId, treatyType, action);
+    if (res.ok) {
+      playSoundEffect('capture', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      const label = treatyType === 'mutual_defense' ? '互相安保條約' : '互不侵犯條約';
+      setSaveNotice(
+        action === 'sign'
+          ? `${treatyType === 'mutual_defense' ? '🛡️' : '🕊️'} 已與中立傭兵營地簽訂${label}！`
+          : `📜 已取消與中立傭兵營地的${label}。`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
   const handleEnvoyTreaty = (
     unitId: string,
     targetFaction: PlayableFactionId,
@@ -2476,6 +2504,78 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                     <span>🕊️ 外交使者條約談判（友好 ≥ 50 互不侵犯 · 友好 100 互相安保）</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {(() => {
+                      const mercOpt = getEnvoyMercTreatyOption(gameState, selectedUnit.id);
+                      if (!mercOpt) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-500/45">
+                          <span className="font-semibold text-amber-200">
+                            ⛺ 中立傭兵營地
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                              mercOpt.friendliness >= 100
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : mercOpt.friendliness >= 50
+                                  ? 'bg-sky-500/25 text-sky-200'
+                                  : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            友好 +{mercOpt.friendliness}
+                          </span>
+                          {mercOpt.canSignNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                            >
+                              🕊️ 簽訂互不侵犯
+                            </button>
+                          )}
+                          {mercOpt.canCancelNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互不侵犯
+                            </button>
+                          )}
+                          {mercOpt.canSignMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
+                            >
+                              🛡️ 簽訂互相安保
+                            </button>
+                          )}
+                          {mercOpt.canCancelMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互相安保
+                            </button>
+                          )}
+                          {!mercOpt.canSignNonAggression &&
+                            !mercOpt.canCancelNonAggression &&
+                            !mercOpt.canSignMutualDefense &&
+                            !mercOpt.canCancelMutualDefense && (
+                              <span className="text-[11px] text-slate-400">需友好 ≥ 50</span>
+                            )}
+                        </div>
+                      );
+                    })()}
                     {getEnvoyTreatyOptions(gameState, selectedUnit.id).map((opt) => (
                       <div
                         key={`envoy-${opt.targetFaction}`}

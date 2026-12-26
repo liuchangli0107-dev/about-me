@@ -619,41 +619,54 @@ function buildTwinCastles(): BuiltPreset {
 }
 
 function buildNorthrendTundra(): BuiltPreset {
-  const cols = 54;
-  const rows = 38;
+  const cols = 60;
+  const rows = 46;
   const grid = createBaseGrid(cols, rows, 'S');
   const placed: PlacedBuilding[] = [];
 
-  // Frozen central river with 3 stone bridges
+  // Frozen central river with 3 symmetric stone bridges (cols 29-30)
   for (let r = 0; r < rows; r++) {
-    const isBridge = r === 9 || r === 19 || r === 29;
-    grid[r][26] = isBridge ? 'B' : 'R';
-    grid[r][27] = isBridge ? 'B' : 'R';
+    const isBridge = r === 10 || r === 22 || r === 23 || r === 35;
+    grid[r][29] = isBridge ? 'B' : 'R';
+    grid[r][30] = isBridge ? 'B' : 'R';
   }
-  // Mountain ridges with passes
-  for (let c = 10; c <= 44; c++) {
-    if (c < 18 || (c > 22 && c < 31) || c > 35) {
+  // Symmetric mountain ridges with north/south passes
+  for (let c = 10; c <= 49; c++) {
+    if ((c >= 10 && c <= 14) || (c >= 21 && c <= 26) || (c >= 33 && c <= 38) || (c >= 45 && c <= 49)) {
       grid[12][c] = 'X';
-      grid[25][c] = 'X';
+      grid[33][c] = 'X';
     }
   }
   scatterNaturalTerrain(grid, { forestThreshold: 3, hillsThreshold: 6, baseChar: 'S', seedOffset: 41 });
 
+  // 4 symmetric corner castles
   const nw = placeCastleOnGrid(grid, placed, 3, 3, 'S');
-  const ne = placeCastleOnGrid(grid, placed, 49, 3, 'S');
-  const sw = placeCastleOnGrid(grid, placed, 3, 33, 'S');
-  const se = placeCastleOnGrid(grid, placed, 49, 33, 'S');
+  const ne = placeCastleOnGrid(grid, placed, 55, 3, 'S');
+  const sw = placeCastleOnGrid(grid, placed, 3, 41, 'S');
+  const se = placeCastleOnGrid(grid, placed, 55, 41, 'S');
 
-  placePointBuilding(grid, placed, 18, 19, 'A', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 36, 19, 'A', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 25, 5, 'M', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 25, 32, 'M', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 4, 19, 'L', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 50, 19, 'L', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 15, 2, 'T', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 39, 35, 'V', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 39, 2, 'V', MIN_BUILDING_SPACING, 'S');
-  placePointBuilding(grid, placed, 15, 35, 'T', MIN_BUILDING_SPACING, 'S');
+  // 4 symmetric towns (1 per player, equal distance from each castle)
+  placePointBuilding(grid, placed, 17, 3, 'T', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 42, 3, 'T', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 17, 42, 'T', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 42, 42, 'T', MIN_BUILDING_SPACING, 'S');
+
+  // 4 symmetric villages (1 per player, equal distance from each castle)
+  placePointBuilding(grid, placed, 4, 16, 'V', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 55, 16, 'V', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 4, 29, 'V', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 55, 29, 'V', MIN_BUILDING_SPACING, 'S');
+
+  // 4 symmetric monster lairs (one in each quadrant)
+  placePointBuilding(grid, placed, 17, 16, 'L', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 42, 16, 'L', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 17, 29, 'L', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 42, 29, 'L', MIN_BUILDING_SPACING, 'S');
+
+  // 2 symmetric mercenary camps (north & south) + 1 central ancient shrine
+  placePointBuilding(grid, placed, 29, 7, 'M', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 30, 38, 'M', MIN_BUILDING_SPACING, 'S');
+  placePointBuilding(grid, placed, 29, 22, 'A', MIN_BUILDING_SPACING, 'S');
 
   const nwS = startersFromCastle(nw, cols, rows, grid);
   const neS = startersFromCastle(ne, cols, rows, grid);
@@ -1199,10 +1212,10 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
   'northrend-tundra': {
     id: 'northrend-tundra',
     name: '北裂境冰原',
-    sizeLabel: '54×38 · 冰原',
+    sizeLabel: '60×46 · 冰原',
     castleCount: 4,
     description:
-      '2,052 格極地雪原戰場（最多 4 人，建築間距 ≥ 12 格）！雪原、山脈隘口、三座冰河石橋、雙遠古神殿與雙傭兵營地。',
+      '2,760 格四方完全對稱極地雪原戰場（最多 4 人，建築間距 ≥ 12 格）！四角主城各配 1 城鎮 1 村落、4 座獨立種族野怪巢穴、南北雙傭兵營地與中央遠古神殿。',
     ...BUILT_NORTHREND_TUNDRA,
   },
   'uldum-canyon': {

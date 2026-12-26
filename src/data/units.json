@@ -242,7 +242,7 @@
     "typeId": "wild-ogre-bruiser",
     "name": "荒野食人魔",
     "race": "creep",
-    "specialSummary": "精英野怪（Lv2・荒野食人魔）：領地擴張後期自巢穴現身，高血量重棒附緩速且投石威力強大；限定食人魔（Ogre）與雷克薩可招降",
+    "specialSummary": "精英野怪（Lv2・荒野食人魔巢穴）：領地擴張後期自巢穴現身，高血量重棒附緩速且投石威力強大；限定食人魔（Ogre）與雷克薩可招降",
     "level": 2,
     "cost": 24,
     "alignment": "chaotic",
@@ -253,6 +253,88 @@
       { "id": "wild-ogre-boulder", "name": "投擲巨石", "damage": 8, "strikes": 2, "range": "ranged", "type": "impact" }
     ],
     "resistances": { "blade": 10, "pierce": 5, "impact": 20 }
+  },
+  "gnoll-warlord": {
+    "typeId": "gnoll-warlord",
+    "name": "豺狼督軍",
+    "race": "creep",
+    "specialSummary": "精英野怪（Lv2・豺狼人巢穴）：具領袖光環與狂暴戰斧，率領豺狼族群猛攻入侵者",
+    "abilities": ["leadership"],
+    "level": 2,
+    "cost": 22,
+    "alignment": "chaotic",
+    "maxHp": 44,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "gnoll-cleaver", "name": "督軍血斧", "damage": 8, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+      { "id": "gnoll-heavy-javelin", "name": "倒鉤重標槍", "damage": 7, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 10, "pierce": 5, "impact": 15 }
+  },
+  "murloc-oracle": {
+    "typeId": "murloc-oracle",
+    "name": "魚人潮汐先知",
+    "race": "creep",
+    "specialSummary": "精英野怪（Lv2・魚人巢穴）：遠程寒冰劇毒潮汐與鄰格群療 +6，統御魚人群落",
+    "abilities": ["heals"],
+    "level": 2,
+    "cost": 22,
+    "alignment": "chaotic",
+    "maxHp": 40,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "murloc-coral-staff", "name": "深海珊瑚杖", "damage": 6, "strikes": 3, "range": "melee", "type": "pierce", "specials": ["poison"] },
+      { "id": "tidal-frost-wave", "name": "寒潮毒浪", "damage": 7, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "pierce": 15, "cold": 25 }
+  },
+  "kobold-taskmaster": {
+    "typeId": "kobold-taskmaster",
+    "name": "狗頭人熔岩工頭",
+    "race": "creep",
+    "specialSummary": "精英野怪（Lv2・狗頭人巢穴）：高火焰抗性、重型礦鎬打擊與必中熔岩爆裂彈",
+    "level": 2,
+    "cost": 22,
+    "alignment": "chaotic",
+    "maxHp": 42,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "molten-pickaxe", "name": "炙熱礦鎬", "damage": 7, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "magma-barrage", "name": "熔岩爆裂彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "impact": 10, "fire": 35 }
+  },
+  "forest-troll-trapper": {
+    "typeId": "forest-troll-trapper",
+    "name": "森林巨魔獵手",
+    "race": "creep",
+    "specialSummary": "荒越野怪（Lv1・森林巨魔巢穴）：投擲狩獵飛斧與捕網緩速，巡邏巨魔領地",
+    "level": 1,
+    "cost": 14,
+    "alignment": "chaotic",
+    "maxHp": 32,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "troll-hand-axe", "name": "巨魔手斧", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "troll-net-axe", "name": "捕獵飛斧", "damage": 5, "strikes": 2, "range": "ranged", "type": "blade", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 5, "pierce": 5 }
+  },
+  "wild-ogre-youngling": {
+    "typeId": "wild-ogre-youngling",
+    "name": "荒野食人魔鬥士",
+    "race": "creep",
+    "specialSummary": "荒越野怪（Lv1・荒野食人魔巢穴）：高血量重棒打擊與投石，守護食人魔領地",
+    "level": 1,
+    "cost": 15,
+    "alignment": "chaotic",
+    "maxHp": 36,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "ogre-young-club", "name": "粗木重棒", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "ogre-young-rock", "name": "擲石", "damage": 6, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "impact": 15 }
   },
   "dragonkin-vanguard": {
     "typeId": "dragonkin-vanguard",
@@ -386,7 +468,7 @@
     "name": "外交使者",
     "race": "human",
     "isEnvoy": true,
-    "specialSummary": "通用外交單位：可與友好度 ≥ 50 玩家簽訂／取消「互不侵犯條約」；與友好度 100 玩家簽訂／取消「互相安保條約」（具游擊能力方便穿梭戰線）",
+    "specialSummary": "各族專屬外交單位（繼承召喚勢力之種族與晝夜傾向）：可與友好度 ≥ 50 勢力／中立傭兵營地簽訂／取消「互不侵犯條約」；與友好度 100 勢力／傭兵營地簽訂／取消「互相安保條約」（具游擊能力）",
     "abilities": ["skirmisher"],
     "level": 1,
     "cost": 12,

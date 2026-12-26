@@ -280,6 +280,24 @@ export interface DiplomaticTreaty {
   readonly signedTurn: number;
 }
 
+export interface MercenaryTreaty {
+  readonly id: string;
+  readonly type: DiplomaticTreatyType;
+  readonly side: PlayableFactionId;
+  readonly signedTurn: number;
+}
+
+export interface EnvoyMercTreatyOption {
+  readonly friendliness: number;
+  readonly hatred: number;
+  readonly hasNonAggression: boolean;
+  readonly hasMutualDefense: boolean;
+  readonly canSignNonAggression: boolean;
+  readonly canCancelNonAggression: boolean;
+  readonly canSignMutualDefense: boolean;
+  readonly canCancelMutualDefense: boolean;
+}
+
 export interface EnvoyTreatyOption {
   readonly targetFaction: PlayableFactionId;
   readonly targetLabel: string;
@@ -326,9 +344,11 @@ export interface GameState {
   readonly mercHatred?: Readonly<Partial<Record<PlayableFactionId, number>>>;
   readonly mediationPacts?: readonly MediationPact[];
   readonly treaties?: readonly DiplomaticTreaty[];
+  readonly mercTreaties?: readonly MercenaryTreaty[];
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
+  readonly lairSpecies?: Readonly<Record<string, LairSpeciesId>>;
   readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
@@ -450,14 +470,81 @@ export const LAIR_INITIAL_TERRITORY_RADIUS = 2;
 export const LAIR_MAX_TERRITORY_RADIUS = 6;
 export const LAIR_SPAWN_INTERVAL = 3;
 export const MAX_CREEPS_PER_LAIR = 3;
+
+export type LairSpeciesId =
+  | 'gnoll'
+  | 'murloc'
+  | 'kobold'
+  | 'forest-troll'
+  | 'wild-ogre';
+
+export interface LairSpeciesDef {
+  readonly id: LairSpeciesId;
+  readonly name: string;
+  readonly icon: string;
+  readonly basicTemplateId: string;
+  readonly eliteTemplateId: string;
+}
+
+export const LAIR_SPECIES_IDS: readonly LairSpeciesId[] = [
+  'gnoll',
+  'murloc',
+  'kobold',
+  'forest-troll',
+  'wild-ogre',
+] as const;
+
+export const LAIR_SPECIES_DEFS: Readonly<Record<LairSpeciesId, LairSpeciesDef>> = {
+  gnoll: {
+    id: 'gnoll',
+    name: '豺狼人巢穴',
+    icon: '🐺',
+    basicTemplateId: 'gnoll-raider',
+    eliteTemplateId: 'gnoll-warlord',
+  },
+  murloc: {
+    id: 'murloc',
+    name: '魚人巢穴',
+    icon: '🐟',
+    basicTemplateId: 'murloc-tidehunter',
+    eliteTemplateId: 'murloc-oracle',
+  },
+  kobold: {
+    id: 'kobold',
+    name: '狗頭人巢穴',
+    icon: '🕯️',
+    basicTemplateId: 'kobold-geomancer',
+    eliteTemplateId: 'kobold-taskmaster',
+  },
+  'forest-troll': {
+    id: 'forest-troll',
+    name: '森林巨魔巢穴',
+    icon: '🪓',
+    basicTemplateId: 'forest-troll-trapper',
+    eliteTemplateId: 'forest-troll-berserker',
+  },
+  'wild-ogre': {
+    id: 'wild-ogre',
+    name: '荒野食人魔巢穴',
+    icon: '🪨',
+    basicTemplateId: 'wild-ogre-youngling',
+    eliteTemplateId: 'wild-ogre-bruiser',
+  },
+};
+
 export const CREEP_LV1_TEMPLATE_IDS = [
   'gnoll-raider',
   'murloc-tidehunter',
   'kobold-geomancer',
+  'forest-troll-trapper',
+  'wild-ogre-youngling',
 ] as const;
 export const CREEP_ELITE_TEMPLATE_ID = 'forest-troll-berserker';
 export const CREEP_OGRE_ELITE_TEMPLATE_ID = 'wild-ogre-bruiser';
 export const CREEP_ELITE_TEMPLATE_IDS = [
+  'gnoll-warlord',
+  'murloc-oracle',
+  'kobold-taskmaster',
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_OGRE_ELITE_TEMPLATE_ID,
 ] as const;
@@ -935,6 +1022,168 @@ export function getTreatiesForFaction(
   side: PlayableFactionId,
 ): readonly DiplomaticTreaty[] {
   return (state.treaties ?? []).filter((t) => t.sideA === side || t.sideB === side);
+}
+
+export function getMercFriendliness(
+  state: Pick<GameState, 'mercHatred'>,
+  side: PlayableFactionId,
+): number {
+  return Math.max(0, 100 - getMercHatred(state, side));
+}
+
+export function hasMercTreaty(
+  state: Pick<GameState, 'mercTreaties'>,
+  side: FactionId,
+  type: DiplomaticTreatyType,
+): boolean {
+  if (side === 'creep') return false;
+  return (state.mercTreaties ?? []).some((t) => t.side === side && t.type === type);
+}
+
+export function hasMercNonAggressionTreaty(
+  state: Pick<GameState, 'mercTreaties'>,
+  side: FactionId,
+): boolean {
+  if (side === 'creep') return false;
+  return (state.mercTreaties ?? []).some(
+    (t) =>
+      t.side === side &&
+      (t.type === 'non_aggression' || t.type === 'mutual_defense'),
+  );
+}
+
+export function hasMercMutualDefenseTreaty(
+  state: Pick<GameState, 'mercTreaties'>,
+  side: FactionId,
+): boolean {
+  return hasMercTreaty(state, side, 'mutual_defense');
+}
+
+export function getEnvoyMercTreatyOption(
+  state: GameState,
+  envoyId: string,
+): EnvoyMercTreatyOption | null {
+  if (state.winner !== null) return null;
+  const envoy = state.units.find((u) => u.id === envoyId);
+  if (
+    !envoy ||
+    !envoy.isEnvoy ||
+    envoy.hp <= 0 ||
+    envoy.faction !== state.activeFaction ||
+    envoy.hasAttacked
+  ) {
+    return null;
+  }
+  const hasNeutralCamp = getMercCampCoords(state.map).some(
+    (coord) => getMercCampOwner(state, coord) === undefined,
+  );
+  if (!hasNeutralCamp) return null;
+
+  const ownSide = envoy.faction;
+  const hatred = getMercHatred(state, ownSide);
+  const friendliness = getMercFriendliness(state, ownSide);
+  const hasNap = hasMercTreaty(state, ownSide, 'non_aggression');
+  const hasMdp = hasMercTreaty(state, ownSide, 'mutual_defense');
+
+  return {
+    friendliness,
+    hatred,
+    hasNonAggression: hasNap,
+    hasMutualDefense: hasMdp,
+    canSignNonAggression: !hasNap && friendliness >= NON_AGGRESSION_MIN_FRIENDLINESS,
+    canCancelNonAggression: hasNap,
+    canSignMutualDefense: !hasMdp && friendliness >= MUTUAL_DEFENSE_MIN_FRIENDLINESS,
+    canCancelMutualDefense: hasMdp,
+  };
+}
+
+export function signOrCancelMercTreaty(
+  state: GameState,
+  envoyId: string,
+  treatyType: DiplomaticTreatyType,
+  action: 'sign' | 'cancel',
+): EnvoyTreatyActionResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const envoy = state.units.find((u) => u.id === envoyId);
+  if (!envoy || !envoy.isEnvoy || envoy.hp <= 0) {
+    return { state, ok: false, error: '找不到存活的外交使者單位' };
+  }
+  if (envoy.faction !== state.activeFaction) {
+    return { state, ok: false, error: '非目前行動陣營之使者' };
+  }
+  if (envoy.hasAttacked) {
+    return { state, ok: false, error: '此使者本回合已執行過行動' };
+  }
+  const hasNeutralCamp = getMercCampCoords(state.map).some(
+    (coord) => getMercCampOwner(state, coord) === undefined,
+  );
+  if (!hasNeutralCamp) {
+    return { state, ok: false, error: '地圖上目前沒有未佔領的中立傭兵營地' };
+  }
+
+  const ownSide = envoy.faction;
+  const friendliness = getMercFriendliness(state, ownSide);
+  const current = state.mercTreaties ?? [];
+  const exists = hasMercTreaty(state, ownSide, treatyType);
+  const treatyLabel =
+    treatyType === 'mutual_defense' ? '互相安保條約' : '互不侵犯條約';
+
+  let nextMercTreaties: MercenaryTreaty[];
+  let logMsg: string;
+
+  if (action === 'sign') {
+    if (exists) {
+      return { state, ok: false, error: `己方已與中立傭兵營地簽訂${treatyLabel}` };
+    }
+    const minFriendliness =
+      treatyType === 'mutual_defense'
+        ? MUTUAL_DEFENSE_MIN_FRIENDLINESS
+        : NON_AGGRESSION_MIN_FRIENDLINESS;
+    if (friendliness < minFriendliness) {
+      return {
+        state,
+        ok: false,
+        error: `與中立傭兵營地簽訂${treatyLabel}需要友好度至少 ${minFriendliness}（目前 +${friendliness}）`,
+      };
+    }
+    nextMercTreaties = [
+      ...current,
+      {
+        id: `merc:${treatyType}:${ownSide}:t${state.turn}`,
+        type: treatyType,
+        side: ownSide,
+        signedTurn: state.turn,
+      },
+    ];
+    logMsg =
+      treatyType === 'mutual_defense'
+        ? `🛡️ ${envoy.name} 與中立傭兵營地締結「互相安保條約」！${getSideLabel(state, ownSide)} 與營地巡邏隊互不侵犯，遭他國攻擊時傭兵集團將提高對入侵者的仇恨並協助迎敵！`
+        : `🕊️ ${envoy.name} 與中立傭兵營地締結「互不侵犯條約」！${getSideLabel(state, ownSide)} 踏入中立營地警戒區將不再遭傭兵守衛襲擊，且雙方不得互攻。`;
+  } else {
+    if (!exists) {
+      return { state, ok: false, error: `己方尚未與中立傭兵營地簽訂${treatyLabel}` };
+    }
+    nextMercTreaties = current.filter(
+      (t) => !(t.side === ownSide && t.type === treatyType),
+    );
+    logMsg = `📜 ${envoy.name} 宣布取消與中立傭兵營地的${treatyLabel}。`;
+  }
+
+  const nextUnits = state.units.map((u) =>
+    u.id === envoy.id ? { ...u, hasAttacked: true, movesLeft: 0 } : u,
+  );
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      mercTreaties: nextMercTreaties,
+      log: appendLog(state.log, logMsg),
+    },
+    ok: true,
+  };
 }
 
 export function getEnvoyTreatyOptions(
@@ -1509,9 +1758,13 @@ export function getShrineBonus(map: GameMap, coord: OffsetCoord): number {
 
 export const MERC_CAMP_OWNED_DISCOUNT_RATE = 0.25;
 export const MERC_CAMP_PATROL_RADIUS = 2;
+export const MERC_CAMP_MAX_PATROL_RADIUS = 5;
+export const MERC_CAMP_GROWTH_INTERVAL = 5;
 export const MERC_CAMP_SPAWN_INTERVAL = 4;
 export const MAX_GUARDS_PER_MERC_CAMP = 2;
 export const MAX_GUARDS_PER_DRAGON_CAMP = 1;
+export const MERC_CAMP_TRADE_HATRED_REDUCTION = 15;
+export const MERC_MUTUAL_DEFENSE_RETALIATION_HATRED = 25;
 export const MAX_MERC_HATRED = 100;
 export const MERC_HATRED_PER_CAMP_SIEGE = 12;
 export const MERC_HATRED_PER_CAMP_BREACH = 8;
@@ -1657,8 +1910,20 @@ export function getMercCampHireableTemplateIds(
   return MERCENARY_TEMPLATE_IDS.filter((id) => UNIT_TEMPLATES[id]?.mercBranch === branch);
 }
 
-export function getMaxGuardsForMercCamp(branch: MercenaryBranchId): number {
-  return branch === 'dragonflight' ? MAX_GUARDS_PER_DRAGON_CAMP : MAX_GUARDS_PER_MERC_CAMP;
+export function getMercCampPatrolRadius(turn: number): number {
+  const growth = Math.floor(Math.max(0, turn - 1) / MERC_CAMP_GROWTH_INTERVAL);
+  return Math.min(MERC_CAMP_MAX_PATROL_RADIUS, MERC_CAMP_PATROL_RADIUS + growth);
+}
+
+export function getMaxGuardsForMercCamp(
+  branch: MercenaryBranchId,
+  turn = 1,
+): number {
+  const growth = Math.floor(Math.max(0, turn - 1) / MERC_CAMP_GROWTH_INTERVAL);
+  if (branch === 'dragonflight') {
+    return Math.min(3, MAX_GUARDS_PER_DRAGON_CAMP + Math.floor(growth / 2));
+  }
+  return Math.min(5, MAX_GUARDS_PER_MERC_CAMP + growth);
 }
 
 export function getMercCampOwner(
@@ -2038,6 +2303,31 @@ export function buildInitialLairTerritories(
   return territories;
 }
 
+export function buildInitialLairSpecies(
+  map: GameMap,
+): Readonly<Record<string, LairSpeciesId>> {
+  const speciesMap: Record<string, LairSpeciesId> = {};
+  const lairs = getLairCoords(map);
+  lairs.forEach((coord, idx) => {
+    speciesMap[hexKey(coord)] = LAIR_SPECIES_IDS[idx % LAIR_SPECIES_IDS.length];
+  });
+  return speciesMap;
+}
+
+export function getLairSpecies(
+  state: GameState,
+  lairCoord: OffsetCoord,
+): LairSpeciesDef {
+  const key = hexKey(lairCoord);
+  const existing = state.lairSpecies?.[key];
+  if (existing && LAIR_SPECIES_DEFS[existing]) {
+    return LAIR_SPECIES_DEFS[existing];
+  }
+  const idx = getLairCoords(state.map).findIndex((c) => hexEquals(c, lairCoord));
+  const id = LAIR_SPECIES_IDS[Math.max(0, idx) % LAIR_SPECIES_IDS.length];
+  return LAIR_SPECIES_DEFS[id];
+}
+
 export function applyRacialCastleTerrain(
   map: GameMap,
   castleOwners: Readonly<Record<string, PlayableFactionId>>,
@@ -2283,6 +2573,7 @@ export function createInitialSkirmishState(
     : `【${customMapName ? `自訂地圖：${customMapName}` : '自訂戰場'} ${map.cols}×${map.rows} · ${effectivePlayerCount}人】`;
 
   const lairTerritories = buildInitialLairTerritories(adaptedMap);
+  const lairSpecies = buildInitialLairSpecies(adaptedMap);
   const mercCampBranches = buildInitialMercCampBranches(adaptedMap);
 
   // 為每座中立傭兵營地外配置 1 名所屬種族之駐守傭兵，負責巡邏與攻擊入侵者
@@ -2356,6 +2647,7 @@ export function createInitialSkirmishState(
     mercHatred: {},
     buildingHp: buildInitialBuildingHp(adaptedMap),
     ...(Object.keys(lairTerritories).length > 0 ? { lairTerritories } : {}),
+    ...(Object.keys(lairSpecies).length > 0 ? { lairSpecies } : {}),
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
     nextUnitSeq: initialUnitSeq,
@@ -2749,6 +3041,7 @@ export function recruitUnit(
           hasAttacked: true,
         }
       : {
+          ...(tpl.isEnvoy ? { name: `${RACES[factionPreset.raceId].name}使者` } : {}),
           race: factionPreset.raceId,
           alignment: factionPreset.alignment,
           movesLeft: 0,
@@ -2885,6 +3178,13 @@ export function isSiegeableBuilding(
     return false;
   }
   if (owner && hasNonAggressionTreaty(state, attackerFaction, owner)) {
+    return false;
+  }
+  if (
+    terrain.id === 'merc-camp' &&
+    owner === undefined &&
+    hasMercNonAggressionTreaty(state, attackerFaction)
+  ) {
     return false;
   }
   if (state.units.some((u) => u.hp > 0 && hexEquals(u.position, coord))) {
@@ -3477,7 +3777,51 @@ export function getCaravanTradeOptions(
   const options: CaravanTradeOption[] = [];
 
   for (const coord of candidates) {
-    if (getTerrainAt(state.map, coord)?.id !== 'castle') {
+    const tid = getTerrainAt(state.map, coord)?.id;
+    if (tid === 'merc-camp' && getMercCampOwner(state, coord) === undefined) {
+      const campKey = hexKey(coord);
+      if (seenAnchors.has(campKey)) continue;
+      seenAnchors.add(campKey);
+
+      const routeDist = hexDistance(originAnchor, coord);
+      const isValidTradeRoute =
+        campKey !== originAnchorKey && routeDist >= CARAVAN_MIN_ROUTE_DISTANCE;
+      if (!isValidTradeRoute) continue;
+
+      const hatred = getMercHatred(state, unit.faction);
+      const currentFriendliness = getMercFriendliness(state, unit.faction);
+      const blockedByHostility = hatred >= 60;
+      const canTrade = !blockedByHostility;
+      const rawGold =
+        CARAVAN_TRADE_BASE_GOLD +
+        Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
+        CARAVAN_TRADE_CROSS_FACTION_BONUS;
+      const goldEarned =
+        actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
+          ? Math.round(rawGold * 1.2)
+          : rawGold;
+
+      options.push({
+        targetCastleCoord: coord,
+        targetCastleOwner: null,
+        targetRace: null,
+        distance: routeDist,
+        currentFriendliness,
+        goldEarned,
+        partnerGoldEarned: 0,
+        friendlinessGain: canTrade ? MERC_CAMP_TRADE_HATRED_REDUCTION : 0,
+        canTrade,
+        blockedByFeud: false,
+        blockedByHostility,
+        canMediate: false,
+        hasActiveMediationPact: false,
+        mediationCost: CARAVAN_MEDIATION_COST,
+        mediationFeudRaces: [],
+      });
+      continue;
+    }
+
+    if (tid !== 'castle') {
       continue;
     }
     const anchor = getCastleClusterAnchor(state.map, coord);
@@ -3653,8 +3997,18 @@ export function tradeWithCastle(
   }
 
   let nextRacialHatred = state.racialHatred;
+  let nextMercHatred = state.mercHatred;
   let nextFriendliness: number | undefined;
-  if (option.targetRace && option.friendlinessGain > 0) {
+  const isMercCampTarget =
+    getTerrainAt(state.map, option.targetCastleCoord)?.id === 'merc-camp' &&
+    getMercCampOwner(state, option.targetCastleCoord) === undefined;
+
+  if (isMercCampTarget && option.friendlinessGain > 0) {
+    const prevHatred = getMercHatred(state, faction);
+    const updatedHatred = Math.max(0, prevHatred - MERC_CAMP_TRADE_HATRED_REDUCTION);
+    nextMercHatred = { ...(state.mercHatred ?? {}), [faction]: updatedHatred };
+    nextFriendliness = 100 - updatedHatred;
+  } else if (option.targetRace && option.friendlinessGain > 0) {
     const adjusted = adjustRacialFriendliness(
       state.racialHatred,
       actorRace,
@@ -3701,12 +4055,13 @@ export function tradeWithCastle(
   if (xpRes.leveledUp) {
     newLogs.push(`★ ${xpRes.unit.name} 透過商隊跑商升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}）！`);
   }
-  const diplomacyNote =
-    option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
+  const diplomacyNote = isMercCampTarget
+    ? `，中立傭兵營地貿易完成（傭兵友好度 +${MERC_CAMP_TRADE_HATRED_REDUCTION}，目前 +${nextFriendliness ?? getMercFriendliness({ mercHatred: nextMercHatred }, faction)}）`
+    : option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
       ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方主城分紅 +${option.partnerGoldEarned}G`
       : '（己方主城間商路往返）';
   newLogs.push(
-    `🐪 ${unit.name} 完成主城貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G、商隊 +${CARAVAN_TRADE_XP_GAIN} XP${diplomacyNote}！`,
+    `🐪 ${unit.name} 完成${isMercCampTarget ? '中立傭兵營地' : '主城'}貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G、商隊 +${CARAVAN_TRADE_XP_GAIN} XP${diplomacyNote}！`,
   );
 
   return {
@@ -3715,6 +4070,7 @@ export function tradeWithCastle(
       units: nextUnits,
       gold: nextGold,
       ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       log: appendLog(state.log, ...newLogs),
     },
     traded: true,
@@ -4369,7 +4725,8 @@ export function moveUnit(
   const capturedMercCamp =
     isMercCamp &&
     mercCampOwner !== unit.faction &&
-    !(mercCampOwner && hasNonAggressionTreaty(state, unit.faction, mercCampOwner));
+    !(mercCampOwner && hasNonAggressionTreaty(state, unit.faction, mercCampOwner)) &&
+    !(mercCampOwner === undefined && hasMercNonAggressionTreaty(state, unit.faction));
   const wasUnownedMercCamp =
     isMercCamp && state.mercCampOwners?.[destKey] === undefined;
 
@@ -4483,6 +4840,9 @@ export function attackUnit(
     attacker.faction !== state.activeFaction ||
     defender.faction === attacker.faction ||
     hasNonAggressionTreaty(state, attacker.faction, defender.faction) ||
+    (defender.faction === 'creep' &&
+      Boolean(defender.homeMercCamp) &&
+      hasMercNonAggressionTreaty(state, attacker.faction)) ||
     attacker.hasAttacked ||
     hexDistance(attacker.position, defender.position) !== 1
   ) {
@@ -4944,6 +5304,24 @@ export function attackUnit(
   }
   nextRacialHatred = retaliation.racialHatred;
 
+  let nextMercTreaties = state.mercTreaties;
+  if (
+    defender.faction !== 'creep' &&
+    hasMercMutualDefenseTreaty(state, defender.faction)
+  ) {
+    nextMercHatred = addMercHatred(
+      nextMercHatred,
+      attacker.faction,
+      MERC_MUTUAL_DEFENSE_RETALIATION_HATRED,
+    );
+    if (nextMercTreaties) {
+      nextMercTreaties = nextMercTreaties.filter((t) => t.side !== attacker.faction);
+    }
+    newLogs.push(
+      `🛡️ 傭兵互相安保條約觸發！中立傭兵集團因安保盟友 ${getSideLabel(state, defender.faction)} 遭 ${getSideLabel(state, attacker.faction)} 攻擊，對入侵者仇恨 +${MERC_MUTUAL_DEFENSE_RETALIATION_HATRED}！`,
+    );
+  }
+
   return {
     state: {
       ...state,
@@ -4958,6 +5336,7 @@ export function attackUnit(
       ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
       ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
+      ...(nextMercTreaties !== undefined ? { mercTreaties: nextMercTreaties } : {}),
       ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
       pendingAdvancement,
       winner,
@@ -5377,16 +5756,17 @@ export function runCreepPhase(state: GameState): GameState {
           hexEquals(u.homeLair, lair),
       );
 
+      const lairSpec = getLairSpecies(state, lair);
       let tplId: string;
       if ((radius >= 5 || state.turn >= 11) && !hasDragonFromLair) {
         tplId = CREEP_DRAGON_HERO_TEMPLATE_ID;
       } else {
-        const pool: string[] = [...CREEP_LV1_TEMPLATE_IDS];
+        const pool: string[] = [lairSpec.basicTemplateId];
         if (radius >= 3 && !hasChieftainFromLair) {
           pool.push(CREEP_HERO_TEMPLATE_ID);
         }
         if (radius >= 4 || state.turn >= 8) {
-          pool.push(CREEP_ELITE_TEMPLATE_ID, CREEP_OGRE_ELITE_TEMPLATE_ID);
+          pool.push(lairSpec.eliteTemplateId);
         }
         tplId = pool[Math.floor(rng.next() * pool.length)];
       }
@@ -5400,10 +5780,10 @@ export function runCreepPhase(state: GameState): GameState {
       nextUnits.push(spawned);
       creepLogs.push(
         tplId === CREEP_DRAGON_HERO_TEMPLATE_ID
-          ? `🐉 警報！野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）甦醒了特殊野怪英雄「${spawned.name}」（上限 Lv99）！`
+          ? `🐉 警報！${lairSpec.icon} ${lairSpec.name} (${lair.col},${lair.row})（領域半徑 ${radius}）甦醒了特殊野怪英雄「${spawned.name}」（上限 Lv99）！`
           : spawned.isHero
-            ? `👑 野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）現身了野怪英雄「${spawned.name}」！`
-            : `🕳️ 野怪巢穴 (${lair.col},${lair.row})（領域半徑 ${radius}）孵化了「${spawned.name}」！`,
+            ? `👑 ${lairSpec.icon} ${lairSpec.name} (${lair.col},${lair.row})（領域半徑 ${radius}）現身了野怪英雄「${spawned.name}」！`
+            : `🕳️ ${lairSpec.icon} ${lairSpec.name} (${lair.col},${lair.row})（領域半徑 ${radius}）孵化了「${spawned.name}」！`,
       );
     }
   }
@@ -5419,7 +5799,7 @@ export function runCreepPhase(state: GameState): GameState {
         continue;
       }
       const branch = getMercCampBranch(state, camp);
-      const maxGuards = getMaxGuardsForMercCamp(branch);
+      const maxGuards = getMaxGuardsForMercCamp(branch, state.turn);
       const livingGuards = nextUnits.filter(
         (u) =>
           u.faction === 'creep' &&
@@ -5476,7 +5856,7 @@ export function runCreepPhase(state: GameState): GameState {
     const isMercGuard = Boolean(creep.homeMercCamp);
     const homeAnchor = creep.homeMercCamp ?? creep.homeLair ?? creep.position;
     const radius = isMercGuard
-      ? MERC_CAMP_PATROL_RADIUS
+      ? getMercCampPatrolRadius(state.turn)
       : (nextTerritories[hexKey(homeAnchor)] ?? LAIR_INITIAL_TERRITORY_RADIUS);
 
     const workingState: GameState = {
@@ -5505,6 +5885,7 @@ export function runCreepPhase(state: GameState): GameState {
       (u) =>
         u.faction !== 'creep' &&
         u.hp > 0 &&
+        !(isMercGuard && hasMercNonAggressionTreaty(state, u.faction)) &&
         !(isDragonCreep && u.race === 'dragonkin' && getMercHatred(state, u.faction) < 20) &&
         hexDistance(u.position, homeAnchor) <= radius,
     );

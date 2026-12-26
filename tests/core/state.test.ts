@@ -102,6 +102,10 @@ import {
   getHybridHeroesForRace,
   getFactionIncome,
   getLairCoords,
+  getLairSpecies,
+  getMaxGuardsForMercCamp,
+  getMercCampPatrolRadius,
+  getMercHatred,
   getOwnedCastleCluster,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
@@ -109,6 +113,8 @@ import {
   getShrineBonus,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hasMercMutualDefenseTreaty,
+  hasMercNonAggressionTreaty,
   hasMutualDefenseTreaty,
   hasNonAggressionTreaty,
   isSiegeableBuilding,
@@ -119,6 +125,7 @@ import {
   reviveHero,
   runCreepPhase,
   setCaravanTradeRoute,
+  signOrCancelMercTreaty,
   signOrCancelTreaty,
   subjugateCreep,
   tradeWithCastle,
@@ -809,7 +816,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'six-kingdoms': [66, 44],
       'eight-realms': [76, 52],
       'sixteen-castles': [96, 66],
-      'northrend-tundra': [54, 38],
+      'northrend-tundra': [60, 46],
       'uldum-canyon': [56, 38],
       'maelstrom-islands': [66, 44],
       'mercenary-citadel': [76, 52],
@@ -2436,5 +2443,128 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
     // 復活後不可重複復活
     expect(getRevivableHeroes(reviveRes.state, 'player')).toHaveLength(0);
+  });
+
+  it('balances Northrend Tundra with 4 symmetric towns/villages/lairs (>=12 spacing) and assigns 1 basic + 1 elite creep per lair', () => {
+    const map = createMapFromPreset('northrend-tundra');
+    expect(getMinBuildingDistance(map)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
+
+    let towns = 0;
+    let villages = 0;
+    let lairs = 0;
+    for (let r = 0; r < map.rows; r++) {
+      for (let c = 0; c < map.cols; c++) {
+        const tid = map.tiles[r][c];
+        if (tid === 'town') towns++;
+        if (tid === 'village') villages++;
+        if (tid === 'lair') lairs++;
+      }
+    }
+    expect(towns).toBe(4);
+    expect(villages).toBe(4);
+    expect(lairs).toBe(4);
+
+    // 4 座巢穴各自指派不同野怪種族，並僅孵化所屬種族之一般野怪與菁英野怪
+    const state = createInitialSkirmishState(77, 'northrend-tundra', undefined, 4);
+    const lairCoords = getLairCoords(state.map);
+    expect(lairCoords).toHaveLength(4);
+    const assignedIds = new Set(lairCoords.map((coord) => getLairSpecies(state, coord).id));
+    expect(assignedIds.size).toBe(4);
+
+    // 執行第 2 回合孵化：每座巢穴僅產出自身專屬的 Lv1 一般野怪
+    const afterTurn2 = runCreepPhase({ ...state, turn: 2 });
+    const spawnedCreeps = afterTurn2.units.filter(
+      (u) => u.faction === 'creep' && u.homeLair !== undefined,
+    );
+    expect(spawnedCreeps.length).toBeGreaterThanOrEqual(4);
+    for (const creep of spawnedCreeps) {
+      const spec = getLairSpecies(afterTurn2, creep.homeLair!);
+      expect([spec.basicTemplateId, spec.eliteTemplateId]).toContain(creep.typeId);
+    }
+  });
+
+  it('gives Envoy the recruiting race/name, scales Mercenary Camp patrol & guard limits over turns, and supports Mercenary Camp trading & treaties', () => {
+    const map = createMapFromAscii([
+      'CGGGGGM',
+      'GGGGGGG',
+      'GGGGGGC',
+    ]);
+    // 1. 獸人召喚使者：種族為 orc、名稱為「獸人使者」、陣營傾向 chaotic（不固定為人類）
+    const orcState = makeTestState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'human' },
+      castleOwners: { '0,0': 'player', '6,2': 'enemy' },
+      gold: createGoldMap({ player: 120, enemy: 120 }),
+      mercHatred: { player: 30, enemy: 0 },
+      units: [
+        createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 5, row: 0 }, { race: 'orc' }),
+        createGameUnit('e-w', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'human' }),
+        createGameUnit('m-guard', 'merc-centaur-raider', 'creep', { col: 6, row: 1 }, {
+          homeMercCamp: { col: 6, row: 0 },
+        }),
+      ],
+    });
+    const recOrcEnvoy = recruitUnit(orcState, ENVOY_TEMPLATE_ID, { col: 0, row: 0 });
+    expect(recOrcEnvoy.recruitedUnit?.race).toBe('orc');
+    expect(recOrcEnvoy.recruitedUnit?.name).toBe('獸人使者');
+    expect(recOrcEnvoy.recruitedUnit?.alignment).toBe('chaotic');
+
+    // 2. 傭兵營地隨回合增加巡邏範圍與巡邏隊人數
+    expect(getMercCampPatrolRadius(1)).toBe(2);
+    expect(getMercCampPatrolRadius(6)).toBe(3);
+    expect(getMercCampPatrolRadius(16)).toBe(5);
+    expect(getMaxGuardsForMercCamp('nomad', 1)).toBe(2);
+    expect(getMaxGuardsForMercCamp('nomad', 6)).toBe(3);
+    expect(getMaxGuardsForMercCamp('nomad', 16)).toBe(5);
+    expect(getMaxGuardsForMercCamp('dragonflight', 1)).toBe(1);
+    expect(getMaxGuardsForMercCamp('dragonflight', 11)).toBe(2);
+
+    // 3. 科多獸商隊與中立傭兵營地 (6,0) 貿易：賺取金幣並降低傭兵仇恨（30 -> 15）
+    const caravanAtOrigin: GameState = {
+      ...recOrcEnvoy.state,
+      units: recOrcEnvoy.state.units.map((u) =>
+        u.id === 'p-caravan' ? { ...u, caravanOrigin: { col: 0, row: 0 } } : u,
+      ),
+    };
+    const mercTrade = tradeWithCastle(caravanAtOrigin, 'p-caravan', { col: 6, row: 0 });
+    expect(mercTrade.traded).toBe(true);
+    expect(mercTrade.goldEarned).toBeGreaterThan(0);
+    expect(getMercHatred(mercTrade.state, 'player')).toBe(15);
+
+    // 4. 外交使者與中立傭兵營地簽訂互不侵犯條約（友好 85 >= 50）-> 不可互相攻擊營地守衛
+    const envoyId = recOrcEnvoy.recruitedUnit!.id;
+    const readyEnvoy: GameState = {
+      ...mercTrade.state,
+      units: mercTrade.state.units.map((u) =>
+        u.id === envoyId ? { ...u, hasAttacked: false, movesLeft: 7 } : u,
+      ),
+    };
+    const napMerc = signOrCancelMercTreaty(readyEnvoy, envoyId, 'non_aggression', 'sign');
+    expect(napMerc.ok).toBe(true);
+    expect(hasMercNonAggressionTreaty(napMerc.state, 'player')).toBe(true);
+    expect(isSiegeableBuilding(napMerc.state, { col: 6, row: 0 }, 'player')).toBe(false);
+
+    // 友好 100（仇恨 0）可簽訂互相安保條約；當 enemy 攻擊 player 時，傭兵集團對 enemy 仇恨增加！
+    const atZeroHatred: GameState = {
+      ...napMerc.state,
+      mercHatred: { player: 0, enemy: 0 },
+      units: napMerc.state.units.map((u) =>
+        u.id === envoyId ? { ...u, hasAttacked: false } : u,
+      ),
+    };
+    const mdpMerc = signOrCancelMercTreaty(atZeroHatred, envoyId, 'mutual_defense', 'sign');
+    expect(mdpMerc.ok).toBe(true);
+    expect(hasMercMutualDefenseTreaty(mdpMerc.state, 'player')).toBe(true);
+
+    const enemyTurn: GameState = {
+      ...mdpMerc.state,
+      activeFaction: 'enemy',
+      units: mdpMerc.state.units.map((u) =>
+        u.id === 'p-caravan' ? { ...u, hp: 40 } : u,
+      ),
+    };
+    const enemyAttack = attackUnit(enemyTurn, 'e-w', 'p-caravan', 'greatsword', createFixedRng([0.01]));
+    expect(enemyAttack.resolution).not.toBeNull();
+    expect(getMercHatred(enemyAttack.state, 'enemy')).toBeGreaterThanOrEqual(25);
   });
 });
