@@ -62,6 +62,7 @@ export interface HexRenderOptions {
   readonly promotableUnitIds?: ReadonlySet<string>;
   readonly previewPath?: readonly OffsetCoord[] | null;
   readonly fogOfWar?: FactionFogView | null;
+  readonly viewerSides?: readonly FactionId[];
   readonly animations?: BattleAnimationSnapshot | null;
   /** 預設關閉六角格座標文字以降低視覺雜訊，可由遊戲選單開啟除錯 */
   readonly showCoordinates?: boolean;
@@ -932,6 +933,17 @@ export function renderHexGrid(
   } = options;
 
   const fogEnabled = Boolean(fogOfWar?.enabled);
+  const effectiveViewerSides: readonly FactionId[] =
+    options.viewerSides && options.viewerSides.length > 0
+      ? options.viewerSides
+      : fogOfWar?.viewerFaction
+        ? [fogOfWar.viewerFaction]
+        : [activeFaction];
+  const isUnitStealthVisible = (u: GameUnit): boolean => {
+    if (!u.stealth) return true;
+    if (effectiveViewerSides.includes(u.faction)) return true;
+    return Boolean(u.revealedToSides?.some((s) => effectiveViewerSides.includes(s)));
+  };
 
   // O(1) unit lookup map by hexKey (eliminates O(W*H*U) linear scans on 48x32 maps!)
   const visibleUnitByKey = new Map<string, GameUnit>();
@@ -940,10 +952,13 @@ export function renderHexGrid(
     if (u.id === selectedUnitId) {
       selectedUnit = u;
     }
+    if (!isUnitStealthVisible(u)) {
+      continue;
+    }
     const k = hexKey(u.position);
     if (
       !fogEnabled ||
-      u.faction === fogOfWar?.viewerFaction ||
+      effectiveViewerSides.includes(u.faction) ||
       fogOfWar?.visibleHexes.has(k)
     ) {
       visibleUnitByKey.set(k, u);
@@ -1346,9 +1361,12 @@ export function renderHexGrid(
       unitLandedAtMap.delete(unit.id);
     }
 
+    if (!isUnitStealthVisible(unit)) {
+      continue;
+    }
     if (
       fogEnabled &&
-      unit.faction !== fogOfWar?.viewerFaction &&
+      !effectiveViewerSides.includes(unit.faction) &&
       !fogOfWar?.visibleHexes.has(posKey)
     ) {
       continue;
@@ -1359,6 +1377,10 @@ export function renderHexGrid(
       hexSize,
       animations,
     );
+    if (unit.stealth) {
+      ctx.save();
+      ctx.globalAlpha = 0.62;
+    }
     drawChessPiece25D(ctx, center.x, center.y, unit, {
       hexSize,
       activeFaction,
@@ -1371,6 +1393,16 @@ export function renderHexGrid(
         unit.id === selectedUnitId ? lastTrackedSelectedAt : undefined,
       landedAt: unitLandedAtMap.get(unit.id),
     });
+    if (unit.stealth) {
+      ctx.restore();
+      const isExposed = Boolean(unit.revealedToSides && unit.revealedToSides.length > 0);
+      ctx.save();
+      ctx.font = `${Math.max(12, Math.round(hexSize * 0.34))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isExposed ? '👁️' : '🕶️', center.x, center.y - hexSize * 0.62);
+      ctx.restore();
+    }
   }
 
   // 5. Floating combat / heal / level-up texts

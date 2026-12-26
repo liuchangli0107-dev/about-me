@@ -65,6 +65,7 @@ import {
   getSideLabel,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  isDetectorUnit,
   isGoblinEnterpriseRace,
   isUnownedBuilding,
   type GameState,
@@ -275,6 +276,26 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   🦅 飛行
                 </span>
               )}
+              {isDetectorUnit(unit) && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-500/20 text-teal-200 border border-teal-400/45">
+                  🔍 偵查（反潛行 2 格）
+                </span>
+              )}
+              {unit.isEnvoy && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                    unit.revealedToSides && unit.revealedToSides.length > 0
+                      ? 'bg-rose-500/20 text-rose-200 border-rose-400/50'
+                      : 'bg-slate-700/80 text-sky-200 border-sky-400/45'
+                  }`}
+                >
+                  {unit.revealedToSides && unit.revealedToSides.length > 0
+                    ? `👁️ 已暴露（${unit.revealedToSides.map((s) => getSideLabel(state, s)).join('、')}）`
+                    : unit.stealth
+                      ? '🕶️ 潛行中'
+                      : '🕊️ 外交使者'}
+                </span>
+              )}
               {unit.summonerId && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-amber-400/50">
                   🐾 獸王夥伴（無ZoC·不佔城·XP歸雷克薩）
@@ -363,6 +384,38 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 text-[10px] font-semibold">
                 ❄️ 緩速（傷/移減半）
               </span>
+            )}
+            {unit.envoyMission && (
+              <div className="w-full mt-1 px-2.5 py-1.5 rounded-lg bg-indigo-950/75 border border-indigo-400/45 text-[11px] text-indigo-100 space-y-0.5">
+                <div className="font-bold text-indigo-200">
+                  📜 使者任務：
+                  {unit.envoyMission.type === 'ransom'
+                    ? '贖回戰俘'
+                    : unit.envoyMission.type === 'goodwill'
+                      ? '無償歸還戰俘降仇恨'
+                      : unit.envoyMission.type === 'demand'
+                        ? '索取戰俘贖金'
+                        : '雙方交換戰俘'}
+                  {' → '}
+                  {getSideLabel(state, unit.envoyMission.targetSide)}
+                </div>
+                {unit.envoyMission.goldAmount !== undefined &&
+                  unit.envoyMission.goldAmount > 0 && (
+                    <div className="text-amber-200">
+                      💰 隨身攜帶贖金：{unit.envoyMission.goldAmount}G（遭攔截將被奪走）
+                    </div>
+                  )}
+                {unit.envoyMission.prisonerId && (() => {
+                  const p = (state.prisoners ?? []).find(
+                    (rec) => rec.id === unit.envoyMission?.prisonerId,
+                  );
+                  return p ? (
+                    <div className="text-slate-300">
+                      ⛓️ 任務戰俘：{p.unitSnapshot.name} Lv{p.unitSnapshot.level}（贖金 {p.ransomCost}G）
+                    </div>
+                  ) : null;
+                })()}
+              </div>
             )}
             {unit.typeId === 'hero-hybrid-rexxar' &&
               (() => {

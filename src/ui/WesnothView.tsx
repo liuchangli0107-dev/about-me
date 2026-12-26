@@ -61,8 +61,10 @@ import {
 } from '../core/save';
 import {
   DEFAULT_FACTION_MATCHUP,
+  ENVOY_DISPATCH_COST,
   FACTION_SHORT_LABELS,
   GOBROU_HERO_TEMPLATE_ID,
+  MAX_ACTIVE_ENVOYS_PER_SIDE,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
   PROMOTION_LEVEL,
@@ -70,13 +72,16 @@ import {
   advanceUnit,
   attackBuilding,
   attackUnit,
+  canCompleteEnvoyMission,
   canPromoteUnit,
   canSubjugateCreep,
   canUndo,
   commitState,
+  completeEnvoyMission,
   computeReachableForUnit,
   createHistoryState,
   createInitialSkirmishState,
+  dispatchEnvoy,
   endTurn,
   CARAVAN_TRADE_XP_GAIN,
   clearCaravanTradeRoute,
@@ -101,12 +106,15 @@ import {
   getRevivableHeroes,
   getShrineBonus,
   getSideLabel,
+  getSidePopulationCap,
+  getSidePopulationUsed,
   getUnitMaxLevel,
   getUnitPromotionOptions,
   hasMercNonAggressionTreaty,
   hasNonAggressionTreaty,
   hireMercenary,
   isSiegeableBuilding,
+  isUnitVisibleToSides,
   isUnownedBuilding,
   mediateWithCastle,
   moveUnit,
@@ -125,6 +133,7 @@ import {
   upgradeBuilding,
   waitUnit,
   type DiplomaticTreatyType,
+  type EnvoyMissionType,
   type HistoryState,
 } from '../core/state';
 import {
@@ -227,6 +236,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
   const [showMapEditorModal, setShowMapEditorModal] = useState<boolean>(false);
+  const [showPrisonerModal, setShowPrisonerModal] = useState<boolean>(false);
+  const [envoyMissionType, setEnvoyMissionType] = useState<EnvoyMissionType>('ransom');
+  const [envoyTargetSide, setEnvoyTargetSide] = useState<PlayableFactionId>('enemy');
+  const [envoyPrisonerId, setEnvoyPrisonerId] = useState<string>('');
+  const [envoyRequestedPrisonerId, setEnvoyRequestedPrisonerId] = useState<string>('');
   const [showMultiplayerModal, setShowMultiplayerModal] = useState<boolean>(false);
   const [multiplayerModalMode, setMultiplayerModalMode] = useState<'lobby' | 'seats'>('lobby');
   const [activeRoom, setActiveRoom] = useState<WesnothRoomDetail | null>(null);
@@ -402,6 +416,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     for (const u of gameState.units) {
       if (
         u.faction !== selectedUnit.faction &&
+        isUnitVisibleToSides(gameState, u, [selectedUnit.faction as PlayableFactionId]) &&
         !hasNonAggressionTreaty(gameState, selectedUnit.faction, u.faction) &&
         !(
           u.faction === 'creep' &&
@@ -426,6 +441,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const activeGold = gameState.gold[gameState.activeFaction];
   const activeIncome = useMemo(
     () => getFactionIncome(gameState, gameState.activeFaction),
+    [gameState],
+  );
+  const activePopUsed = useMemo(
+    () => getSidePopulationUsed(gameState, gameState.activeFaction),
+    [gameState],
+  );
+  const activePopCap = useMemo(
+    () => getSidePopulationCap(gameState, gameState.activeFaction),
     [gameState],
   );
   const canRecruitNow =
@@ -1666,13 +1689,30 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return getFactionFogView(gameState, fogViewerFaction);
   }, [isMultiplayer, activeRoom, user, gameState, fogViewerFaction]);
 
+  const viewerSides: readonly PlayableFactionId[] = useMemo(() => {
+    if (isMultiplayer && activeRoom && user) {
+      const mySides = getActiveSides(gameState).filter(
+        (s) =>
+          activeRoom.seats[s]?.type === 'human' &&
+          activeRoom.seats[s]?.userId === user.id,
+      );
+      if (mySides.length > 0) {
+        return mySides;
+      }
+    }
+    return [fogViewerFaction];
+  }, [isMultiplayer, activeRoom, user, gameState, fogViewerFaction]);
+
   const hoveredVisibleUnit = useMemo(() => {
     if (!hoveredHex) return null;
     const found = gameState.units.find(
-      (u) => hexEquals(u.position, hoveredHex) && isUnitVisibleUnderFog(fogView, u),
+      (u) =>
+        hexEquals(u.position, hoveredHex) &&
+        isUnitVisibleUnderFog(fogView, u) &&
+        isUnitVisibleToSides(gameState, u, viewerSides),
     );
     return found ?? null;
-  }, [hoveredHex, gameState.units, fogView]);
+  }, [hoveredHex, gameState, fogView, viewerSides]);
 
   const hoveredEnemyThreatHexes = useMemo(() => {
     if (
@@ -1834,6 +1874,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       promotableUnitIds,
       previewPath: hoveredPath?.path ?? null,
       fogOfWar: fogView,
+      viewerSides,
       showCoordinates,
       animations: hasAnim
         ? {
@@ -1868,6 +1909,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     mapScrollMetrics.clampedPanX,
     mapScrollMetrics.clampedPanY,
     fogView,
+    viewerSides,
     showCoordinates,
   ]);
 
@@ -2043,7 +2085,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
         ? getTerrainAt(gameState.map, picked)
         : undefined;
     const clickedUnit = gameState.units.find(
-      (u) => hexEquals(u.position, picked) && isUnitVisibleUnderFog(fogView, u),
+      (u) =>
+        hexEquals(u.position, picked) &&
+        isUnitVisibleUnderFog(fogView, u) &&
+        isUnitVisibleToSides(gameState, u, viewerSides),
     );
 
     // During AI turns, opponent turns in multiplayer, game over, or advancement prompt: allow read-only click inspection
@@ -2213,6 +2258,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       setHistory((prev) => commitState(prev, res.state));
       setSelectedUnitId(res.recruitedUnit.id);
       setRecruitCastle(null);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -2254,6 +2301,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       setSelectedUnitId(res.recruitedUnit.id);
       setActiveMercCamp(null);
       setSaveNotice(`⛺ 已僱傭中立傭兵「${res.recruitedUnit.name}」！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -2404,6 +2453,43 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       }
       setHistory((prev) => commitState(prev, next));
       setSaveNotice('🔄 雷克薩已立即收回所有獸王夥伴合體！');
+    }
+  };
+
+  const handleDispatchStealthEnvoy = () => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const res = dispatchEnvoy(gameState, gameState.activeFaction, {
+      type: envoyMissionType,
+      targetSide: envoyTargetSide,
+      ...(envoyPrisonerId ? { prisonerId: envoyPrisonerId } : {}),
+      ...(envoyMissionType === 'exchange' && envoyRequestedPrisonerId
+        ? { requestedPrisonerId: envoyRequestedPrisonerId }
+        : {}),
+    });
+    if (res.envoy) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(res.envoy.id);
+      setShowPrisonerModal(false);
+      setSaveNotice(`🕶️ 已派遣潛行使者前往 ${getSideLabel(gameState, envoyTargetSide)}！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleCompleteEnvoyMission = (envoyId: string) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const res = completeEnvoyMission(gameState, envoyId);
+    if (res.ok) {
+      playSoundEffect('capture', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(null);
+      setInspectedTarget(null);
+      if (res.message) {
+        setSaveNotice(res.message);
+      }
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -2708,6 +2794,29 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                 <span className="hidden sm:inline">
                   {activeRoom ? `房間 ${activeRoom.code}` : '多人連線'}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const otherSide =
+                    getActiveSides(gameState).find((s) => s !== gameState.activeFaction) ??
+                    'enemy';
+                  setEnvoyTargetSide(otherSide);
+                  setEnvoyPrisonerId('');
+                  setEnvoyRequestedPrisonerId('');
+                  setShowPrisonerModal(true);
+                  setShowGameMenu(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors bg-slate-900/85 hover:bg-slate-800/95 text-amber-200 border-amber-500/45"
+                title="戰俘與潛行使者外交"
+              >
+                <span>⛓️</span>
+                <span className="hidden sm:inline">戰俘與使者</span>
+                {(gameState.prisoners?.length ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px] font-extrabold">
+                    {gameState.prisoners?.length}
+                  </span>
+                )}
               </button>
             </div>
 
@@ -3041,6 +3150,18 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   </span>
                 </span>
               )}
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-bold ${
+                  activePopUsed > activePopCap
+                    ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                    : activePopUsed === activePopCap
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                      : 'bg-slate-800/80 text-sky-200 border-slate-700'
+                }`}
+                title="目前行動勢力人口使用量／上限（英雄與召喚物佔 0；Lv1~3 佔 1、Lv4~6 佔 2、Lv7+ 佔 3）"
+              >
+                👥 人口：{activePopUsed}/{activePopCap}
+              </span>
               {getMercHatred(gameState, gameState.activeFaction) > 0 && (
                 <span
                   className="hidden lg:inline px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-400/40 text-[11px]"
@@ -3222,6 +3343,24 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                       招募商隊 ({opt.cost}G)
                     </button>
                   ))}
+                </div>
+              )}
+
+            {selectedUnit &&
+              !isInteractionLocked &&
+              gameState.winner === null &&
+              canCompleteEnvoyMission(gameState, selectedUnit) && (
+                <div className="px-3 py-1.5 rounded-xl bg-indigo-950/95 border border-indigo-400/70 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-indigo-200 font-bold">
+                    📜 使者已抵達目標主堡旁
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCompleteEnvoyMission(selectedUnit.id)}
+                    className="px-3 py-1 rounded-lg font-extrabold bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-sm"
+                  >
+                    🤝 呈遞國書（執行外交任務）
+                  </button>
                 </div>
               )}
 
@@ -3860,7 +3999,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               const u = gameState.units.find(
                 (unit) => unit.id === inspectedTarget.unitId,
               );
-              return Boolean(u && isUnitVisibleUnderFog(fogView, u));
+              return Boolean(
+                u &&
+                  isUnitVisibleUnderFog(fogView, u) &&
+                  isUnitVisibleToSides(gameState, u, viewerSides),
+              );
             })()
           : getHexVisibility(fogView, inspectedTarget.coord) !== 'unexplored') && (
           <InspectInfoCard
@@ -4079,6 +4222,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           faction={gameState.activeFaction}
           factionPresetId={gameState.factions[gameState.activeFaction]}
           gold={activeGold}
+          populationUsed={activePopUsed}
+          populationCap={activePopCap}
           hasAliveHero={gameState.units.some(
             (u) =>
               u.faction === gameState.activeFaction &&
@@ -4184,6 +4329,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           mercHatred={getMercHatred(gameState, gameState.activeFaction)}
           gold={activeGold}
           income={getFactionIncome(gameState, gameState.activeFaction)}
+          populationUsed={activePopUsed}
+          populationCap={activePopCap}
           spawnHexes={getMercCampSpawnHexes(gameState, activeMercCamp)}
           onHire={handleHireMercenary}
           onCancel={() => setActiveMercCamp(null)}
@@ -4199,6 +4346,253 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           onClose={() => setShowMapEditorModal(false)}
         />
       )}
+      {/* Prisoners & Stealth Envoy Diplomacy Modal */}
+      {showPrisonerModal && (() => {
+        const mySide = gameState.activeFaction;
+        const allPrisoners = gameState.prisoners ?? [];
+        const otherSides = activeSides.filter((s) => s !== mySide);
+        const targetSide = otherSides.includes(envoyTargetSide)
+          ? envoyTargetSide
+          : (otherSides[0] ?? 'enemy');
+        const myHeldFromTarget = allPrisoners.filter(
+          (p) => p.captorSide === mySide && p.originalSide === targetSide && !p.escortedByEnvoyId,
+        );
+        const targetHeldOfMine = allPrisoners.filter(
+          (p) => p.captorSide === targetSide && p.originalSide === mySide && !p.escortedByEnvoyId,
+        );
+        const activeEnvoyCount = gameState.units.filter(
+          (u) => u.faction === mySide && u.hp > 0 && u.isEnvoy,
+        ).length;
+        const selectedRansomPrisoner =
+          envoyMissionType === 'ransom'
+            ? targetHeldOfMine.find((p) => p.id === envoyPrisonerId) ?? null
+            : null;
+        const dispatchTotalCost =
+          ENVOY_DISPATCH_COST + (selectedRansomPrisoner?.ransomCost ?? 0);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="戰俘與使者外交"
+          >
+            <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden text-slate-100">
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-950/60">
+                <div>
+                  <h2 className="text-base font-extrabold text-amber-200">
+                    ⛓️ 戰俘與使者外交
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    在場使者：{activeEnvoyCount}/{MAX_ACTIVE_ENVOYS_PER_SIDE}（佔 0 人口）· 當前金幣：{activeGold}G
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPrisonerModal(false)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+                {/* Prisoner Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-950/65 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-amber-300">
+                      🔒 我方關押中的戰俘（{allPrisoners.filter((p) => p.captorSide === mySide).length}）
+                    </div>
+                    {allPrisoners.filter((p) => p.captorSide === mySide).length === 0 ? (
+                      <div className="text-slate-500">尚無關押戰俘</div>
+                    ) : (
+                      allPrisoners
+                        .filter((p) => p.captorSide === mySide)
+                        .map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between px-2 py-1 rounded bg-slate-900 border border-slate-800"
+                          >
+                            <span>
+                              {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（{getSideLabel(gameState, p.originalSide)}）
+                            </span>
+                            <span className="font-mono text-amber-300">
+                              {p.escortedByEnvoyId ? '🕶️押送中' : `${p.ransomCost}G`}
+                            </span>
+                          </div>
+                        ))
+                    )}
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-950/65 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-rose-300">
+                      ⛓️ 我方被俘人員（{allPrisoners.filter((p) => p.originalSide === mySide).length}）
+                    </div>
+                    {allPrisoners.filter((p) => p.originalSide === mySide).length === 0 ? (
+                      <div className="text-slate-500">目前無人被俘</div>
+                    ) : (
+                      allPrisoners
+                        .filter((p) => p.originalSide === mySide)
+                        .map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between px-2 py-1 rounded bg-slate-900 border border-slate-800"
+                          >
+                            <span>
+                              {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（關押：{getSideLabel(gameState, p.captorSide)}）
+                            </span>
+                            <span className="font-mono text-amber-300">{p.ransomCost}G</span>
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Dispatch Stealth Envoy Form */}
+                <div className="p-4 rounded-xl bg-slate-950/75 border border-indigo-500/40 space-y-3">
+                  <div className="font-extrabold text-indigo-200">
+                    🕶️ 派遣潛行使者（派遣費 {ENVOY_DISPATCH_COST}G · 具潛行與游擊 · 移動力 6）
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="text-slate-400 block">目標勢力</span>
+                      <select
+                        value={targetSide}
+                        onChange={(e) => {
+                          setEnvoyTargetSide(e.target.value as PlayableFactionId);
+                          setEnvoyPrisonerId('');
+                          setEnvoyRequestedPrisonerId('');
+                        }}
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sky-200 font-semibold"
+                      >
+                        {otherSides.map((s) => (
+                          <option key={s} value={s}>
+                            {getSideLabel(gameState, s)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400 block">外交任務</span>
+                      <select
+                        value={envoyMissionType}
+                        onChange={(e) => {
+                          setEnvoyMissionType(e.target.value as EnvoyMissionType);
+                          setEnvoyPrisonerId('');
+                          setEnvoyRequestedPrisonerId('');
+                        }}
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-amber-200 font-semibold"
+                      >
+                        <option value="ransom">💰 贖回我方戰俘（預扣贖金隨身攜帶）</option>
+                        <option value="goodwill">🕊️ 無償歸還戰俘（大幅降低仇恨）</option>
+                        <option value="demand">📜 向對方索取戰俘贖金</option>
+                        <option value="exchange">🤝 雙方交換戰俘</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {envoyMissionType === 'ransom' && (
+                    <label className="block space-y-1">
+                      <span className="text-slate-400">選擇要贖回的我方戰俘</span>
+                      <select
+                        value={envoyPrisonerId}
+                        onChange={(e) => setEnvoyPrisonerId(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                      >
+                        <option value="">-- 請選擇戰俘 --</option>
+                        {targetHeldOfMine.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（贖金 {p.ransomCost}G）
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {(envoyMissionType === 'goodwill' || envoyMissionType === 'demand') && (
+                    <label className="block space-y-1">
+                      <span className="text-slate-400">
+                        {envoyMissionType === 'goodwill'
+                          ? '選擇要押送歸還的對方戰俘'
+                          : '選擇要索取贖金的對方戰俘'}
+                      </span>
+                      <select
+                        value={envoyPrisonerId}
+                        onChange={(e) => setEnvoyPrisonerId(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                      >
+                        <option value="">-- 請選擇戰俘 --</option>
+                        {myHeldFromTarget.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（贖金 {p.ransomCost}G）
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {envoyMissionType === 'exchange' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="space-y-1">
+                        <span className="text-slate-400 block">我方釋出戰俘（押送）</span>
+                        <select
+                          value={envoyPrisonerId}
+                          onChange={(e) => setEnvoyPrisonerId(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                        >
+                          <option value="">-- 請選擇 --</option>
+                          {myHeldFromTarget.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（{p.ransomCost}G）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-slate-400 block">要求換回的我方戰俘</span>
+                        <select
+                          value={envoyRequestedPrisonerId}
+                          onChange={(e) => setEnvoyRequestedPrisonerId(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                        >
+                          <option value="">-- 請選擇 --</option>
+                          {targetHeldOfMine.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.unitSnapshot.name} Lv{p.unitSnapshot.level}（{p.ransomCost}G）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-2">
+                    <span className="text-[11px] text-slate-400">
+                      總花費：<strong className="text-amber-300">{dispatchTotalCost}G</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        isInteractionLocked ||
+                        activeGold < dispatchTotalCost ||
+                        activeEnvoyCount >= MAX_ACTIVE_ENVOYS_PER_SIDE ||
+                        !envoyPrisonerId ||
+                        (envoyMissionType === 'exchange' && !envoyRequestedPrisonerId)
+                      }
+                      onClick={handleDispatchStealthEnvoy}
+                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-500 hover:bg-indigo-400 disabled:bg-slate-700 disabled:text-slate-400 text-white shadow-lg"
+                    >
+                      🕶️ 派遣潛行使者（{dispatchTotalCost}G）
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Multiplayer Lobby & Seat Assignment Modal */}
       {showMultiplayerModal && token && user && (
         <MultiplayerLobbyModal

@@ -15,6 +15,7 @@ import {
   UNIT_TEMPLATES,
   getEffectiveMercenaryCost,
   getMercHatredStatusLabel,
+  getUnitPopulationCost,
   type FactionIncomeInfo,
   type MercenaryBranchId,
 } from '../core/state';
@@ -27,6 +28,8 @@ interface MercenaryCampModalProps {
   readonly mercHatred: number;
   readonly gold: number;
   readonly income: FactionIncomeInfo;
+  readonly populationUsed?: number;
+  readonly populationCap?: number;
   readonly spawnHexes: readonly OffsetCoord[];
   readonly onHire: (templateId: string, campCoord: OffsetCoord, spawnCoord: OffsetCoord) => void;
   readonly onCancel: () => void;
@@ -40,6 +43,8 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
   mercHatred,
   gold,
   income,
+  populationUsed = 0,
+  populationCap = 999,
   spawnHexes,
   onHire,
   onCancel,
@@ -94,6 +99,18 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
               </span>
               <span className="text-slate-400">
                 （收入 +{income.totalIncome}G，現有 {income.mercCount} 傭兵維持 -{income.mercUpkeep}G）
+              </span>
+              {' · '}
+              <span
+                className={`font-mono font-bold ${
+                  populationUsed > populationCap
+                    ? 'text-rose-300'
+                    : populationUsed === populationCap
+                      ? 'text-amber-300'
+                      : 'text-sky-300'
+                }`}
+              >
+                👥 人口 {populationUsed}/{populationCap}
               </span>
             </p>
           </div>
@@ -190,9 +207,11 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
               isCampOwned,
               mercHatred,
             );
+            const popCost = getUnitPopulationCost(tpl);
+            const hasPopRoom = populationUsed + popCost <= populationCap;
             const hasDiscount = effectiveCost < tpl.cost;
             const hasSurcharge = effectiveCost > tpl.cost;
-            const canHire = gold >= effectiveCost && spawnHexes.length > 0;
+            const canHire = gold >= effectiveCost && spawnHexes.length > 0 && hasPopRoom;
             const isDragon = tpl.mercBranch === 'dragonflight';
 
             return (
@@ -238,6 +257,15 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
                     <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
                       Lv{tpl.level} · {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
                     </span>
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                        hasPopRoom
+                          ? 'bg-sky-500/15 text-sky-200 border-sky-400/40'
+                          : 'bg-rose-500/20 text-rose-200 border-rose-400/50'
+                      }`}
+                    >
+                      👥 {popCost}
+                    </span>
                   </div>
                   {tpl.specialSummary && (
                     <div className="text-[11px] text-amber-200/90 mt-1">
@@ -268,6 +296,8 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
                 >
                   {spawnHexes.length === 0 ? (
                     '無空位'
+                  ) : !hasPopRoom ? (
+                    `人口不足（需 ${popCost}）`
                   ) : (
                     <span>
                       {canHire ? '僱傭 ' : '需 '}

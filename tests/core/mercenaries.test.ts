@@ -148,6 +148,7 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     // Adjacent unit can access camp and hire a mercenary matching that camp's branch
     const nearState = makeMercState({
       map,
+      castleOwners: { '0,0': 'player' },
       mercCampBranches: { [hexKey(camp)]: 'dragonflight' },
       units: [
         createGameUnit('p1', 'warrior', 'player', { col: 1, row: 1 }),

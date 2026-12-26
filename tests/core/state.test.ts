@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { chooseBestUnitAction } from '../../src/core/ai';
 import {
   HYBRID_AFFINITY_DAMAGE_BONUS,
   SHRINE_COMBAT_BONUS,
@@ -42,7 +43,9 @@ import {
   CREEP_HERO_TEMPLATE_ID,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
+  ENVOY_DISPATCH_COST,
   ENVOY_TEMPLATE_ID,
+  MAX_ACTIVE_ENVOYS_PER_SIDE,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
   GOBROU_HERO_TEMPLATE_ID,
   GOLD_PER_VILLAGE,
@@ -76,8 +79,20 @@ import {
   attackUnit,
   buildDefaultCastleOwners,
   buildInitialBuildingHp,
+  calculatePrisonerRansomCost,
+  canCompleteEnvoyMission,
   canPromoteUnit,
+  canRecruitUnitByPopulation,
   canSubjugateCreep,
+  completeEnvoyMission,
+  dispatchEnvoy,
+  getSidePopulationCap,
+  getSidePopulationUsed,
+  getUnitPopulationCost,
+  isDetectorUnit,
+  isUnitVisibleToSides,
+  recalculateStealthDetection,
+  type PrisonerRecord,
   canUndo,
   commitState,
   createGameUnit,
@@ -2894,6 +2909,624 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       );
       expect(killRexxar.resolution?.defenderKilled).toBe(true);
       expect(killRexxar.state.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+    });
+  });
+
+  describe('Prisoners, Defeated Takeover & Stealth Envoy Diplomacy (戰俘與潛行使者)', () => {
+    const makePrisoner = (
+      id: string,
+      originalSide: 'player' | 'enemy' | 'side3',
+      captorSide: 'player' | 'enemy' | 'side3',
+      level = 2,
+      baseCost = 20,
+    ): PrisonerRecord => ({
+      id,
+      originalSide,
+      captorSide,
+      capturedTurn: 1,
+      ransomCost: calculatePrisonerRansomCost(baseCost, level),
+      unitSnapshot: {
+        templateId: 'warrior',
+        name: `戰俘-${id}`,
+        race: originalSide === 'player' ? 'human' : originalSide === 'enemy' ? 'orc' : 'night-elf',
+        level,
+        xp: 5,
+        maxXp: 24,
+        maxHp: 40,
+        maxMoves: 5,
+        alignment: 'lawful',
+        weapons: UNIT_TEMPLATES.warrior.weapons,
+      },
+    });
+
+    it('dispatches stealth envoys at 0 population up to cap 2 and hides them from non-allies by default', () => {
+      const map = createMapFromAscii([
+        'CGGGGGG',
+        'GGGGGGG',
+        'GGGGGGC',
+      ]);
+      const p1 = makePrisoner('pr-1', 'enemy', 'player', 1, 15);
+      const p2 = makePrisoner('pr-2', 'enemy', 'player', 2, 20);
+      const p3 = makePrisoner('pr-3', 'enemy', 'player', 1, 15);
+      const baseState = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '6,2': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        prisoners: [p1, p2, p3],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-w', 'warrior', 'enemy', { col: 5, row: 2 }, { race: 'orc' }),
+        ],
+      });
+
+      expect(getSidePopulationUsed(baseState, 'player')).toBe(1);
+
+      const d1 = dispatchEnvoy(baseState, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-1',
+      });
+      expect(d1.envoy).not.toBeNull();
+      expect(d1.envoy?.isEnvoy).toBe(true);
+      expect(d1.envoy?.stealth).toBe(true);
+      expect(d1.envoy?.abilities).toContain('skirmisher');
+      expect(d1.envoy?.maxMoves).toBe(6);
+      expect(d1.state.gold.player).toBe(100 - ENVOY_DISPATCH_COST);
+      expect(getSidePopulationUsed(d1.state, 'player')).toBe(1);
+
+      // Visible to player, hidden from enemy
+      expect(isUnitVisibleToSides(d1.state, d1.envoy!, ['player'])).toBe(true);
+      expect(isUnitVisibleToSides(d1.state, d1.envoy!, ['enemy'])).toBe(false);
+
+      const d2 = dispatchEnvoy(d1.state, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-2',
+      });
+      expect(d2.envoy).not.toBeNull();
+      expect(getSidePopulationUsed(d2.state, 'player')).toBe(1);
+
+      // 3rd envoy blocked by cap 2
+      const d3 = dispatchEnvoy(d2.state, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-3',
+      });
+      expect(d3.envoy).toBeNull();
+      expect(d3.error).toContain(String(MAX_ACTIVE_ENVOYS_PER_SIDE));
+
+      // Save & load preserves prisoners, stealth, and envoyMission
+      const parsed = parseGameSave(serializeGameSave(d2.state, false));
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.payload.state.prisoners).toHaveLength(3);
+        const loadedEnvoy = parsed.payload.state.units.find((u) => u.id === d1.envoy!.id)!;
+        expect(loadedEnvoy.stealth).toBe(true);
+        expect(loadedEnvoy.envoyMission?.type).toBe('goodwill');
+      }
+    });
+
+    it('keeps stealth envoy hidden adjacent to normal enemies, reveals within 2 hexes of detectors, and re-stealths next turn after escaping', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGG',
+        'GGGGGGGG',
+        'GGGGGGGC',
+      ]);
+      const p1 = makePrisoner('pr-1', 'enemy', 'player', 1, 15);
+      const baseState = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '7,2': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        prisoners: [p1],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          // Normal enemy warrior right next to envoy at (2,0)
+          createGameUnit('e-grunt', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
+          // Detector scout unit far away initially at (6,0)
+          {
+            ...createGameUnit('e-scout', 'warrior', 'enemy', { col: 6, row: 0 }, { race: 'orc', name: '狼騎斥候' }),
+            maxMoves: 8,
+            movesLeft: 8,
+          },
+        ],
+      });
+
+      const scout = baseState.units.find((u) => u.id === 'e-scout')!;
+      const grunt = baseState.units.find((u) => u.id === 'e-grunt')!;
+      expect(isDetectorUnit(scout)).toBe(true);
+      expect(isDetectorUnit(grunt)).toBe(false);
+
+      const dispatched = dispatchEnvoy(baseState, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-1',
+      });
+      const envoyId = dispatched.envoy!.id;
+
+      // Move envoy to (1,0), adjacent (distance 1) to normal enemy e-grunt at (2,0)
+      const placedNearGrunt: GameState = recalculateStealthDetection({
+        ...dispatched.state,
+        units: dispatched.state.units.map((u) =>
+          u.id === envoyId ? { ...u, position: { col: 1, row: 0 } } : u,
+        ),
+      });
+      const envoyNearGrunt = placedNearGrunt.units.find((u) => u.id === envoyId)!;
+      expect(isUnitVisibleToSides(placedNearGrunt, envoyNearGrunt, ['enemy'])).toBe(false);
+
+      // AI enemy cannot target hidden stealth envoy
+      const enemyTurnHidden: GameState = { ...placedNearGrunt, activeFaction: 'enemy' };
+      const gruntActHidden = chooseBestUnitAction(enemyTurnHidden, 'e-grunt');
+      expect(
+        gruntActHidden?.kind === 'move_and_attack' && gruntActHidden.targetId === envoyId,
+      ).toBe(false);
+
+      // Move detector scout within 2 hexes of envoy -> (3,0) is distance 2 from (1,0)
+      const movedScout = moveUnit(enemyTurnHidden, 'e-scout', { col: 3, row: 0 });
+      expect(movedScout.moved).toBe(true);
+      const revealedEnvoy = movedScout.state.units.find((u) => u.id === envoyId)!;
+      expect(revealedEnvoy.revealedToSides).toContain('enemy');
+      expect(isUnitVisibleToSides(movedScout.state, revealedEnvoy, ['enemy'])).toBe(true);
+
+      // Now AI e-grunt CAN see and target the revealed envoy!
+      const gruntActRevealed = chooseBestUnitAction(movedScout.state, 'e-grunt');
+      expect(gruntActRevealed?.kind).toBe('move_and_attack');
+      if (gruntActRevealed?.kind === 'move_and_attack') {
+        expect(gruntActRevealed.targetId).toBe(envoyId);
+      }
+
+      // Move detector away to (7,0) and advance to player's next turn -> envoy clears revealedToSides and re-stealths!
+      const escapedState: GameState = {
+        ...movedScout.state,
+        units: movedScout.state.units.map((u) =>
+          u.id === 'e-scout' ? { ...u, position: { col: 7, row: 0 } } : u,
+        ),
+      };
+      const nextPlayerTurn = endTurn(escapedState);
+      const reStealthed = nextPlayerTurn.units.find((u) => u.id === envoyId)!;
+      expect(reStealthed.revealedToSides).toBeUndefined();
+      expect(isUnitVisibleToSides(nextPlayerTurn, reStealthed, ['enemy'])).toBe(false);
+    });
+
+    it('transfers carried ransom gold and escorted prisoner when a stealth envoy is intercepted and killed', () => {
+      const map = createMapFromAscii([
+        'CGGGGGC',
+        'GGGGGGG',
+        'GGGCGGG',
+      ]);
+      // 1. Ransom envoy carrying gold is killed by enemy -> killer loots carried gold, prisoner stays in dungeon
+      const myCaptive = makePrisoner('pr-mine', 'player', 'enemy', 2, 20);
+      const baseRansom = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+        castleOwners: { '0,0': 'player', '6,0': 'enemy', '3,2': 'side3' },
+        gold: createGoldMap({ player: 100, enemy: 40, side3: 40 }),
+        prisoners: [myCaptive],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-killer', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
+          createGameUnit('s3-killer', 'warrior', 'side3', { col: 2, row: 1 }, { race: 'night-elf' }),
+        ],
+      });
+
+      const dRansom = dispatchEnvoy(baseRansom, 'player', {
+        type: 'ransom',
+        targetSide: 'enemy',
+        prisonerId: 'pr-mine',
+      });
+      const ransomEnvoyId = dRansom.envoy!.id;
+      const carriedGold = dRansom.envoy!.envoyMission!.goldAmount!;
+      expect(carriedGold).toBe(myCaptive.ransomCost);
+
+      const ambushRansom: GameState = {
+        ...dRansom.state,
+        activeFaction: 'enemy',
+        units: dRansom.state.units.map((u) =>
+          u.id === ransomEnvoyId ? { ...u, position: { col: 1, row: 0 }, hp: 1 } : u,
+        ),
+      };
+      const killRansom = attackUnit(
+        ambushRansom,
+        'e-killer',
+        ransomEnvoyId,
+        'greatsword',
+        createFixedRng([0.01]),
+      );
+      expect(killRansom.resolution?.defenderKilled).toBe(true);
+      expect(killRansom.state.gold.enemy).toBe(40 + carriedGold);
+      // Prisoner in enemy dungeon is unaffected and envoy is NOT captured as prisoner
+      expect(killRansom.state.prisoners).toHaveLength(1);
+      expect(killRansom.state.prisoners?.[0].id).toBe('pr-mine');
+
+      // 2. Goodwill envoy escorting enemy prisoner:
+      // 2a. Killed by third party (side3) -> side3 hijacks prisoner (captorSide becomes side3)
+      const enemyCaptive = makePrisoner('pr-orc', 'enemy', 'player', 2, 20);
+      const baseEscort = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+        castleOwners: { '0,0': 'player', '6,0': 'enemy', '3,2': 'side3' },
+        gold: createGoldMap({ player: 100, enemy: 40, side3: 40 }),
+        prisoners: [enemyCaptive],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-killer', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
+          createGameUnit('s3-killer', 'warrior', 'side3', { col: 2, row: 1 }, { race: 'night-elf' }),
+        ],
+      });
+      const dEscort = dispatchEnvoy(baseEscort, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-orc',
+      });
+      const escortId = dEscort.envoy!.id;
+      const ambushByThird: GameState = {
+        ...dEscort.state,
+        activeFaction: 'side3',
+        units: dEscort.state.units.map((u) =>
+          u.id === escortId ? { ...u, position: { col: 1, row: 1 }, hp: 1 } : u,
+        ),
+      };
+      const hijackRes = attackUnit(
+        ambushByThird,
+        's3-killer',
+        escortId,
+        'greatsword',
+        createFixedRng([0.01]),
+      );
+      expect(hijackRes.state.prisoners?.[0].captorSide).toBe('side3');
+      expect(hijackRes.state.prisoners?.[0].escortedByEnvoyId).toBeUndefined();
+
+      // 2b. Killed by originalSide (enemy) -> prisoner is immediately rescued at 50% HP!
+      const ambushByOrig: GameState = {
+        ...dEscort.state,
+        activeFaction: 'enemy',
+        units: dEscort.state.units.map((u) =>
+          u.id === escortId ? { ...u, position: { col: 1, row: 0 }, hp: 1 } : u,
+        ),
+      };
+      const rescueRes = attackUnit(
+        ambushByOrig,
+        'e-killer',
+        escortId,
+        'greatsword',
+        createFixedRng([0.01]),
+      );
+      expect(rescueRes.state.prisoners).toHaveLength(0);
+      const rescuedUnit = rescueRes.state.units.find(
+        (u) => u.faction === 'enemy' && u.name === '戰俘-pr-orc',
+      );
+      expect(rescuedUnit).toBeDefined();
+      expect(rescuedUnit?.hp).toBe(20);
+    });
+
+    it('completes all four envoy missions (ransom, goodwill, demand, exchange) at target castle', () => {
+      const map = createMapFromAscii([
+        'CGGGGC',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+
+      // Helper to place dispatched envoy adjacent to enemy castle (5,0) at (4,0)
+      const moveAdjacentToEnemyCastle = (st: GameState, envoyId: string): GameState => ({
+        ...st,
+        units: st.units.map((u) =>
+          u.id === envoyId ? { ...u, position: { col: 4, row: 0 } } : u,
+        ),
+      });
+
+      // 1. Ransom
+      const prMine = makePrisoner('pr-mine', 'player', 'enemy', 2, 20);
+      const baseRansom = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '5,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 50 }),
+        prisoners: [prMine],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-w', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' }),
+        ],
+      });
+      const dRansom = dispatchEnvoy(baseRansom, 'player', {
+        type: 'ransom',
+        targetSide: 'enemy',
+        prisonerId: 'pr-mine',
+      });
+      const arrivedRansom = moveAdjacentToEnemyCastle(dRansom.state, dRansom.envoy!.id);
+      expect(canCompleteEnvoyMission(arrivedRansom, arrivedRansom.units.find((u) => u.id === dRansom.envoy!.id)!)).toBe(true);
+      const resRansom = completeEnvoyMission(arrivedRansom, dRansom.envoy!.id);
+      expect(resRansom.ok).toBe(true);
+      expect(resRansom.state.gold.enemy).toBe(50 + prMine.ransomCost);
+      expect(resRansom.state.prisoners).toHaveLength(0);
+      const ransomedUnit = resRansom.state.units.find((u) => u.name === '戰俘-pr-mine')!;
+      expect(ransomedUnit.hp).toBe(20);
+      expect(ransomedUnit.hasAttacked).toBe(true);
+
+      // 2. Goodwill (returns enemy captive & increases friendliness by 15 + level * 3)
+      const prEnemy = makePrisoner('pr-enemy', 'enemy', 'player', 2, 20);
+      const baseGoodwill = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '5,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 50 }),
+        racialHatred: adjustRacialFriendliness(undefined, 'human', 'orc', -40 - getRacialFriendliness('human', 'orc')).map,
+        prisoners: [prEnemy],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-w', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' }),
+        ],
+      });
+      const beforeFriend = getRacialFriendliness('human', 'orc', baseGoodwill.racialHatred);
+      const dGoodwill = dispatchEnvoy(baseGoodwill, 'player', {
+        type: 'goodwill',
+        targetSide: 'enemy',
+        prisonerId: 'pr-enemy',
+      });
+      const resGoodwill = completeEnvoyMission(
+        moveAdjacentToEnemyCastle(dGoodwill.state, dGoodwill.envoy!.id),
+        dGoodwill.envoy!.id,
+      );
+      expect(resGoodwill.ok).toBe(true);
+      expect(resGoodwill.state.prisoners).toHaveLength(0);
+      expect(getRacialFriendliness('human', 'orc', resGoodwill.state.racialHatred)).toBe(
+        beforeFriend + 15 + 2 * 3,
+      );
+
+      // 3. Demand (enemy pays ransomCost when gold sufficient & not irreconcilable feud)
+      const dDemand = dispatchEnvoy(baseGoodwill, 'player', {
+        type: 'demand',
+        targetSide: 'enemy',
+        prisonerId: 'pr-enemy',
+      });
+      const resDemand = completeEnvoyMission(
+        moveAdjacentToEnemyCastle(dDemand.state, dDemand.envoy!.id),
+        dDemand.envoy!.id,
+      );
+      expect(resDemand.ok).toBe(true);
+      expect(resDemand.accepted).toBe(true);
+      expect(resDemand.state.gold.player).toBe(100 - ENVOY_DISPATCH_COST + prEnemy.ransomCost);
+      expect(resDemand.state.gold.enemy).toBe(50 - prEnemy.ransomCost);
+      expect(resDemand.state.prisoners).toHaveLength(0);
+
+      // 4. Exchange (succeeds when our captive ransomCost >= 0.8 * their captive ransomCost)
+      const baseExchange = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '5,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 50 }),
+        prisoners: [prMine, prEnemy],
+        units: [
+          createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
+          createGameUnit('e-w', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' }),
+        ],
+      });
+      const dExchange = dispatchEnvoy(baseExchange, 'player', {
+        type: 'exchange',
+        targetSide: 'enemy',
+        prisonerId: 'pr-enemy',
+        requestedPrisonerId: 'pr-mine',
+      });
+      const resExchange = completeEnvoyMission(
+        moveAdjacentToEnemyCastle(dExchange.state, dExchange.envoy!.id),
+        dExchange.envoy!.id,
+      );
+      expect(resExchange.ok).toBe(true);
+      expect(resExchange.accepted).toBe(true);
+      expect(resExchange.state.prisoners).toHaveLength(0);
+      expect(resExchange.state.units.some((u) => u.name === '戰俘-pr-mine' && u.faction === 'player')).toBe(true);
+      expect(resExchange.state.units.some((u) => u.name === '戰俘-pr-enemy' && u.faction === 'enemy')).toBe(true);
+    });
+
+    it('captures defeated normal units at 25% chance and resolves defeated-faction prisoner takeover', () => {
+      const map = createMapFromAscii([
+        'CGGGGGC',
+        'GGGGGGG',
+        'GGGCGGG',
+      ]);
+      // 1. Combat capture: fixed rng [0.01 (hit), 0.10 (< 0.25 capture roll)] captures enemy warrior
+      const captureState = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+        castleOwners: { '0,0': 'player', '6,0': 'enemy', '3,2': 'side3' },
+        units: [
+          createGameUnit('p-atk', 'warrior', 'player', { col: 1, row: 0 }),
+          createGameUnit('e-def', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc', hp: 1 }),
+          createGameUnit('e-other', 'warrior', 'enemy', { col: 5, row: 0 }, { race: 'orc' }),
+          createGameUnit('s3-alive', 'warrior', 'side3', { col: 3, row: 1 }, { race: 'night-elf' }),
+        ],
+      });
+      const capRes = attackUnit(
+        captureState,
+        'p-atk',
+        'e-def',
+        'greatsword',
+        createFixedRng([0.01, 0.1]),
+      );
+      expect(capRes.resolution?.defenderKilled).toBe(true);
+      expect(capRes.state.prisoners).toHaveLength(1);
+      expect(capRes.state.prisoners?.[0].originalSide).toBe('enemy');
+      expect(capRes.state.prisoners?.[0].captorSide).toBe('player');
+
+      // 2. Defeated faction takeover: player eliminates enemy's last unit
+      //    - enemy holds a player prisoner -> rescued at 50% HP near player castle
+      //    - enemy holds a side3 prisoner -> captorSide transfers to player
+      //    - side3 holds an enemy prisoner -> removed since originalSide === defeatedSide
+      const takeoverState = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+        castleOwners: { '0,0': 'player', '6,0': 'enemy', '3,2': 'side3' },
+        prisoners: [
+          makePrisoner('p-held-by-e', 'player', 'enemy', 2, 20),
+          makePrisoner('s3-held-by-e', 'side3', 'enemy', 2, 20),
+          makePrisoner('e-held-by-s3', 'enemy', 'side3', 2, 20),
+        ],
+        units: [
+          createGameUnit('p-atk', 'warrior', 'player', { col: 1, row: 0 }),
+          createGameUnit('e-last', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc', hp: 1 }),
+          createGameUnit('s3-alive', 'warrior', 'side3', { col: 3, row: 1 }, { race: 'night-elf' }),
+        ],
+      });
+      const eliminateRes = attackUnit(
+        takeoverState,
+        'p-atk',
+        'e-last',
+        'greatsword',
+        createFixedRng([0.01, 0.99]),
+      );
+      expect(eliminateRes.resolution?.defenderKilled).toBe(true);
+      // Player's own captive was rescued!
+      const rescuedMine = eliminateRes.state.units.find(
+        (u) => u.faction === 'player' && u.name === '戰俘-p-held-by-e',
+      );
+      expect(rescuedMine).toBeDefined();
+      expect(rescuedMine?.hp).toBe(20);
+      // Only side3's captive remains, now transferred to player; enemy's captive held by side3 was removed
+      expect(eliminateRes.state.prisoners).toHaveLength(1);
+      expect(eliminateRes.state.prisoners?.[0].id).toBe('s3-held-by-e');
+      expect(eliminateRes.state.prisoners?.[0].captorSide).toBe('player');
+    });
+  });
+
+  describe('Building-Based Population Cap & Unit Level Population Cost (人口上限機制)', () => {
+    it('sums population cap accurately by building type and level', () => {
+      const map = createMapFromAscii([
+        'CVTG',
+        'GGGG',
+        'GGGC',
+      ]);
+      const lv1State = makeTestState({
+        map,
+        castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+        villageOwners: { '1,0': 'player', '2,0': 'player' }, // (1,0)=village(Lv1:+2), (2,0)=town(Lv2:+4)
+        castleLevels: { '0,0': 1, '3,2': 1 },
+      });
+      // Castle Lv1 (6) + Village Lv1 (2) + Town Lv2 (4) = 12
+      expect(getSidePopulationCap(lv1State, 'player')).toBe(12);
+      // Enemy Castle Lv1 (6)
+      expect(getSidePopulationCap(lv1State, 'enemy')).toBe(6);
+
+      // Castle Lv3 (6 + 2*4 = 14) + Village (2) + Town (4) = 20
+      const lv3State: GameState = {
+        ...lv1State,
+        castleLevels: { '0,0': 3, '3,2': 2 },
+      };
+      expect(getSidePopulationCap(lv3State, 'player')).toBe(20);
+      expect(getSidePopulationCap(lv3State, 'enemy')).toBe(10);
+    });
+
+    it('computes unit population cost: 1 for Lv1-3, 2 for Lv4-6, 3 for Lv7+, and 0 for heroes/companions', () => {
+      expect(getUnitPopulationCost({ level: 1 })).toBe(1);
+      expect(getUnitPopulationCost({ level: 3 })).toBe(1);
+      expect(getUnitPopulationCost({ level: 4 })).toBe(2);
+      expect(getUnitPopulationCost({ level: 6 })).toBe(2);
+      expect(getUnitPopulationCost({ level: 7 })).toBe(3);
+      expect(getUnitPopulationCost({ level: 10 })).toBe(3);
+      expect(getUnitPopulationCost({ level: 10, isHero: true })).toBe(0);
+      expect(getUnitPopulationCost({ level: 5, isHybridHero: true })).toBe(0);
+      expect(getUnitPopulationCost({ level: 5, summonerId: 'p-rexxar' })).toBe(0);
+      expect(getUnitPopulationCost({ level: 1, isEnvoy: true })).toBe(0);
+    });
+
+    it('allows Lv1-3 recruit with 1 pop left but blocks Lv4-6 and Lv7+ templates', () => {
+      const map = createMapFromAscii([
+        'CGGG',
+        'GGGG',
+        'GGGC',
+      ]);
+      // Castle Lv1 => cap 6. Place 5 Lv1 units => used 5, remaining 1
+      const units = [
+        createGameUnit('p-1', 'warrior', 'player', { col: 1, row: 0 }),
+        createGameUnit('p-2', 'warrior', 'player', { col: 2, row: 0 }),
+        createGameUnit('p-3', 'warrior', 'player', { col: 0, row: 1 }),
+        createGameUnit('p-4', 'warrior', 'player', { col: 1, row: 1 }),
+        createGameUnit('p-5', 'warrior', 'player', { col: 2, row: 1 }),
+        createGameUnit('e-1', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc' }),
+      ];
+      const state = makeTestState({
+        map,
+        castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        units,
+      });
+
+      expect(getSidePopulationCap(state, 'player')).toBe(6);
+      expect(getSidePopulationUsed(state, 'player')).toBe(5);
+
+      expect(canRecruitUnitByPopulation(state, 'player', { level: 1 })).toBe(true);
+      expect(canRecruitUnitByPopulation(state, 'player', { level: 3 })).toBe(true);
+      expect(canRecruitUnitByPopulation(state, 'player', { level: 4 })).toBe(false);
+      expect(canRecruitUnitByPopulation(state, 'player', { level: 6 })).toBe(false);
+      expect(canRecruitUnitByPopulation(state, 'player', { level: 7 })).toBe(false);
+
+      // Recruiting a Lv1 warrior succeeds (used 5 -> 6)
+      const recOk = recruitUnit(state, 'warrior', { col: 0, row: 0 });
+      expect(recOk.recruitedUnit).not.toBeNull();
+      expect(getSidePopulationUsed(recOk.state, 'player')).toBe(6);
+
+      // Clearing castle hex and attempting to recruit another Lv1 warrior fails due to population cap
+      const fullState: GameState = {
+        ...recOk.state,
+        units: recOk.state.units.map((u) =>
+          u.id === recOk.recruitedUnit!.id ? { ...u, position: { col: 3, row: 0 } } : u,
+        ),
+      };
+      const recBlocked = recruitUnit(fullState, 'warrior', { col: 0, row: 0 });
+      expect(recBlocked.recruitedUnit).toBeNull();
+      expect(recBlocked.error).toContain('剩餘人口不足');
+    });
+
+    it('retains units and allows level-up when over cap, while blocking further recruitment', () => {
+      const map = createMapFromAscii([
+        'CVGG',
+        'GGGG',
+        'GGGC',
+      ]);
+      // Castle Lv1 (6) + Village (2) = 8 cap.
+      // 4 Lv3 units (4 pop) + 2 Lv4 units (4 pop) = 8 pop (exact cap).
+      const state = makeTestState({
+        map,
+        castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+        villageOwners: { '1,0': 'player' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        units: [
+          createGameUnit('p-lv3', 'warrior', 'player', { col: 2, row: 0 }, { level: 3, xp: 15, maxXp: 16 }),
+          createGameUnit('p-2', 'warrior', 'player', { col: 0, row: 1 }, { level: 3 }),
+          createGameUnit('p-3', 'warrior', 'player', { col: 1, row: 1 }, { level: 3 }),
+          createGameUnit('p-4', 'warrior', 'player', { col: 2, row: 1 }, { level: 3 }),
+          createGameUnit('p-5', 'warrior', 'player', { col: 0, row: 2 }, { level: 4 }),
+          createGameUnit('p-6', 'warrior', 'player', { col: 1, row: 2 }, { level: 4 }),
+          createGameUnit('e-weak', 'warrior', 'enemy', { col: 3, row: 0 }, { race: 'orc', hp: 1 }),
+          createGameUnit('e-other', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc' }),
+        ],
+      });
+      expect(getSidePopulationCap(state, 'player')).toBe(8);
+      expect(getSidePopulationUsed(state, 'player')).toBe(8);
+
+      // 1. p-lv3 kills e-weak and levels up from Lv3 (1 pop) -> Lv4 (2 pop) => used becomes 9 > cap 8!
+      const atk = attackUnit(state, 'p-lv3', 'e-weak', 'greatsword', createFixedRng([0.01, 0.99]));
+      expect(atk.leveledUpUnitIds).toContain('p-lv3');
+      expect(atk.state.units.filter((u) => u.faction === 'player')).toHaveLength(6);
+      expect(getSidePopulationUsed(atk.state, 'player')).toBe(9);
+      expect(getSidePopulationCap(atk.state, 'player')).toBe(8);
+
+      // Recruitment is blocked while over cap
+      const blockedRecruit = recruitUnit(atk.state, 'warrior', { col: 0, row: 0 });
+      expect(blockedRecruit.recruitedUnit).toBeNull();
+      expect(blockedRecruit.error).toContain('剩餘人口不足');
+
+      // 2. Losing the village drops cap further to 6 while retaining all 6 existing units
+      const lostVillageState: GameState = {
+        ...atk.state,
+        villageOwners: { '1,0': 'enemy' },
+      };
+      expect(getSidePopulationCap(lostVillageState, 'player')).toBe(6);
+      expect(lostVillageState.units.filter((u) => u.faction === 'player')).toHaveLength(6);
+      expect(canRecruitUnitByPopulation(lostVillageState, 'player', { level: 1 })).toBe(false);
     });
   });
 });

@@ -21,6 +21,7 @@ import {
   UNIT_TEMPLATES,
   getEffectiveRecruitCost,
   getHeroReviveCost,
+  getUnitPopulationCost,
   hasParentRaceAffinity,
   isGoblinRace,
   type FallenHeroRecord,
@@ -31,6 +32,8 @@ interface RecruitModalProps {
   readonly faction: PlayableFactionId;
   readonly factionPresetId: FactionPresetId;
   readonly gold: number;
+  readonly populationUsed?: number;
+  readonly populationCap?: number;
   readonly hasAliveHero?: boolean;
   readonly livingHybridHeroIds?: readonly string[];
   readonly fallenHeroes?: readonly FallenHeroRecord[];
@@ -48,6 +51,8 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   faction,
   factionPresetId,
   gold,
+  populationUsed = 0,
+  populationCap = 999,
   hasAliveHero = false,
   livingHybridHeroIds = [],
   fallenHeroes = [],
@@ -94,6 +99,18 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             <p className="text-xs text-slate-400">
               種族：<span className="text-emerald-300">{race.name}</span>（{race.traitSummary}）· 目前金幣{' '}
               <span className="text-amber-300 font-mono font-bold">{gold}G</span>
+              {' · '}
+              <span
+                className={`font-mono font-bold ${
+                  populationUsed > populationCap
+                    ? 'text-rose-300'
+                    : populationUsed === populationCap
+                      ? 'text-amber-300'
+                      : 'text-sky-300'
+                }`}
+              >
+                👥 人口 {populationUsed}/{populationCap}
+              </span>
             </p>
           </div>
           <button
@@ -219,8 +236,10 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           ).map((typeId) => {
             const tpl = UNIT_TEMPLATES[typeId];
             if (!tpl) return null;
+            const popCost = getUnitPopulationCost(tpl);
+            const hasPopRoom = populationUsed + popCost <= populationCap;
             const heroAlreadyAlive = Boolean(tpl.isHero && hasAliveHero);
-            const canAfford = gold >= tpl.cost && !heroAlreadyAlive;
+            const canAfford = gold >= tpl.cost && !heroAlreadyAlive && hasPopRoom;
             return (
               <div
                 key={typeId}
@@ -262,6 +281,15 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                     <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
                       {RACES[tpl.race].name} · {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
                     </span>
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                        hasPopRoom
+                          ? 'bg-sky-500/15 text-sky-200 border-sky-400/40'
+                          : 'bg-rose-500/20 text-rose-200 border-rose-400/50'
+                      }`}
+                    >
+                      👥 {popCost}
+                    </span>
                   </div>
                   {tpl.specialSummary && (
                     <div className="text-[11px] text-amber-200/90 mt-1">
@@ -288,9 +316,11 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                 >
                   {heroAlreadyAlive
                     ? '種族英雄已在場'
-                    : canAfford
-                      ? `召喚 (${tpl.cost}G)`
-                      : `需 ${tpl.cost}G`}
+                    : !hasPopRoom
+                      ? `人口不足（需 ${popCost}）`
+                      : canAfford
+                        ? `召喚 (${tpl.cost}G)`
+                        : `需 ${tpl.cost}G`}
                 </button>
               </div>
             );
@@ -300,8 +330,10 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           {isGoblinRace(preset.raceId) && (() => {
             const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
             if (!gobrou) return null;
+            const popCost = getUnitPopulationCost(gobrou);
+            const hasPopRoom = populationUsed + popCost <= populationCap;
             const alreadyAlive = livingHybridSet.has(GOBROU_HERO_TEMPLATE_ID);
-            const canAfford = gold >= gobrou.cost && !alreadyAlive;
+            const canAfford = gold >= gobrou.cost && !alreadyAlive && hasPopRoom;
             return (
               <div className="pt-3 mt-2 border-t border-emerald-500/30 space-y-2">
                 <div className="text-xs font-bold text-emerald-300">
@@ -325,6 +357,9 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                       <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
                         {ALIGNMENT_LABELS[gobrou.alignment]} · HP {gobrou.maxHp} · MP {gobrou.maxMoves}
                       </span>
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/40">
+                        👥 {popCost}
+                      </span>
                     </div>
                     {gobrou.specialSummary && (
                       <div className="text-[11px] text-emerald-200/90 mt-1">
@@ -345,9 +380,11 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   >
                     {alreadyAlive
                       ? '已在戰場上'
-                      : canAfford
-                        ? `召喚哥布朗 (${gobrou.cost}G)`
-                        : `需 ${gobrou.cost}G`}
+                      : !hasPopRoom
+                        ? `人口不足（需 ${popCost}）`
+                        : canAfford
+                          ? `召喚哥布朗 (${gobrou.cost}G)`
+                          : `需 ${gobrou.cost}G`}
                   </button>
                 </div>
               </div>
@@ -369,10 +406,12 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
               {bloodlineHybridIds.map((typeId) => {
               const tpl = UNIT_TEMPLATES[typeId];
               if (!tpl) return null;
+              const popCost = getUnitPopulationCost(tpl);
+              const hasPopRoom = populationUsed + popCost <= populationCap;
               const isAffinity = hasParentRaceAffinity(tpl, preset.raceId);
               const effectiveCost = getEffectiveRecruitCost(typeId, preset.raceId);
               const alreadyAlive = livingHybridSet.has(typeId);
-              const canAfford = gold >= effectiveCost && !alreadyAlive;
+              const canAfford = gold >= effectiveCost && !alreadyAlive && hasPopRoom;
               const parentLabel = (tpl.affinityRaces ?? [])
                 .map((r) => RACES[r]?.name ?? r)
                 .join(' × ');
@@ -406,6 +445,9 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                       <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
                         {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
                       </span>
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/40">
+                        👥 {popCost}
+                      </span>
                     </div>
                     {tpl.specialSummary && (
                       <div className="text-[11px] text-cyan-200/90 mt-1">
@@ -436,11 +478,13 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   >
                     {alreadyAlive
                       ? '已在戰場上'
-                      : canAfford
-                        ? isAffinity
-                          ? `親和召喚 (${effectiveCost}G)`
-                          : `獨立召喚 (${effectiveCost}G)`
-                        : `需 ${effectiveCost}G`}
+                      : !hasPopRoom
+                        ? `人口不足（需 ${popCost}）`
+                        : canAfford
+                          ? isAffinity
+                            ? `親和召喚 (${effectiveCost}G)`
+                            : `獨立召喚 (${effectiveCost}G)`
+                          : `需 ${effectiveCost}G`}
                   </button>
                 </div>
               );

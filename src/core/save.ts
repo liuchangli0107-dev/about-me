@@ -19,6 +19,7 @@ import {
   type GameUnit,
   type MercenaryBranchId,
   type PendingAdvancement,
+  type PrisonerRecord,
 } from './state';
 
 export const SAVE_SCHEMA_VERSION = 1;
@@ -448,6 +449,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
         }
       : {}),
     units: state.units as readonly GameUnit[],
+    ...(Array.isArray(state.prisoners)
+      ? { prisoners: state.prisoners as readonly PrisonerRecord[] }
+      : {}),
     fallenUnits: Array.isArray(state.fallenUnits)
       ? (state.fallenUnits as readonly FallenUnitRecord[])
       : [],

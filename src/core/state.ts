@@ -138,6 +138,9 @@ export interface GameUnit extends CombatUnit {
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
   readonly isEnvoy?: boolean;
+  readonly stealth?: boolean;
+  readonly revealedToSides?: readonly PlayableFactionId[];
+  readonly envoyMission?: EnvoyMission;
   readonly caravanOrigin?: OffsetCoord;
   readonly caravanTradesCompleted?: number;
   readonly caravanRoute?: CaravanTradeRoute;
@@ -341,7 +344,63 @@ export interface EnvoyTreatyActionResult {
   readonly error?: string;
 }
 
+export type EnvoyMissionType = 'ransom' | 'goodwill' | 'demand' | 'exchange';
+
+export interface EnvoyMission {
+  readonly type: EnvoyMissionType;
+  readonly targetSide: PlayableFactionId;
+  readonly goldAmount?: number;
+  readonly prisonerId?: string;
+  readonly requestedPrisonerId?: string;
+}
+
+export interface PrisonerUnitSnapshot {
+  readonly templateId: string;
+  readonly name: string;
+  readonly race: RaceId;
+  readonly level: number;
+  readonly xp: number;
+  readonly maxXp: number;
+  readonly maxHp: number;
+  readonly maxMoves: number;
+  readonly alignment: Alignment;
+  readonly isHero?: boolean;
+  readonly isMercenary?: boolean;
+  readonly flying?: boolean;
+  readonly abilities?: readonly UnitAbility[];
+  readonly weapons: readonly Weapon[];
+  readonly resistances?: ResistanceMap;
+  readonly stackedSkills?: readonly string[];
+}
+
+export interface PrisonerRecord {
+  readonly id: string;
+  readonly originalSide: PlayableFactionId;
+  readonly captorSide: PlayableFactionId;
+  readonly capturedTurn: number;
+  readonly ransomCost: number;
+  readonly unitSnapshot: PrisonerUnitSnapshot;
+  readonly escortedByEnvoyId?: string;
+}
+
+export interface DispatchEnvoyResult {
+  readonly state: GameState;
+  readonly envoy: GameUnit | null;
+  readonly error?: string;
+}
+
+export interface CompleteEnvoyMissionResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly accepted: boolean;
+  readonly message?: string;
+  readonly error?: string;
+}
+
 export const ENVOY_TEMPLATE_ID = 'envoy';
+export const ENVOY_DISPATCH_COST = 10;
+export const MAX_ACTIVE_ENVOYS_PER_SIDE = 2;
+export const PRISONER_CAPTURE_CHANCE_NORMAL = 0.25;
 export const NON_AGGRESSION_MIN_FRIENDLINESS = 50;
 export const MUTUAL_DEFENSE_MIN_FRIENDLINESS = 100;
 export const MUTUAL_DEFENSE_RETALIATION_PENALTY = -60;
@@ -354,6 +413,7 @@ export interface GameState {
   readonly exploredHexes?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly activeSides?: readonly PlayableFactionId[];
   readonly units: readonly GameUnit[];
+  readonly prisoners?: readonly PrisonerRecord[];
   readonly fallenUnits: readonly FallenUnitRecord[];
   readonly fallenHeroes?: readonly FallenHeroRecord[];
   readonly pendingAdvancement?: PendingAdvancement | null;
@@ -2137,6 +2197,15 @@ export function hireMercenary(
     };
   }
 
+  if (!canRecruitUnitByPopulation(state, faction, tpl)) {
+    const popCost = getUnitPopulationCost(tpl);
+    return {
+      state,
+      recruitedUnit: null,
+      error: `剩餘人口不足，該單位需 ${popCost} 人口，請佔領或升級建築`,
+    };
+  }
+
   const spawnHexes = getMercCampSpawnHexes(state, campCoord);
   if (spawnHexes.length === 0) {
     return { state, recruitedUnit: null, error: '傭兵營地周圍已無空位可部署新單位' };
@@ -3047,6 +3116,15 @@ export function recruitUnit(
       state,
       recruitedUnit: null,
       error: `金幣不足（需要 ${effectiveCost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  if (!canRecruitUnitByPopulation(state, faction, tpl)) {
+    const popCost = getUnitPopulationCost(tpl);
+    return {
+      state,
+      recruitedUnit: null,
+      error: `剩餘人口不足，該單位需 ${popCost} 人口，請佔領或升級建築`,
     };
   }
 
@@ -5111,16 +5189,18 @@ export function moveUnit(
     );
   }
 
-  const movedState = refreshFogForState({
-    ...state,
-    units: nextUnits,
-    villageOwners: nextVillageOwners,
-    castleOwners: nextCastleOwners,
-    ...(nextMercCampOwners ? { mercCampOwners: nextMercCampOwners } : {}),
-    ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
-    ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
-    log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
-  });
+  const movedState = recalculateStealthDetection(
+    refreshFogForState({
+      ...state,
+      units: nextUnits,
+      villageOwners: nextVillageOwners,
+      castleOwners: nextCastleOwners,
+      ...(nextMercCampOwners ? { mercCampOwners: nextMercCampOwners } : {}),
+      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+      ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
+      log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
+    }),
+  );
 
   return {
     state: autoMergeOutOfCombatRexxarPacks(movedState),
@@ -5699,6 +5779,67 @@ export function attackUnit(
     });
   }
 
+  // 戰俘俘獲、使者攔截劫掠與滅國接管戰俘結算
+  const aliveSidesBeforeAttack = new Set<PlayableFactionId>();
+  for (const u of state.units) {
+    if (u.hp > 0 && u.faction !== 'creep') {
+      aliveSidesBeforeAttack.add(u.faction);
+    }
+  }
+  const killEvents: Array<{
+    victim: GameUnit;
+    killerSide: FactionId;
+    killerName: string;
+  }> = [];
+  if (resolution.defenderKilled) {
+    killEvents.push({
+      victim: defender,
+      killerSide: attacker.faction,
+      killerName: attacker.name,
+    });
+  }
+  if (resolution.attackerKilled) {
+    killEvents.push({
+      victim: attacker,
+      killerSide: defender.faction,
+      killerName: defender.name,
+    });
+  }
+  for (const hit of splashHits) {
+    if (!hit.killed) continue;
+    const victim = state.units.find((u) => u.id === hit.unitId);
+    if (victim) {
+      killEvents.push({
+        victim,
+        killerSide: attacker.faction,
+        killerName: attacker.name,
+      });
+    }
+  }
+
+  let nextGold = state.gold;
+  let nextPrisoners: readonly PrisonerRecord[] = state.prisoners ?? [];
+  let nextUnitSeq = state.nextUnitSeq;
+  if (killEvents.length > 0) {
+    const postKill = resolvePostCombatPrisonersAndEnvoys(
+      state,
+      finalUnits,
+      nextGold,
+      nextPrisoners,
+      nextUnitSeq,
+      killEvents,
+      aliveSidesBeforeAttack,
+      rng,
+    );
+    finalUnits = postKill.units;
+    nextGold = postKill.gold;
+    nextPrisoners = postKill.prisoners;
+    nextUnitSeq = postKill.nextUnitSeq;
+    if (postKill.logs.length > 0) {
+      newLogs.push(...postKill.logs);
+    }
+  }
+
   const winner = checkWinner(finalUnits);
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
@@ -5742,6 +5883,9 @@ export function attackUnit(
   let nextAttackState: GameState = {
     ...state,
     units: finalUnits,
+    prisoners: nextPrisoners,
+    gold: nextGold,
+    nextUnitSeq,
     fallenUnits:
       newlyFallen.length > 0
         ? [...newlyFallen, ...state.fallenUnits]
@@ -6088,6 +6232,10 @@ export function endTurn(state: GameState): GameState {
       nextFaction,
       '回合開始脫離戰鬥自動合體',
     );
+    // 新回合開始時重算潛行與反隱：已脫離偵查範圍的本方潛行單位重新進入潛行
+    nextState = recalculateStealthDetection(nextState, {
+      clearOutOfRangeForSide: nextFaction,
+    });
   }
 
   return nextState;
@@ -6593,5 +6741,1013 @@ export function runCreepPhase(state: GameState): GameState {
     winner,
     rngSeed: (state.rngSeed + 17) >>> 0,
     log: creepLogs.length > 0 ? appendLog(state.log, ...creepLogs) : state.log,
+  };
+}
+
+// ============================================================================
+// 戰俘系統、滅國接管戰俘與潛行實體使者外交
+// ============================================================================
+
+export function calculatePrisonerRansomCost(baseCost: number, level: number): number {
+  return Math.max(10, Math.round((baseCost || 15) * 0.6 + level * 6));
+}
+
+/**
+ * 計算單一單位或模板所佔用的人口數：
+ * - 英雄本體（isHero / isHybridHero）、召喚夥伴（summonerId）與潛行使者（isEnvoy）：0 人口
+ * - 一般兵種與傭兵依等級計算：Lv1～3 佔 1、Lv4～6 佔 2、Lv7 及以上佔 3
+ */
+export function getUnitPopulationCost(
+  unitOrTemplate: {
+    readonly level?: number;
+    readonly isHero?: boolean;
+    readonly isHybridHero?: boolean;
+    readonly isEnvoy?: boolean;
+    readonly summonerId?: string;
+  },
+): number {
+  if (
+    unitOrTemplate.isHero ||
+    unitOrTemplate.isHybridHero ||
+    unitOrTemplate.isEnvoy ||
+    unitOrTemplate.summonerId
+  ) {
+    return 0;
+  }
+  const level = Math.max(1, unitOrTemplate.level ?? 1);
+  return level <= 3 ? 1 : level <= 6 ? 2 : 3;
+}
+
+/**
+ * 依勢力擁有的所有建築與等級計算總人口上限：
+ * - 城堡／主堡（依相連城堡群計 1 座）：Lv1 提供 6 人口，每升 1 級 +4（6 + (level - 1) * 4）
+ * - 村莊（Lv1）／城鎮（Lv2）／其他可升級建築：Lv1 提供 2 人口，每升 1 級 +2（2 + (level - 1) * 2）
+ */
+export function getSidePopulationCap(
+  state: GameState,
+  side: PlayableFactionId,
+): number {
+  let cap = 0;
+
+  // 1. 城堡群（相連城堡格合併為 1 座城堡，依城堡等級計算 6 + (level - 1) * 4）
+  const visitedCastles = new Set<string>();
+  for (const [key, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== side || visitedCastles.has(key)) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const coord = { col: Number(colStr), row: Number(rowStr) };
+    const info = getCastleKeepAndLevel(state, coord, side);
+    if (info) {
+      for (const member of info.cluster) {
+        visitedCastles.add(hexKey(member));
+      }
+      const level = Math.max(1, info.level);
+      cap += 6 + (level - 1) * 4;
+    } else {
+      visitedCastles.add(key);
+      const level = Math.max(1, state.castleLevels?.[key] ?? 1);
+      cap += 6 + (level - 1) * 4;
+    }
+  }
+
+  // 2. 村莊（Lv1 -> 2 人口）與城鎮（Lv2 -> 4 人口）
+  for (const [key, owner] of Object.entries(state.villageOwners)) {
+    if (owner !== side) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const terrain = getTerrainAt(state.map, {
+      col: Number(colStr),
+      row: Number(rowStr),
+    });
+    const level = terrain?.id === 'town' ? 2 : 1;
+    cap += 2 + (level - 1) * 2;
+  }
+
+  // 3. 已佔領之中立傭兵營地（Lv1 建築 -> 2 人口）
+  if (state.mercCampOwners) {
+    for (const owner of Object.values(state.mercCampOwners)) {
+      if (owner === side) {
+        cap += 2;
+      }
+    }
+  }
+
+  return cap;
+}
+
+/**
+ * 加總勢力目前在場所有存活單位佔用的人口數。
+ */
+export function getSidePopulationUsed(
+  state: GameState,
+  side: PlayableFactionId,
+): number {
+  let used = 0;
+  for (const u of state.units) {
+    if (u.faction === side && u.hp > 0) {
+      used += getUnitPopulationCost(u);
+    }
+  }
+  return used;
+}
+
+/**
+ * 檢查勢力剩餘人口是否足以招募指定單位模板。
+ */
+export function canRecruitUnitByPopulation(
+  state: GameState,
+  side: PlayableFactionId,
+  unitTemplate: {
+    readonly level?: number;
+    readonly isHero?: boolean;
+    readonly isHybridHero?: boolean;
+    readonly isEnvoy?: boolean;
+    readonly summonerId?: string;
+  },
+): boolean {
+  return (
+    getSidePopulationUsed(state, side) + getUnitPopulationCost(unitTemplate) <=
+    getSidePopulationCap(state, side)
+  );
+}
+
+/**
+ * 偵查判定純函式：具備 scout / detector 能力，或屬偵查／斥候系且 maxMoves >= 7。
+ */
+export function isDetectorUnit(
+  unit: Pick<GameUnit, 'typeId' | 'name' | 'maxMoves' | 'abilities' | 'isEnvoy' | 'isCaravan'>,
+): boolean {
+  if (unit.isEnvoy || unit.isCaravan) {
+    return false;
+  }
+  const abs = unit.abilities as readonly string[] | undefined;
+  if (abs?.includes('scout') || abs?.includes('detector')) {
+    return true;
+  }
+  if (unit.maxMoves >= 7) {
+    const label = `${unit.typeId} ${unit.name}`.toLowerCase();
+    if (
+      /scout|detector|recon|rider|outrider|ranger|wolf|gryphon|hawk|bat|sentry|farstrider|偵查|斥候|哨兵|狼騎|騎兵|遊俠|飛鷹|鷹|蝙蝠|巡林/.test(
+        label,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 可見性純函式：未潛行、屬於 viewerSides、或 revealedToSides 與 viewerSides 有交集則可見。
+ */
+export function isUnitVisibleToSides(
+  _state: GameState,
+  unit: GameUnit,
+  viewerSides: readonly PlayableFactionId[],
+): boolean {
+  if (!unit.stealth) {
+    return true;
+  }
+  if (unit.faction !== 'creep' && viewerSides.includes(unit.faction)) {
+    return true;
+  }
+  if (unit.revealedToSides && unit.revealedToSides.length > 0) {
+    return unit.revealedToSides.some((s) => viewerSides.includes(s));
+  }
+  return false;
+}
+
+function getOwnedCastleCoords(
+  state: GameState,
+  side: PlayableFactionId,
+): OffsetCoord[] {
+  const coords: OffsetCoord[] = [];
+  for (const [k, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== side) continue;
+    const [colStr, rowStr] = k.split(',');
+    const col = Number(colStr);
+    const row = Number(rowStr);
+    if (Number.isFinite(col) && Number.isFinite(row)) {
+      coords.push({ col, row });
+    }
+  }
+  return coords;
+}
+
+/**
+ * 重算全場潛行單位的反隱狀態（revealedToSides）。
+ * - 處於任一其他勢力偵查單位 2 格內，或非任務目標勢力主堡 1 格內 -> 加入該勢力至 revealedToSides。
+ * - 移動時保留本回合已暴露標記；回合開始時對 clearOutOfRangeForSide 清除已脫離偵查範圍的標記。
+ */
+export function recalculateStealthDetection(
+  state: GameState,
+  options?: {
+    readonly clearOutOfRangeForSide?: PlayableFactionId;
+    readonly clearAllOutOfRange?: boolean;
+  },
+): GameState {
+  const stealthUnits = state.units.filter((u) => u.stealth && u.hp > 0);
+  if (stealthUnits.length === 0) {
+    return state;
+  }
+
+  const detectors = state.units.filter(
+    (u) => u.hp > 0 && u.faction !== 'creep' && isDetectorUnit(u),
+  );
+  const ownedCastles: Array<{ coord: OffsetCoord; owner: PlayableFactionId }> = [];
+  for (const [k, owner] of Object.entries(state.castleOwners)) {
+    const [colStr, rowStr] = k.split(',');
+    const col = Number(colStr);
+    const row = Number(rowStr);
+    if (Number.isFinite(col) && Number.isFinite(row)) {
+      ownedCastles.push({ coord: { col, row }, owner });
+    }
+  }
+
+  let changed = false;
+  const nextUnits = state.units.map((u) => {
+    if (!u.stealth || u.hp <= 0) {
+      return u;
+    }
+
+    const detectedNow = new Set<PlayableFactionId>();
+    for (const det of detectors) {
+      if (det.faction === 'creep' || det.faction === u.faction) continue;
+      if (hexDistance(u.position, det.position) <= 2) {
+        detectedNow.add(det.faction);
+      }
+    }
+    for (const castle of ownedCastles) {
+      if (castle.owner === u.faction) continue;
+      if (u.envoyMission && castle.owner === u.envoyMission.targetSide) continue;
+      if (hexDistance(u.position, castle.coord) <= 1) {
+        detectedNow.add(castle.owner);
+      }
+    }
+
+    const shouldClear =
+      Boolean(options?.clearAllOutOfRange) ||
+      (options?.clearOutOfRangeForSide !== undefined &&
+        u.faction === options.clearOutOfRangeForSide);
+
+    const merged = new Set<PlayableFactionId>(detectedNow);
+    if (!shouldClear && u.revealedToSides) {
+      for (const prevSide of u.revealedToSides) {
+        merged.add(prevSide);
+      }
+    }
+
+    const nextRevealed = Array.from(merged).sort();
+    const prevRevealed = u.revealedToSides ? [...u.revealedToSides].sort() : [];
+    const isSame =
+      nextRevealed.length === prevRevealed.length &&
+      nextRevealed.every((s, idx) => s === prevRevealed[idx]);
+    if (isSame) {
+      return u;
+    }
+
+    changed = true;
+    if (nextRevealed.length === 0) {
+      const cleaned = { ...u } as GameUnit & { revealedToSides?: readonly PlayableFactionId[] };
+      delete cleaned.revealedToSides;
+      return cleaned as GameUnit;
+    }
+    return {
+      ...u,
+      revealedToSides: nextRevealed,
+    };
+  });
+
+  if (!changed) {
+    return state;
+  }
+  return {
+    ...state,
+    units: nextUnits,
+  };
+}
+
+function findSpawnHexNearSideCastle(
+  state: GameState,
+  side: PlayableFactionId,
+  units: readonly GameUnit[],
+  fallbackCoord?: OffsetCoord,
+): OffsetCoord | null {
+  const occupied = new Set(units.filter((u) => u.hp > 0).map((u) => hexKey(u.position)));
+  const isPassableEmpty = (coord: OffsetCoord): boolean => {
+    const t = getTerrainAt(state.map, coord)?.id;
+    if (!t || t === 'river' || t === 'mountain') return false;
+    return !occupied.has(hexKey(coord));
+  };
+
+  const castles = getOwnedCastleCoords(state, side);
+  // 1. Try empty castle hex itself or radius-1 neighbors
+  for (const castle of castles) {
+    if (isPassableEmpty(castle)) return castle;
+    for (const nb of getNeighbors(castle, state.map)) {
+      if (isPassableEmpty(nb)) return nb;
+    }
+  }
+  // 2. Expand to radius-2 around castle
+  for (const castle of castles) {
+    for (const nb1 of getNeighbors(castle, state.map)) {
+      for (const nb2 of getNeighbors(nb1, state.map)) {
+        if (isPassableEmpty(nb2)) return nb2;
+      }
+    }
+  }
+  // 3. Fallback around fallbackCoord
+  if (fallbackCoord) {
+    if (isPassableEmpty(fallbackCoord)) return fallbackCoord;
+    for (const nb of getNeighbors(fallbackCoord, state.map)) {
+      if (isPassableEmpty(nb)) return nb;
+    }
+  }
+  return null;
+}
+
+function createPrisonerRecordFromUnit(
+  unit: GameUnit,
+  captorSide: PlayableFactionId,
+  turn: number,
+  seq: number,
+): PrisonerRecord {
+  const baseCost = UNIT_TEMPLATES[unit.typeId]?.cost ?? 15;
+  return {
+    id: `prisoner-${turn}-${seq}`,
+    originalSide: unit.faction as PlayableFactionId,
+    captorSide,
+    capturedTurn: turn,
+    ransomCost: calculatePrisonerRansomCost(baseCost, unit.level),
+    unitSnapshot: {
+      templateId: unit.typeId,
+      name: unit.name,
+      race: unit.race,
+      level: unit.level,
+      xp: unit.xp,
+      maxXp: unit.maxXp,
+      maxHp: unit.maxHp,
+      maxMoves: unit.maxMoves,
+      alignment: unit.alignment,
+      ...(unit.isHero ? { isHero: true } : {}),
+      ...(unit.isMercenary ? { isMercenary: true } : {}),
+      ...(unit.flying ? { flying: true } : {}),
+      ...(unit.abilities ? { abilities: [...unit.abilities] } : {}),
+      weapons: unit.weapons.map((w) => ({ ...w })),
+      ...(unit.resistances ? { resistances: { ...unit.resistances } } : {}),
+      ...(unit.stackedSkills ? { stackedSkills: [...unit.stackedSkills] } : {}),
+    },
+  };
+}
+
+function restoreUnitFromPrisoner(
+  prisoner: PrisonerRecord,
+  unitId: string,
+  position: OffsetCoord,
+): GameUnit {
+  const snap = prisoner.unitSnapshot;
+  const restoredHp = Math.max(1, Math.round(snap.maxHp * 0.5));
+  return {
+    id: unitId,
+    typeId: snap.templateId,
+    name: snap.name,
+    faction: prisoner.originalSide,
+    race: snap.race,
+    level: snap.level,
+    xp: snap.xp,
+    maxXp: snap.maxXp,
+    hp: restoredHp,
+    maxHp: snap.maxHp,
+    maxMoves: snap.maxMoves,
+    movesLeft: 0,
+    alignment: snap.alignment,
+    position,
+    hasMoved: true,
+    hasAttacked: true,
+    poisoned: false,
+    slowed: false,
+    weapons: snap.weapons.map((w) => ({ ...w })),
+    ...(snap.isHero ? { isHero: true } : {}),
+    ...(snap.isMercenary ? { isMercenary: true } : {}),
+    ...(snap.flying ? { flying: true } : {}),
+    ...(snap.abilities ? { abilities: [...snap.abilities] } : {}),
+    ...(snap.resistances ? { resistances: { ...snap.resistances } } : {}),
+    ...(snap.stackedSkills ? { stackedSkills: [...snap.stackedSkills] } : {}),
+  };
+}
+
+function resolvePostCombatPrisonersAndEnvoys(
+  state: GameState,
+  currentUnits: GameUnit[],
+  currentGold: Readonly<Record<PlayableFactionId, number>>,
+  currentPrisoners: readonly PrisonerRecord[],
+  currentUnitSeq: number,
+  killEvents: ReadonlyArray<{
+    victim: GameUnit;
+    killerSide: FactionId;
+    killerName: string;
+  }>,
+  aliveSidesBeforeAttack: ReadonlySet<PlayableFactionId>,
+  rng: Rng,
+): {
+  units: GameUnit[];
+  gold: Readonly<Record<PlayableFactionId, number>>;
+  prisoners: PrisonerRecord[];
+  nextUnitSeq: number;
+  logs: string[];
+} {
+  const units = [...currentUnits];
+  const gold: Record<PlayableFactionId, number> = { ...currentGold };
+  let prisoners: PrisonerRecord[] = [...currentPrisoners];
+  let nextUnitSeq = currentUnitSeq;
+  const logs: string[] = [];
+
+  for (const ev of killEvents) {
+    const { victim, killerSide, killerName } = ev;
+
+    if (victim.isEnvoy) {
+      // 使者被攔截／擊殺：不進入戰俘名單
+      const carriedGold = victim.envoyMission?.goldAmount ?? 0;
+      if (carriedGold > 0 && killerSide !== 'creep') {
+        gold[killerSide] = (gold[killerSide] ?? 0) + carriedGold;
+        logs.push(
+          `💰 ${killerName} 攔截擊殺使者「${victim.name}」，奪取隨身贖金 +${carriedGold}G！`,
+        );
+      }
+
+      // 檢查該使者是否押送著戰俘（goodwill / exchange）
+      const escortedIdx = prisoners.findIndex(
+        (p) => p.escortedByEnvoyId === victim.id,
+      );
+      if (escortedIdx >= 0) {
+        const escorted = prisoners[escortedIdx];
+        if (killerSide !== 'creep' && killerSide === escorted.originalSide) {
+          prisoners = prisoners.filter((_, idx) => idx !== escortedIdx);
+          const spawnCoord = findSpawnHexNearSideCastle(
+            state,
+            escorted.originalSide,
+            units,
+            victim.position,
+          );
+          if (spawnCoord) {
+            const restored = restoreUnitFromPrisoner(
+              escorted,
+              `${escorted.originalSide}-rescued-${nextUnitSeq++}`,
+              spawnCoord,
+            );
+            units.push(restored);
+            logs.push(
+              `🔓 ${killerName} 截殺押送使者「${victim.name}」，成功解救戰俘「${escorted.unitSnapshot.name}」歸隊（50% HP）！`,
+            );
+          }
+        } else if (killerSide !== 'creep') {
+          const transferred: PrisonerRecord = {
+            ...escorted,
+            captorSide: killerSide,
+          };
+          delete (transferred as { escortedByEnvoyId?: string }).escortedByEnvoyId;
+          prisoners = prisoners.map((p, idx) =>
+            idx === escortedIdx ? transferred : p,
+          );
+          logs.push(
+            `⛓️ ${killerName} 截殺押送使者「${victim.name}」，劫走戰俘「${escorted.unitSnapshot.name}」！`,
+          );
+        } else {
+          // 被野怪擊殺：押送俘虜退回原關押國牢中
+          const returned: PrisonerRecord = { ...escorted };
+          delete (returned as { escortedByEnvoyId?: string }).escortedByEnvoyId;
+          prisoners = prisoners.map((p, idx) =>
+            idx === escortedIdx ? returned : p,
+          );
+        }
+      }
+      continue;
+    }
+
+    // 一般兵種／傭兵被擊殺時 25% 機率轉為戰俘（排除召喚物、英雄、野怪）
+    if (
+      !victim.summonerId &&
+      !victim.isHero &&
+      victim.faction !== 'creep' &&
+      killerSide !== 'creep' &&
+      victim.faction !== killerSide
+    ) {
+      if (rng.next() < PRISONER_CAPTURE_CHANCE_NORMAL) {
+        const record = createPrisonerRecordFromUnit(
+          victim,
+          killerSide,
+          state.turn,
+          nextUnitSeq++,
+        );
+        prisoners.push(record);
+        logs.push(
+          `⛓️ ${killerName} 俘獲了 ${getSideLabel(state, victim.faction)} 的「${victim.name}」（Lv${victim.level}，贖金 ${record.ransomCost}G）！`,
+        );
+      }
+    }
+  }
+
+  // 滅國接管戰俘檢查：若有參戰勢力經此戰鬥後全滅（無存活單位）
+  for (const prevSide of aliveSidesBeforeAttack) {
+    const stillAlive = units.some((u) => u.faction === prevSide && u.hp > 0);
+    if (stillAlive) continue;
+
+    // 尋找給予最後一擊的佔領方
+    const conquerorEvent = killEvents.find(
+      (ev) => ev.victim.faction === prevSide && ev.killerSide !== 'creep',
+    );
+    const conquerorSide: PlayableFactionId | null =
+      conquerorEvent && conquerorEvent.killerSide !== 'creep'
+        ? conquerorEvent.killerSide
+        : null;
+
+    const remainingPrisoners: PrisonerRecord[] = [];
+    for (const p of prisoners) {
+      // 1. 所有原屬滅亡勢力的戰俘移除
+      if (p.originalSide === prevSide) {
+        logs.push(
+          `🏚️ ${getSideLabel(state, prevSide)} 滅亡，原屬該國的戰俘「${p.unitSnapshot.name}」四散離去。`,
+        );
+        continue;
+      }
+
+      // 2. 滅亡勢力關押中的戰俘
+      if (p.captorSide === prevSide) {
+        if (conquerorSide && p.originalSide === conquerorSide) {
+          // 屬佔領方本國的戰俘直接解救歸隊（50% HP 於佔領方主堡旁生成，不受人口上限阻擋）
+          const spawnCoord = findSpawnHexNearSideCastle(
+            state,
+            conquerorSide,
+            units,
+            conquerorEvent?.victim.position,
+          );
+          if (spawnCoord) {
+            const rescued = restoreUnitFromPrisoner(
+              p,
+              `${conquerorSide}-rescued-${nextUnitSeq++}`,
+              spawnCoord,
+            );
+            units.push(rescued);
+            logs.push(
+              `🔓 攻滅 ${getSideLabel(state, prevSide)}！我方戰俘「${p.unitSnapshot.name}」獲救歸隊（50% HP）！`,
+            );
+          }
+          continue;
+        }
+        if (conquerorSide) {
+          // 屬其他存活勢力的戰俘，關押權轉移給佔領方
+          const transferred: PrisonerRecord = {
+            ...p,
+            captorSide: conquerorSide,
+          };
+          delete (transferred as { escortedByEnvoyId?: string }).escortedByEnvoyId;
+          remainingPrisoners.push(transferred);
+          logs.push(
+            `⛓️ ${getSideLabel(state, conquerorSide)} 攻滅 ${getSideLabel(state, prevSide)}，接管了原屬 ${getSideLabel(state, p.originalSide)} 的戰俘「${p.unitSnapshot.name}」！`,
+          );
+          continue;
+        }
+      }
+
+      remainingPrisoners.push(p);
+    }
+    prisoners = remainingPrisoners;
+  }
+
+  return { units, gold, prisoners, nextUnitSeq, logs };
+}
+
+/**
+ * 檢查場上潛行使者是否已抵達目標勢力主堡相鄰 1 格內，可執行外交任務。
+ */
+export function canCompleteEnvoyMission(
+  state: GameState,
+  envoy: GameUnit,
+): boolean {
+  if (
+    !envoy.isEnvoy ||
+    envoy.hp <= 0 ||
+    !envoy.envoyMission ||
+    envoy.faction !== state.activeFaction
+  ) {
+    return false;
+  }
+  const targetCastles = getOwnedCastleCoords(state, envoy.envoyMission.targetSide);
+  return targetCastles.some((c) => hexDistance(envoy.position, c) <= 1);
+}
+
+/**
+ * 派遣具備潛行能力的實體外交使者（佔 0 人口，每勢力場上上限 2 名，派遣費 10G）。
+ */
+export function dispatchEnvoy(
+  state: GameState,
+  mySide: PlayableFactionId,
+  mission: EnvoyMission,
+): DispatchEnvoyResult {
+  if (state.winner !== null) {
+    return { state, envoy: null, error: '對戰已結束，無法派遣使者。' };
+  }
+  if (mission.targetSide === mySide) {
+    return { state, envoy: null, error: '目標勢力不可為己方勢力。' };
+  }
+
+  const targetAlive = state.units.some(
+    (u) => u.faction === mission.targetSide && u.hp > 0,
+  );
+  const targetCastles = getOwnedCastleCoords(state, mission.targetSide);
+  if (!targetAlive || targetCastles.length === 0) {
+    return { state, envoy: null, error: '目標勢力已滅亡或沒有主堡，無法派遣使者。' };
+  }
+
+  const activeEnvoys = state.units.filter(
+    (u) => u.faction === mySide && u.hp > 0 && u.isEnvoy,
+  ).length;
+  if (activeEnvoys >= MAX_ACTIVE_ENVOYS_PER_SIDE) {
+    return {
+      state,
+      envoy: null,
+      error: `場上使者已達上限（最多 ${MAX_ACTIVE_ENVOYS_PER_SIDE} 名）。`,
+    };
+  }
+
+  const prisoners = state.prisoners ?? [];
+  let totalCost = ENVOY_DISPATCH_COST;
+  let carriedGold: number | undefined;
+  let escortPrisonerId: string | undefined;
+
+  if (mission.type === 'ransom') {
+    const targetPrisoner = prisoners.find(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.originalSide === mySide &&
+        p.captorSide === mission.targetSide &&
+        !p.escortedByEnvoyId,
+    );
+    if (!targetPrisoner) {
+      return { state, envoy: null, error: '找不到可贖回的己方戰俘。' };
+    }
+    carriedGold = targetPrisoner.ransomCost;
+    totalCost += carriedGold;
+  } else if (mission.type === 'goodwill') {
+    const captive = prisoners.find(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === mission.targetSide &&
+        !p.escortedByEnvoyId,
+    );
+    if (!captive) {
+      return { state, envoy: null, error: '找不到可無償歸還的目標勢力戰俘。' };
+    }
+    escortPrisonerId = captive.id;
+  } else if (mission.type === 'demand') {
+    const captive = prisoners.find(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === mission.targetSide &&
+        !p.escortedByEnvoyId,
+    );
+    if (!captive) {
+      return { state, envoy: null, error: '找不到可索取贖金的目標勢力戰俘。' };
+    }
+  } else if (mission.type === 'exchange') {
+    const ourCaptive = prisoners.find(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === mission.targetSide &&
+        !p.escortedByEnvoyId,
+    );
+    const theirCaptive = prisoners.find(
+      (p) =>
+        p.id === mission.requestedPrisonerId &&
+        p.captorSide === mission.targetSide &&
+        p.originalSide === mySide &&
+        !p.escortedByEnvoyId,
+    );
+    if (!ourCaptive || !theirCaptive) {
+      return { state, envoy: null, error: '換俘任務必須同時指定雙方各 1 名可用戰俘。' };
+    }
+    escortPrisonerId = ourCaptive.id;
+  }
+
+  const currentGold = state.gold[mySide] ?? 0;
+  if (currentGold < totalCost) {
+    return {
+      state,
+      envoy: null,
+      error: `金幣不足（需要 ${totalCost}G，目前僅有 ${currentGold}G）。`,
+    };
+  }
+
+  const spawnCoord = findSpawnHexNearSideCastle(state, mySide, state.units);
+  if (!spawnCoord) {
+    return { state, envoy: null, error: '己方主堡周圍沒有空地可派出使者。' };
+  }
+
+  const myPreset = FACTION_PRESETS[state.factions[mySide]];
+  const envoyId = `${mySide}-envoy-${state.nextUnitSeq}`;
+  const finalMission: EnvoyMission = {
+    ...mission,
+    ...(carriedGold !== undefined ? { goldAmount: carriedGold } : {}),
+  };
+  const envoyUnit: GameUnit = {
+    id: envoyId,
+    typeId: ENVOY_TEMPLATE_ID,
+    name: `${RACES[myPreset.raceId].name}潛行密使`,
+    faction: mySide,
+    race: myPreset.raceId,
+    isEnvoy: true,
+    stealth: true,
+    abilities: ['skirmisher'],
+    level: 1,
+    alignment: myPreset.alignment,
+    position: spawnCoord,
+    maxMoves: 6,
+    movesLeft: 6,
+    hp: 14,
+    maxHp: 14,
+    xp: 0,
+    maxXp: BASE_MAX_XP,
+    hasMoved: false,
+    hasAttacked: false,
+    poisoned: false,
+    slowed: false,
+    weapons: [
+      {
+        id: 'envoy-dagger',
+        name: '護身短匕',
+        range: 'melee',
+        type: 'pierce',
+        damage: 2,
+        strikes: 1,
+      },
+    ],
+    envoyMission: finalMission,
+  };
+
+  const nextPrisoners = escortPrisonerId
+    ? prisoners.map((p) =>
+        p.id === escortPrisonerId ? { ...p, escortedByEnvoyId: envoyId } : p,
+      )
+    : prisoners;
+
+  const missionLabels: Readonly<Record<EnvoyMissionType, string>> = {
+    ransom: `贖回戰俘（隨身攜帶 ${carriedGold ?? 0}G）`,
+    goodwill: '無償歸還戰俘以降低仇恨',
+    demand: '索取戰俘贖金',
+    exchange: '雙方交換戰俘',
+  };
+
+  const nextState = recalculateStealthDetection(
+    refreshFogForState({
+      ...state,
+      units: [...state.units, envoyUnit],
+      prisoners: nextPrisoners,
+      gold: {
+        ...state.gold,
+        [mySide]: currentGold - totalCost,
+      },
+      nextUnitSeq: state.nextUnitSeq + 1,
+      log: appendLog(
+        state.log,
+        `🕶️ ${getSideLabel(state, mySide)} 花費 ${totalCost}G 派遣潛行使者前往 ${getSideLabel(state, mission.targetSide)}（任務：${missionLabels[mission.type]}）！`,
+      ),
+    }),
+  );
+
+  const syncedEnvoy =
+    nextState.units.find((u) => u.id === envoyId) ?? envoyUnit;
+
+  return {
+    state: nextState,
+    envoy: syncedEnvoy,
+  };
+}
+
+/**
+ * 使者抵達目標主堡相鄰 1 格內後執行外交任務並移除該使者。
+ */
+export function completeEnvoyMission(
+  state: GameState,
+  envoyId: string,
+): CompleteEnvoyMissionResult {
+  if (state.winner !== null) {
+    return { state, ok: false, accepted: false, error: '對戰已結束。' };
+  }
+
+  const envoy = state.units.find((u) => u.id === envoyId);
+  if (!envoy || !envoy.isEnvoy || envoy.hp <= 0 || !envoy.envoyMission) {
+    return { state, ok: false, accepted: false, error: '找不到有效的任務使者。' };
+  }
+  if (envoy.faction !== state.activeFaction) {
+    return { state, ok: false, accepted: false, error: '目前並非該使者所屬勢力的回合。' };
+  }
+  if (!canCompleteEnvoyMission(state, envoy)) {
+    return {
+      state,
+      ok: false,
+      accepted: false,
+      error: '使者必須移動至目標勢力主堡相鄰 1 格內才能呈遞國書。',
+    };
+  }
+
+  const mySide = envoy.faction as PlayableFactionId;
+  const mission = envoy.envoyMission;
+  const targetSide = mission.targetSide;
+  const myRace = FACTION_PRESETS[state.factions[mySide]].raceId;
+  const targetRace = FACTION_PRESETS[state.factions[targetSide]].raceId;
+
+  let nextUnits = state.units.filter((u) => u.id !== envoy.id);
+  let nextPrisoners: PrisonerRecord[] = [...(state.prisoners ?? [])];
+  const nextGold: Record<PlayableFactionId, number> = { ...state.gold };
+  let nextRacialHatred = state.racialHatred;
+  let nextUnitSeq = state.nextUnitSeq;
+  let accepted = true;
+  let message = '';
+
+  if (mission.type === 'ransom') {
+    const pIdx = nextPrisoners.findIndex(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.originalSide === mySide &&
+        p.captorSide === targetSide,
+    );
+    if (pIdx < 0) {
+      return { state, ok: false, accepted: false, error: '目標戰俘已不在對方關押名單中。' };
+    }
+    const prisoner = nextPrisoners[pIdx];
+    const payGold = mission.goldAmount ?? prisoner.ransomCost;
+    nextGold[targetSide] = (nextGold[targetSide] ?? 0) + payGold;
+    nextPrisoners = nextPrisoners.filter((_, i) => i !== pIdx);
+
+    const spawnCoord = findSpawnHexNearSideCastle(state, mySide, nextUnits);
+    if (spawnCoord) {
+      nextUnits = [
+        ...nextUnits,
+        restoreUnitFromPrisoner(
+          prisoner,
+          `${mySide}-ransomed-${nextUnitSeq++}`,
+          spawnCoord,
+        ),
+      ];
+    }
+    message = `🤝 使者完成贖回！交付 ${payGold}G 給 ${getSideLabel(state, targetSide)}，戰俘「${prisoner.unitSnapshot.name}」已於我方主堡旁歸隊（50% HP）！`;
+  } else if (mission.type === 'goodwill') {
+    const pIdx = nextPrisoners.findIndex(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === targetSide,
+    );
+    if (pIdx < 0) {
+      return { state, ok: false, accepted: false, error: '押送之戰俘已不在關押名單中。' };
+    }
+    const prisoner = nextPrisoners[pIdx];
+    nextPrisoners = nextPrisoners.filter((_, i) => i !== pIdx);
+
+    const spawnCoord = findSpawnHexNearSideCastle(state, targetSide, nextUnits);
+    if (spawnCoord) {
+      nextUnits = [
+        ...nextUnits,
+        restoreUnitFromPrisoner(
+          prisoner,
+          `${targetSide}-returned-${nextUnitSeq++}`,
+          spawnCoord,
+        ),
+      ];
+    }
+
+    const friendlinessGain = 15 + prisoner.unitSnapshot.level * 3;
+    const adjusted = adjustRacialFriendliness(
+      nextRacialHatred,
+      myRace,
+      targetRace,
+      friendlinessGain,
+      true,
+    );
+    nextRacialHatred = adjusted.map;
+    message = `🕊️ 使者無償歸還戰俘「${prisoner.unitSnapshot.name}」給 ${getSideLabel(state, targetSide)}，降低仇恨／提升友好度 +${friendlinessGain}（目前 ${adjusted.nextValue}）！`;
+  } else if (mission.type === 'demand') {
+    const pIdx = nextPrisoners.findIndex(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === targetSide,
+    );
+    if (pIdx < 0) {
+      return { state, ok: false, accepted: false, error: '指定戰俘已不在我方關押名單中。' };
+    }
+    const prisoner = nextPrisoners[pIdx];
+    const friendliness = getRacialFriendliness(myRace, targetRace, nextRacialHatred);
+    const targetGold = nextGold[targetSide] ?? 0;
+
+    if (targetGold >= prisoner.ransomCost && friendliness > -100) {
+      nextGold[targetSide] = targetGold - prisoner.ransomCost;
+      nextGold[mySide] = (nextGold[mySide] ?? 0) + prisoner.ransomCost;
+      nextPrisoners = nextPrisoners.filter((_, i) => i !== pIdx);
+
+      const spawnCoord = findSpawnHexNearSideCastle(state, targetSide, nextUnits);
+      if (spawnCoord) {
+        nextUnits = [
+          ...nextUnits,
+          restoreUnitFromPrisoner(
+            prisoner,
+            `${targetSide}-redeemed-${nextUnitSeq++}`,
+            spawnCoord,
+          ),
+        ];
+      }
+      accepted = true;
+      message = `💰 ${getSideLabel(state, targetSide)} 接受贖金要求！支付 ${prisoner.ransomCost}G 贖回「${prisoner.unitSnapshot.name}」。`;
+    } else {
+      accepted = false;
+      nextPrisoners = nextPrisoners.map((p, i) => {
+        if (i !== pIdx) return p;
+        const cleaned = { ...p } as PrisonerRecord & { escortedByEnvoyId?: string };
+        delete cleaned.escortedByEnvoyId;
+        return cleaned;
+      });
+      message = `🚫 ${getSideLabel(state, targetSide)} 拒絕支付 ${prisoner.ransomCost}G 贖金（金幣不足或處於世仇狀態），戰俘「${prisoner.unitSnapshot.name}」仍由我方關押。`;
+    }
+  } else if (mission.type === 'exchange') {
+    const ourIdx = nextPrisoners.findIndex(
+      (p) =>
+        p.id === mission.prisonerId &&
+        p.captorSide === mySide &&
+        p.originalSide === targetSide,
+    );
+    const theirIdx = nextPrisoners.findIndex(
+      (p) =>
+        p.id === mission.requestedPrisonerId &&
+        p.captorSide === targetSide &&
+        p.originalSide === mySide,
+    );
+    if (ourIdx < 0 || theirIdx < 0) {
+      return { state, ok: false, accepted: false, error: '雙方指定交換的戰俘狀態已變更。' };
+    }
+    const ourCaptive = nextPrisoners[ourIdx];
+    const theirCaptive = nextPrisoners[theirIdx];
+
+    if (ourCaptive.ransomCost >= theirCaptive.ransomCost * 0.8) {
+      nextPrisoners = nextPrisoners.filter(
+        (p) => p.id !== ourCaptive.id && p.id !== theirCaptive.id,
+      );
+      const targetSpawn = findSpawnHexNearSideCastle(state, targetSide, nextUnits);
+      if (targetSpawn) {
+        nextUnits = [
+          ...nextUnits,
+          restoreUnitFromPrisoner(
+            ourCaptive,
+            `${targetSide}-exchanged-${nextUnitSeq++}`,
+            targetSpawn,
+          ),
+        ];
+      }
+      const mySpawn = findSpawnHexNearSideCastle(state, mySide, nextUnits);
+      if (mySpawn) {
+        nextUnits = [
+          ...nextUnits,
+          restoreUnitFromPrisoner(
+            theirCaptive,
+            `${mySide}-exchanged-${nextUnitSeq++}`,
+            mySpawn,
+          ),
+        ];
+      }
+      accepted = true;
+      message = `🤝 雙方換俘成交！以「${ourCaptive.unitSnapshot.name}」換回我方「${theirCaptive.unitSnapshot.name}」，雙方戰俘各自於主堡旁歸隊（50% HP）！`;
+    } else {
+      accepted = false;
+      nextPrisoners = nextPrisoners.map((p) => {
+        if (p.id !== ourCaptive.id) return p;
+        const cleaned = { ...p } as PrisonerRecord & { escortedByEnvoyId?: string };
+        delete cleaned.escortedByEnvoyId;
+        return cleaned;
+      });
+      message = `🚫 ${getSideLabel(state, targetSide)} 認為價值不對等而拒絕換俘（「${ourCaptive.unitSnapshot.name}」退回我方牢中）。`;
+    }
+  }
+
+  const finalState = recalculateStealthDetection(
+    refreshFogForState({
+      ...state,
+      units: nextUnits,
+      prisoners: nextPrisoners,
+      gold: nextGold,
+      ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+      nextUnitSeq,
+      log: appendLog(state.log, message),
+    }),
+  );
+
+  return {
+    state: finalState,
+    ok: true,
+    accepted,
+    message,
   };
 }

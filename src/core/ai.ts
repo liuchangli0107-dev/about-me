@@ -25,12 +25,14 @@ import {
   attackBuilding,
   attackUnit,
   canPromoteUnit,
+  canRecruitUnitByPopulation,
   canSubjugateCreep,
   computeReachableForUnit,
   endTurn,
   getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getBuildingHp,
+  getBuildingUpgradeInfo,
   getCaravanTradeOptions,
   getEffectiveMercenaryCost,
   getEffectiveRecruitCost,
@@ -43,17 +45,22 @@ import {
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
   getShrineBonus,
+  getSidePopulationCap,
+  getSidePopulationUsed,
+  getUnitPopulationCost,
   getUnitPromotionOptions,
   hasNonAggressionTreaty,
   hasParentRaceAffinity,
   hireMercenary,
   isSiegeableBuilding,
+  isUnitVisibleToSides,
   mediateWithCastle,
   moveUnit,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
   subjugateCreep,
   tradeWithCastle,
+  upgradeBuilding,
   type GameState,
   type GameUnit,
 } from './state';
@@ -356,6 +363,7 @@ export function chooseBestUnitAction(
     (u) =>
       u.faction !== unit.faction &&
       u.hp > 0 &&
+      isUnitVisibleToSides(state, u, [state.activeFaction]) &&
       !hasNonAggressionTreaty(state, unit.faction, u.faction) &&
       canAiAttackTarget(unit.race, u.race, state.racialHatred),
   );
@@ -679,13 +687,45 @@ export function stepAiRecruit(state: GameState): AiStepResult {
     } else if (tpl.isHero && hasAliveRacialHero) {
       return false;
     }
-    return getEffectiveRecruitCost(id, factionRaceId) <= gold;
+    return (
+      getEffectiveRecruitCost(id, factionRaceId) <= gold &&
+      canRecruitUnitByPopulation(state, faction, tpl)
+    );
   });
   if (affordable.length === 0) {
+    // 若因人口已滿或不足無法招募，優先嘗試用金幣升級現有建築（城堡／村莊／城鎮）以提升人口上限
+    if (getSidePopulationUsed(state, faction) >= getSidePopulationCap(state, faction)) {
+      const buildingCoords: OffsetCoord[] = [];
+      for (const [key, owner] of Object.entries(state.castleOwners)) {
+        if (owner === faction) {
+          const [c, r] = key.split(',');
+          buildingCoords.push({ col: Number(c), row: Number(r) });
+        }
+      }
+      for (const [key, owner] of Object.entries(state.villageOwners)) {
+        if (owner === faction) {
+          const [c, r] = key.split(',');
+          buildingCoords.push({ col: Number(c), row: Number(r) });
+        }
+      }
+      for (const coord of buildingCoords) {
+        const upg = getBuildingUpgradeInfo(state, coord, faction);
+        if (upg && gold >= upg.cost) {
+          const res = upgradeBuilding(state, coord);
+          if (res.upgraded) {
+            return { state: res.state, action: null };
+          }
+        }
+      }
+    }
     return { state, action: null };
   }
 
-  // Pick the affordable unit type with the lowest current count (with affinity hybrid hero bonus)
+  // Pick the affordable unit type with the lowest current count (preferring lower pop cost when tight)
+  const remainingPop = Math.max(
+    0,
+    getSidePopulationCap(state, faction) - getSidePopulationUsed(state, faction),
+  );
   const counts = new Map<string, number>();
   for (const u of state.units) {
     if (u.faction === faction) {
@@ -693,9 +733,16 @@ export function stepAiRecruit(state: GameState): AiStepResult {
     }
   }
   const chosenType = [...affordable].sort((a, b) => {
+    const aPopPenalty =
+      remainingPop <= 2 ? getUnitPopulationCost(UNIT_TEMPLATES[a]) * 0.25 : 0;
+    const bPopPenalty =
+      remainingPop <= 2 ? getUnitPopulationCost(UNIT_TEMPLATES[b]) * 0.25 : 0;
     const aPriority = hasParentRaceAffinity(UNIT_TEMPLATES[a], factionRaceId) ? -0.5 : 0;
     const bPriority = hasParentRaceAffinity(UNIT_TEMPLATES[b], factionRaceId) ? -0.5 : 0;
-    return (counts.get(a) ?? 0) + aPriority - ((counts.get(b) ?? 0) + bPriority);
+    return (
+      (counts.get(a) ?? 0) + aPriority + aPopPenalty -
+      ((counts.get(b) ?? 0) + bPriority + bPopPenalty)
+    );
   })[0];
 
   // Pick the empty castle hex closest to enemies
@@ -782,7 +829,8 @@ export function stepAiHireMercenary(state: GameState): AiStepResult {
       (tpl) =>
         Boolean(tpl) &&
         getEffectiveMercenaryCost(tpl.typeId, isOwned, hatred) <= gold &&
-        income.netIncome - (tpl.upkeepPerTurn ?? 0) >= 2,
+        income.netIncome - (tpl.upkeepPerTurn ?? 0) >= 2 &&
+        canRecruitUnitByPopulation(state, faction, tpl),
     );
     if (candidates.length === 0) continue;
 
