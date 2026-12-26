@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DnsController;
 use App\Http\Controllers\Api\LocalDnsQuotaController;
 use App\Http\Controllers\Api\RemoteDnsQuotaController;
+use App\Http\Controllers\Api\WesnothRoomController;
 use App\Http\Controllers\Api\WesnothSaveController;
 use Illuminate\Support\Facades\Route;
 
@@ -25,6 +26,18 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [WesnothSaveController::class, 'index']);
         Route::put('/{slot}', [WesnothSaveController::class, 'upsert']);
         Route::delete('/{slot}', [WesnothSaveController::class, 'destroy']);
+    });
+
+    // 魔獸六角戰棋多電腦連線房間 API（需 can_access_wesnoth 權限）
+    Route::prefix('wesnoth/rooms')->group(function () {
+        Route::get('/', [WesnothRoomController::class, 'index']);
+        Route::post('/', [WesnothRoomController::class, 'store']);
+        Route::get('/{code}', [WesnothRoomController::class, 'show']);
+        Route::patch('/{code}/seats', [WesnothRoomController::class, 'updateSeats']);
+        Route::post('/{code}/start', [WesnothRoomController::class, 'start']);
+        Route::get('/{code}/poll', [WesnothRoomController::class, 'poll']);
+        Route::post('/{code}/sync', [WesnothRoomController::class, 'sync']);
+        Route::delete('/{code}', [WesnothRoomController::class, 'destroy']);
     });
 
     // 管理後台 API（內部驗證 role === 'admin'）

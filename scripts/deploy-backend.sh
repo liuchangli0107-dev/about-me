@@ -45,7 +45,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 GCLOUD_BIN="$(command -v gcloud || true)"
-PHP_BIN="$(command -v php || true)"
+if [[ -x "/opt/homebrew/opt/php@8.3/bin/php" ]]; then
+  PHP_BIN="/opt/homebrew/opt/php@8.3/bin/php"
+elif [[ -x "/usr/local/opt/php@8.3/bin/php" ]]; then
+  PHP_BIN="/usr/local/opt/php@8.3/bin/php"
+else
+  PHP_BIN="$(command -v php || true)"
+fi
 
 if [[ -z "${GCLOUD_BIN}" ]]; then
   echo "❌ 找不到 gcloud CLI，請先安裝 Google Cloud SDK" >&2
@@ -72,8 +78,8 @@ fi
 if [[ "${SKIP_TESTS}" == "0" ]]; then
   if [[ -n "${PHP_BIN}" ]]; then
     echo ""
-    echo "【步驟 1/3】執行後端測試 (php artisan test)..."
-    (cd "${API_DIR}" && "${PHP_BIN}" artisan test)
+    echo "【步驟 1/3】執行後端測試 (${PHP_BIN} artisan test)..."
+    (cd "${API_DIR}" && "${PHP_BIN}" -d error_reporting="E_ALL & ~E_DEPRECATED" artisan test)
   else
     echo "⚠️ 找不到本機 php，略過 php artisan test"
   fi

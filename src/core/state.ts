@@ -5663,9 +5663,12 @@ export function attackUnit(
       if (lostForThis.length === 0) {
         return u;
       }
-      const nextCooldowns: Record<string, number> = {
-        ...(u.companionCooldowns ?? {}),
-      };
+      const nextCooldowns: Record<string, number> = {};
+      for (const [k, v] of Object.entries(u.companionCooldowns ?? {})) {
+        if (typeof v === 'number') {
+          nextCooldowns[k] = v;
+        }
+      }
       for (const fc of lostForThis) {
         nextCooldowns[fc.key] = REXXAR_COMPANION_COOLDOWN_TURNS;
         newLogs.push(
@@ -5947,7 +5950,7 @@ export function endTurn(state: GameState): GameState {
     if (u.companionCooldowns) {
       const decremented: Record<string, number> = {};
       for (const [k, v] of Object.entries(u.companionCooldowns)) {
-        if (v > 1) {
+        if (typeof v === 'number' && v > 1) {
           decremented[k] = v - 1;
         }
       }
@@ -5956,9 +5959,10 @@ export function endTurn(state: GameState): GameState {
       }
     }
 
-    const { companionCooldowns: _oldCd, ...unitRest } = u;
+    const unitRest = { ...u } as GameUnit & { companionCooldowns?: unknown };
+    delete unitRest.companionCooldowns;
     return {
-      ...unitRest,
+      ...(unitRest as GameUnit),
       ...(nextCompanionCooldowns ? { companionCooldowns: nextCompanionCooldowns } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,

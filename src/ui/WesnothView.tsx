@@ -161,6 +161,15 @@ import {
   saveToSlot,
   type SaveSlotId,
 } from '../utils/wesnothSaveStorage';
+import {
+  RoomConflictError,
+  buildSideControlFromSeats,
+  getRoom,
+  parseRoomStatePayload,
+  pollRoom,
+  syncRoom,
+  type WesnothRoomDetail,
+} from '../utils/wesnothRoomApi';
 import AdvancementModal from './AdvancementModal';
 import BattleStatsPanel from './BattleStatsPanel';
 import CombatModal from './CombatModal';
@@ -168,6 +177,7 @@ import FactionSetupModal from './FactionSetupModal';
 import InspectInfoCard, { type InspectedTarget } from './InspectInfoCard';
 import MapEditorModal from './MapEditorModal';
 import MercenaryCampModal from './MercenaryCampModal';
+import MultiplayerLobbyModal from './MultiplayerLobbyModal';
 import RecruitModal from './RecruitModal';
 import SaveLoadModal from './SaveLoadModal';
 import UnitCodexModal from './UnitCodexModal';
@@ -217,6 +227,15 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [showCodexModal, setShowCodexModal] = useState<boolean>(false);
   const [showMapEditorModal, setShowMapEditorModal] = useState<boolean>(false);
+  const [showMultiplayerModal, setShowMultiplayerModal] = useState<boolean>(false);
+  const [multiplayerModalMode, setMultiplayerModalMode] = useState<'lobby' | 'seats'>('lobby');
+  const [activeRoom, setActiveRoom] = useState<WesnothRoomDetail | null>(null);
+  const [roomSyncStatus, setRoomSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'conflict' | 'error'
+  >('idle');
+  const [aiTakeoverTurnKey, setAiTakeoverTurnKey] = useState<string | null>(null);
+  const activeRoomRef = useRef<WesnothRoomDetail | null>(null);
+  const isSyncingRoomRef = useRef<boolean>(false);
   const [showGameMenu, setShowGameMenu] = useState<boolean>(false);
   const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
@@ -255,8 +274,32 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   );
   const gameState = history.present;
   const undoAvailable = canUndo(history);
-  const isAiTurn =
-    sideControl[gameState.activeFaction] === 'ai' && gameState.winner === null;
+  const isMultiplayer = Boolean(activeRoom && activeRoom.status === 'playing');
+  const isRoomHost = Boolean(activeRoom && user && activeRoom.hostUserId === user.id);
+  const activeRoomSeat = activeRoom
+    ? (activeRoom.seats[gameState.activeFaction] ?? null)
+    : null;
+  const isCurrentSideAi = isMultiplayer
+    ? activeRoomSeat?.type !== 'human' || activeRoomSeat.userId === null
+    : sideControl[gameState.activeFaction] === 'ai';
+  const isAiTurn = isCurrentSideAi && gameState.winner === null;
+  const isMyMultiplayerTurn = Boolean(
+    isMultiplayer &&
+      !isCurrentSideAi &&
+      user &&
+      activeRoomSeat?.userId === user.id,
+  );
+  const isMultiplayerSyncing = roomSyncStatus === 'syncing';
+  const currentTurnKey = `${gameState.turn}:${gameState.activeFaction}`;
+  const isManualAiTakeover = Boolean(
+    isMultiplayer && isAiTurn && !isRoomHost && aiTakeoverTurnKey === currentTurnKey,
+  );
+  const isInteractionLocked = isMultiplayer
+    ? !isMyMultiplayerTurn || isMultiplayerSyncing || gameState.winner !== null
+    : isAiTurn;
+  const shouldRunAiLocally = isMultiplayer
+    ? isAiTurn && (isRoomHost || isManualAiTakeover) && !isMultiplayerSyncing
+    : isAiTurn;
   const pendingAdvancement = gameState.pendingAdvancement ?? null;
   const pendingAdvancementUnit = pendingAdvancement
     ? (gameState.units.find((u) => u.id === pendingAdvancement.unitId) ?? null)
@@ -264,7 +307,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const showAdvancementModal = Boolean(
     pendingAdvancement &&
       pendingAdvancementUnit &&
-      sideControl[pendingAdvancement.faction] === 'manual',
+      (isMultiplayer
+        ? activeRoom?.seats[pendingAdvancement.faction]?.type === 'human' &&
+          activeRoom?.seats[pendingAdvancement.faction]?.userId === user?.id
+        : sideControl[pendingAdvancement.faction] === 'manual'),
   );
   const aiProcessedRef = useRef<Set<string>>(new Set());
   const aiPromotedTurnRef = useRef<string>('');
@@ -312,7 +358,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   const reachableResult = useMemo(() => {
     if (
-      isAiTurn ||
+      isInteractionLocked ||
       gameState.winner !== null ||
       !selectedUnit ||
       selectedUnit.faction !== gameState.activeFaction ||
@@ -321,12 +367,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       return null;
     }
     return computeReachableForUnit(gameState, selectedUnit);
-  }, [isAiTurn, gameState, selectedUnit]);
+  }, [isInteractionLocked, gameState, selectedUnit]);
 
   const siegeableBuildingKeys = useMemo(() => {
     const keys = new Set<string>();
     if (
-      isAiTurn ||
+      isInteractionLocked ||
       gameState.winner !== null ||
       !selectedUnit ||
       selectedUnit.faction !== gameState.activeFaction ||
@@ -340,12 +386,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       }
     }
     return keys;
-  }, [isAiTurn, gameState, selectedUnit]);
+  }, [isInteractionLocked, gameState, selectedUnit]);
 
   const attackableUnitIds = useMemo(() => {
     const ids = new Set<string>();
     if (
-      isAiTurn ||
+      isInteractionLocked ||
       gameState.winner !== null ||
       !selectedUnit ||
       selectedUnit.faction !== gameState.activeFaction ||
@@ -368,14 +414,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       }
     }
     return ids;
-  }, [isAiTurn, gameState, selectedUnit]);
+  }, [isInteractionLocked, gameState, selectedUnit]);
 
   const availableCastles = useMemo(() => {
-    if (isAiTurn || gameState.winner !== null) {
+    if (isInteractionLocked || gameState.winner !== null) {
       return [];
     }
     return getRecruitableCastleHexes(gameState, gameState.activeFaction);
-  }, [isAiTurn, gameState]);
+  }, [isInteractionLocked, gameState]);
 
   const activeGold = gameState.gold[gameState.activeFaction];
   const activeIncome = useMemo(
@@ -383,7 +429,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     [gameState],
   );
   const canRecruitNow =
-    !isAiTurn &&
+    !isInteractionLocked &&
     gameState.winner === null &&
     availableCastles.length > 0 &&
     activeGold >= getMinRecruitCost(gameState, gameState.activeFaction);
@@ -411,8 +457,215 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     setShowFactionModal(false);
     setShowSaveModal(false);
     setShowCodexModal(false);
+    setShowMultiplayerModal(false);
+    activeRoomRef.current = null;
+    setActiveRoom(null);
+    setRoomSyncStatus('idle');
     void logout();
   }, [logout]);
+
+  const applyRoomDetail = useCallback(
+    (room: WesnothRoomDetail, applyState: boolean) => {
+      const mergedRoom: WesnothRoomDetail = {
+        ...room,
+        eligibleUsers:
+          room.eligibleUsers.length > 0
+            ? room.eligibleUsers
+            : (activeRoomRef.current?.eligibleUsers ?? []),
+      };
+      activeRoomRef.current = mergedRoom;
+      setActiveRoom(mergedRoom);
+      setSideControl(buildSideControlFromSeats(mergedRoom.seats));
+
+      if (applyState && mergedRoom.stateJson) {
+        const payload = parseRoomStatePayload(mergedRoom.stateJson);
+        if (payload) {
+          aiProcessedRef.current.clear();
+          setHistory(createHistoryState(payload.state));
+          setPendingCombat(null);
+          setRecruitCastle(null);
+          setActiveMercCamp(null);
+          setSelectedBuildingCoord(null);
+          setPromotingUnitId(null);
+          setAiTakeoverTurnKey(null);
+          const seat = mergedRoom.seats[payload.state.activeFaction];
+          const canControl = Boolean(
+            user && seat?.type === 'human' && seat.userId === user.id,
+          );
+          const firstActive = payload.state.units.find(
+            (u) => u.faction === payload.state.activeFaction,
+          );
+          setSelectedUnitId(canControl ? (firstActive?.id ?? null) : null);
+        }
+      }
+      setRoomSyncStatus('synced');
+    },
+    [user],
+  );
+
+  const handleEnterMultiplayerRoom = useCallback(
+    (room: WesnothRoomDetail) => {
+      setCameraView(DEFAULT_CAMERA_VIEW);
+      applyRoomDetail(room, true);
+      setShowMultiplayerModal(false);
+      setSaveNotice(`🌐 已進入多人房間 ${room.code}（${room.name}）`);
+    },
+    [applyRoomDetail],
+  );
+
+  const handleMultiplayerRoomUpdated = useCallback(
+    (room: WesnothRoomDetail) => {
+      if (activeRoomRef.current?.code === room.code) {
+        applyRoomDetail(room, false);
+      }
+    },
+    [applyRoomDetail],
+  );
+
+  const handleLeaveMultiplayerRoom = useCallback(() => {
+    activeRoomRef.current = null;
+    isSyncingRoomRef.current = false;
+    setActiveRoom(null);
+    setRoomSyncStatus('idle');
+    setPendingCombat(null);
+    setRecruitCastle(null);
+    setActiveMercCamp(null);
+    setSelectedBuildingCoord(null);
+    setPromotingUnitId(null);
+    setAiTakeoverTurnKey(null);
+    setSideControl({ ...DEFAULT_SIDE_CONTROL });
+    setSaveNotice('已離開多人連線房間，切換回單機模式');
+  }, []);
+
+  const commitMultiplayerTurn = useCallback(
+    async (nextState: typeof gameState) => {
+      const room = activeRoomRef.current;
+      if (!room || !token || isSyncingRoomRef.current) {
+        return;
+      }
+      isSyncingRoomRef.current = true;
+      setRoomSyncStatus('syncing');
+      try {
+        const seatSideControl = buildSideControlFromSeats(room.seats);
+        const payload = createSavePayload(
+          nextState,
+          seatSideControl,
+          `多人房間 ${room.code} · 第 ${nextState.turn} 回合`,
+        );
+        const stateJson = JSON.stringify(payload);
+        const updated = await syncRoom(token, room.code, {
+          stateJson,
+          currentSide: nextState.activeFaction,
+          expectedVersion: room.stateVersion,
+          winner: nextState.winner,
+          status: nextState.winner ? 'finished' : 'playing',
+        });
+        const mergedRoom: WesnothRoomDetail = {
+          ...updated,
+          stateJson: updated.stateJson ?? stateJson,
+          eligibleUsers:
+            updated.eligibleUsers.length > 0
+              ? updated.eligibleUsers
+              : room.eligibleUsers,
+        };
+        activeRoomRef.current = mergedRoom;
+        setActiveRoom(mergedRoom);
+        setSideControl(buildSideControlFromSeats(mergedRoom.seats));
+        setHistory(createHistoryState(nextState));
+        const nextSeat = mergedRoom.seats[nextState.activeFaction];
+        const stillMine = Boolean(
+          user && nextSeat?.type === 'human' && nextSeat.userId === user.id,
+        );
+        const firstNext = nextState.units.find(
+          (u) => u.faction === nextState.activeFaction,
+        );
+        setSelectedUnitId(stillMine ? (firstNext?.id ?? null) : null);
+        setAiTakeoverTurnKey(null);
+        setRoomSyncStatus('synced');
+      } catch (err) {
+        if (err instanceof RoomConflictError) {
+          setRoomSyncStatus('conflict');
+          setSaveNotice('⚠️ 房間狀態版本衝突（409），正在重新拉取最新戰局...');
+          try {
+            const latest = await getRoom(token, room.code);
+            applyRoomDetail(latest, true);
+            setSaveNotice('⚠️ 偵測到版本衝突（409），已自動重新同步最新戰局！');
+          } catch (reloadErr) {
+            setRoomSyncStatus('error');
+            setSaveNotice(
+              reloadErr instanceof Error
+                ? `⚠️ 重新拉取房間狀態失敗：${reloadErr.message}`
+                : '⚠️ 重新拉取房間狀態失敗',
+            );
+          }
+        } else {
+          setRoomSyncStatus('error');
+          setSaveNotice(
+            err instanceof Error
+              ? `⚠️ 同步戰局失敗：${err.message}`
+              : '⚠️ 同步戰局失敗',
+          );
+        }
+      } finally {
+        isSyncingRoomRef.current = false;
+      }
+    },
+    [token, user, applyRoomDetail],
+  );
+
+  // 3-second polling while in an active multiplayer room (clears interval on leave or unmount)
+  const activeRoomCode = activeRoom?.code ?? null;
+  const activeRoomStatus = activeRoom?.status ?? null;
+  useEffect(() => {
+    if (!isUnlocked || !token || !activeRoomCode || activeRoomStatus !== 'playing') {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const current = activeRoomRef.current;
+      if (!current || current.code !== activeRoomCode || isSyncingRoomRef.current) {
+        return;
+      }
+      void pollRoom(token, activeRoomCode, current.stateVersion)
+        .then(async (res) => {
+          if (!activeRoomRef.current || activeRoomRef.current.code !== activeRoomCode) {
+            return;
+          }
+          if (!res.changed) {
+            setRoomSyncStatus((prev) => (prev === 'error' ? 'synced' : prev));
+            return;
+          }
+          const latestRoom: WesnothRoomDetail = res.room
+            ? res.room
+            : res.stateJson
+              ? {
+                  ...current,
+                  status: res.status ?? current.status,
+                  currentSide: res.currentSide ?? current.currentSide,
+                  stateVersion: res.stateVersion,
+                  seats: res.seats ?? current.seats,
+                  stateJson: res.stateJson,
+                  winner: res.winner ?? current.winner,
+                }
+              : await getRoom(token, activeRoomCode);
+          if (!activeRoomRef.current || activeRoomRef.current.code !== activeRoomCode) {
+            return;
+          }
+          const shouldApplyState = Boolean(
+            latestRoom.stateJson &&
+              (latestRoom.stateVersion > current.stateVersion ||
+                latestRoom.stateJson !== current.stateJson),
+          );
+          applyRoomDetail(latestRoom, shouldApplyState);
+        })
+        .catch(() => {
+          setRoomSyncStatus('error');
+        });
+    }, 3000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isUnlocked, token, activeRoomCode, activeRoomStatus, applyRoomDetail]);
 
   const handleSetSideControl = (side: PlayableFactionId, mode: SideControlMode) => {
     aiProcessedRef.current.clear();
@@ -435,7 +688,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   };
 
   const handleSubjugateCreep = (targetCreepId: string) => {
-    if (!selectedUnit || isAiTurn || gameState.winner !== null) {
+    if (!selectedUnit || isInteractionLocked || gameState.winner !== null) {
       return;
     }
     const res = subjugateCreep(gameState, selectedUnit.id, targetCreepId);
@@ -718,6 +971,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   };
 
   const handleUndo = useCallback(() => {
+    if (isInteractionLocked) {
+      return;
+    }
     aiProcessedRef.current.clear();
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -743,9 +999,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       });
       return reverted;
     });
-  }, []);
+  }, [isInteractionLocked]);
 
   const handleSelectAdvancement = (targetTypeId: string) => {
+    if (isInteractionLocked) {
+      return;
+    }
     const unitId = promotingUnitId ?? pendingAdvancement?.unitId ?? null;
     if (!unitId) {
       return;
@@ -758,15 +1017,19 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   };
 
   const handleEndTurn = () => {
-    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
+    if (gameState.winner !== null || isInteractionLocked || pendingAdvancement !== null) {
       return;
     }
     playSoundEffect('turnEnd', soundEnabled);
     aiProcessedRef.current.clear();
     const next = endTurn(gameState);
-    setHistory((prev) => commitState(prev, next));
     setPendingCombat(null);
     setRecruitCastle(null);
+    if (isMultiplayer) {
+      void commitMultiplayerTurn(next);
+      return;
+    }
+    setHistory((prev) => commitState(prev, next));
     const firstActive = next.units.find((u) => u.faction === next.activeFaction);
     setSelectedUnitId(
       sideControl[next.activeFaction] === 'ai' ? null : (firstActive?.id ?? null),
@@ -775,12 +1038,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   // Auto-resolve pending Lv2 advancement when the promoting unit belongs to an AI side
   useEffect(() => {
-    if (
-      !isUnlocked ||
-      !pendingAdvancement ||
-      !pendingAdvancementUnit ||
-      sideControl[pendingAdvancement.faction] !== 'ai'
-    ) {
+    if (!isUnlocked || !pendingAdvancement || !pendingAdvancementUnit) {
+      return;
+    }
+    const isAdvancementAi = isMultiplayer
+      ? activeRoom?.seats[pendingAdvancement.faction]?.type !== 'human'
+      : sideControl[pendingAdvancement.faction] === 'ai';
+    if (!isAdvancementAi || (isMultiplayer && !isRoomHost && !isManualAiTakeover)) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -798,7 +1062,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       }
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [isUnlocked, pendingAdvancement, pendingAdvancementUnit, sideControl, gameState]);
+  }, [
+    isUnlocked,
+    pendingAdvancement,
+    pendingAdvancementUnit,
+    isMultiplayer,
+    isRoomHost,
+    isManualAiTakeover,
+    activeRoom,
+    sideControl,
+    gameState,
+  ]);
 
   const kickAnimationLoop = useCallback(() => {
     if (animRafRef.current !== null) {
@@ -893,15 +1167,16 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   }, []);
 
   // Step-by-step automated AI turn playback for whichever active side is set to AI
-  // (pauses cleanly while Save/Load, Faction, Codex, Map Editor, or manual Advancement modal is open)
+  // In multiplayer, only the room host runs AI turns locally and syncs the result on endTurn.
   useEffect(() => {
     if (
       !isUnlocked ||
-      !isAiTurn ||
+      !shouldRunAiLocally ||
       showSaveModal ||
       showFactionModal ||
       showCodexModal ||
       showMapEditorModal ||
+      showMultiplayerModal ||
       activeMercCamp !== null ||
       pendingAdvancement !== null
     ) {
@@ -1001,6 +1276,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
         }
         aiProcessedRef.current.clear();
         const nextState = endTurn(gameState);
+        if (isMultiplayer) {
+          void commitMultiplayerTurn(nextState);
+          return;
+        }
         setHistory((prev) => ({
           past: prev.past,
           present: nextState,
@@ -1019,11 +1298,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return () => window.clearTimeout(timer);
   }, [
     isUnlocked,
-    isAiTurn,
+    shouldRunAiLocally,
+    isMultiplayer,
     showSaveModal,
     showFactionModal,
     showCodexModal,
     showMapEditorModal,
+    showMultiplayerModal,
     activeMercCamp,
     pendingAdvancement,
     gameState,
@@ -1033,11 +1314,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     pushMoveTween,
     pushAttackLunge,
     pushFloatingText,
+    commitMultiplayerTurn,
   ]);
 
-  // Auto-save progress to localStorage & member cloud after player actions (never clobber fresh untouched turn 1)
+  // Auto-save progress to localStorage & member cloud after player actions (disabled in multiplayer)
   useEffect(() => {
-    if (!isUnlocked || isAiTurn || history.past.length === 0) {
+    if (!isUnlocked || isMultiplayer || isAiTurn || history.past.length === 0) {
       return;
     }
     const localPayload = saveToSlot('autosave', gameState, sideControl);
@@ -1055,7 +1337,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
         });
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [isUnlocked, isAiTurn, history.past.length, gameState, sideControl, token]);
+  }, [isUnlocked, isMultiplayer, isAiTurn, history.past.length, gameState, sideControl, token]);
 
   // Auto-dismiss save/load status notice
   useEffect(() => {
@@ -1068,10 +1350,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   const accessibleMercCamps = useMemo(
     () =>
-      gameState.winner === null && !isAiTurn
+      gameState.winner === null && !isInteractionLocked
         ? getAccessibleMercCamps(gameState, gameState.activeFaction)
         : [],
-    [gameState, isAiTurn],
+    [gameState, isInteractionLocked],
   );
 
   const accessibleMercCampKeys = useMemo(
@@ -1081,10 +1363,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   const accessibleGoblinCaravanCastles = useMemo(
     () =>
-      gameState.winner === null && !isAiTurn
+      gameState.winner === null && !isInteractionLocked
         ? getAccessibleGoblinCaravanCastles(gameState, gameState.activeFaction)
         : [],
-    [gameState, isAiTurn],
+    [gameState, isInteractionLocked],
   );
 
   const goblinCaravanCastleKeys = useMemo(
@@ -1110,18 +1392,48 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return ids;
   }, [gameState]);
 
+  const rexxarPillData = useMemo(() => {
+    if (
+      !selectedUnit ||
+      isInteractionLocked ||
+      gameState.winner !== null ||
+      selectedUnit.faction !== gameState.activeFaction ||
+      (selectedUnit.typeId !== 'hero-hybrid-rexxar' && !selectedUnit.summonerId)
+    ) {
+      return null;
+    }
+    const rexxarUnit =
+      selectedUnit.typeId === 'hero-hybrid-rexxar'
+        ? selectedUnit
+        : gameState.units.find(
+            (u) => u.id === selectedUnit.summonerId && u.hp > 0,
+          );
+    if (!rexxarUnit) return null;
+    const activeCompanions = gameState.units.filter(
+      (u) => u.summonerId === rexxarUnit.id && u.hp > 0,
+    );
+    const cooldowns = rexxarUnit.companionCooldowns ?? {};
+    const readyCount = REXXAR_COMPANIONS.filter(
+      (c) => (cooldowns[c.key] ?? 0) <= 0,
+    ).length;
+    const cdEntries = REXXAR_COMPANIONS.filter(
+      (c) => (cooldowns[c.key] ?? 0) > 0,
+    );
+    return { rexxarUnit, activeCompanions, cooldowns, readyCount, cdEntries };
+  }, [selectedUnit, isInteractionLocked, gameState.winner, gameState.activeFaction, gameState.units]);
+
   const selectedCaravanTradeOptions = useMemo(() => {
     if (
       !selectedUnit ||
       !selectedUnit.isCaravan ||
       selectedUnit.hasAttacked ||
-      isAiTurn ||
+      isInteractionLocked ||
       gameState.winner !== null
     ) {
       return [];
     }
     return getCaravanTradeOptions(gameState, selectedUnit);
-  }, [gameState, selectedUnit, isAiTurn]);
+  }, [gameState, selectedUnit, isInteractionLocked]);
 
   const centerCameraOnCoord = useCallback(
     (coord: OffsetCoord) => {
@@ -1155,7 +1467,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   );
 
   const handleSelectNextReadyUnit = useCallback(() => {
-    if (isAiTurn || gameState.winner !== null || readyUnits.length === 0) {
+    if (isInteractionLocked || gameState.winner !== null || readyUnits.length === 0) {
       return;
     }
     const currIdx = readyUnits.findIndex((u) => u.id === selectedUnitId);
@@ -1166,11 +1478,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       setInspectedTarget({ kind: 'unit', unitId: nextUnit.id });
       centerCameraOnCoord(nextUnit.position);
     }
-  }, [isAiTurn, gameState.winner, readyUnits, selectedUnitId, centerCameraOnCoord]);
+  }, [isInteractionLocked, gameState.winner, readyUnits, selectedUnitId, centerCameraOnCoord]);
 
   const handleWaitSelectedUnit = useCallback(() => {
     if (
-      isAiTurn ||
+      isInteractionLocked ||
       gameState.winner !== null ||
       !selectedUnit ||
       selectedUnit.faction !== gameState.activeFaction ||
@@ -1187,19 +1499,20 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       );
       setSelectedUnitId(remaining[0]?.id ?? null);
     }
-  }, [isAiTurn, gameState, selectedUnit, pushFloatingText]);
+  }, [isInteractionLocked, gameState, selectedUnit, pushFloatingText]);
 
   // Keyboard shortcuts: Cmd/Ctrl+Z undo, Tab/N next ready unit, Space wait selected unit
   useEffect(() => {
     if (
       !isUnlocked ||
-      isAiTurn ||
+      isInteractionLocked ||
       pendingCombat !== null ||
       recruitCastle !== null ||
       showFactionModal ||
       showSaveModal ||
       showCodexModal ||
       showMapEditorModal ||
+      showMultiplayerModal ||
       activeMercCamp !== null ||
       showAdvancementModal
     ) {
@@ -1232,13 +1545,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isUnlocked,
-    isAiTurn,
+    isInteractionLocked,
     pendingCombat,
     recruitCastle,
     showFactionModal,
     showSaveModal,
     showCodexModal,
     showMapEditorModal,
+    showMultiplayerModal,
     activeMercCamp,
     showAdvancementModal,
     handleUndo,
@@ -1301,18 +1615,56 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   }, [isUnlocked]);
 
   const fogViewerFaction: PlayableFactionId = useMemo(() => {
+    if (isMultiplayer && activeRoom && user) {
+      if (isMyMultiplayerTurn) {
+        return gameState.activeFaction;
+      }
+      const sides = getActiveSides(gameState);
+      const mySeatSide = sides.find(
+        (s) =>
+          activeRoom.seats[s]?.type === 'human' &&
+          activeRoom.seats[s]?.userId === user.id,
+      );
+      if (mySeatSide) {
+        return mySeatSide;
+      }
+    }
     if (sideControl[gameState.activeFaction] === 'manual') {
       return gameState.activeFaction;
     }
     const sides = getActiveSides(gameState);
     const firstManual = sides.find((s) => sideControl[s] === 'manual');
     return firstManual ?? gameState.activeFaction;
-  }, [gameState, sideControl]);
+  }, [isMultiplayer, activeRoom, user, isMyMultiplayerTurn, gameState, sideControl]);
 
-  const fogView = useMemo(
-    () => getFactionFogView(gameState, fogViewerFaction),
-    [gameState, fogViewerFaction],
-  );
+  const fogView = useMemo(() => {
+    if (isMultiplayer && activeRoom && user && gameState.fogOfWar) {
+      const mySides = getActiveSides(gameState).filter(
+        (s) =>
+          activeRoom.seats[s]?.type === 'human' &&
+          activeRoom.seats[s]?.userId === user.id,
+      );
+      if (mySides.length > 1) {
+        const mergedVisible = new Set<string>();
+        const mergedExplored = new Set<string>();
+        for (const side of mySides) {
+          const view = getFactionFogView(gameState, side);
+          for (const key of view.visibleHexes) mergedVisible.add(key);
+          for (const key of view.exploredHexes) mergedExplored.add(key);
+        }
+        const baseView = getFactionFogView(gameState, mySides[0]);
+        return {
+          ...baseView,
+          visibleHexes: mergedVisible,
+          exploredHexes: mergedExplored,
+        };
+      }
+      if (mySides.length === 1) {
+        return getFactionFogView(gameState, mySides[0]);
+      }
+    }
+    return getFactionFogView(gameState, fogViewerFaction);
+  }, [isMultiplayer, activeRoom, user, gameState, fogViewerFaction]);
 
   const hoveredVisibleUnit = useMemo(() => {
     if (!hoveredHex) return null;
@@ -1694,8 +2046,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       (u) => hexEquals(u.position, picked) && isUnitVisibleUnderFog(fogView, u),
     );
 
-    // During AI turns, game over, or advancement prompt: still allow read-only click inspection
-    if (gameState.winner !== null || isAiTurn || pendingAdvancement !== null) {
+    // During AI turns, opponent turns in multiplayer, game over, or advancement prompt: allow read-only click inspection
+    if (gameState.winner !== null || isInteractionLocked || pendingAdvancement !== null) {
       if (clickedUnit) {
         playSoundEffect('select', soundEnabled);
         setInspectedTarget({ kind: 'unit', unitId: clickedUnit.id });
@@ -2323,21 +2675,41 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-3.5">
         {/* TOP HUD BAR: Left Menu | Center Compact Status Bar | Right Zoom + Terrain Tooltip */}
         <div className="flex items-start justify-between gap-2">
-          {/* Top-Left: Collapsible Game Menu */}
+          {/* Top-Left: Collapsible Game Menu + Multiplayer Button */}
           <div className="pointer-events-auto relative">
-            <button
-              type="button"
-              onClick={() => setShowGameMenu((v) => !v)}
-              aria-expanded={showGameMenu}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
-                showGameMenu
-                  ? 'bg-sky-600/90 text-white border-sky-400'
-                  : 'bg-slate-900/85 hover:bg-slate-800/95 text-slate-100 border-slate-700/90'
-              }`}
-            >
-              <span>☰</span>
-              <span className="hidden sm:inline">選單</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowGameMenu((v) => !v)}
+                aria-expanded={showGameMenu}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
+                  showGameMenu
+                    ? 'bg-sky-600/90 text-white border-sky-400'
+                    : 'bg-slate-900/85 hover:bg-slate-800/95 text-slate-100 border-slate-700/90'
+                }`}
+              >
+                <span>☰</span>
+                <span className="hidden sm:inline">選單</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiplayerModalMode(activeRoom && isRoomHost ? 'seats' : 'lobby');
+                  setShowMultiplayerModal(true);
+                  setShowGameMenu(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
+                  activeRoom
+                    ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-400'
+                    : 'bg-indigo-600/85 hover:bg-indigo-500 text-white border-indigo-400/80'
+                }`}
+              >
+                <span>🌐</span>
+                <span className="hidden sm:inline">
+                  {activeRoom ? `房間 ${activeRoom.code}` : '多人連線'}
+                </span>
+              </button>
+            </div>
 
             {showGameMenu && (
               <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700/90 shadow-2xl backdrop-blur-md p-3 space-y-3 text-xs">
@@ -2512,6 +2884,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   <button
                     type="button"
                     onClick={() => {
+                      setMultiplayerModalMode('lobby');
+                      setShowMultiplayerModal(true);
+                      setShowGameMenu(false);
+                    }}
+                    className="col-span-2 px-2.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/45 font-bold text-left"
+                  >
+                    🌐 多人連線大廳{activeRoom ? `（房號 ${activeRoom.code}）` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setFactionDraft({ ...gameState.factions });
                       setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
                       setPlayerCountDraft(currentPlayerCount);
@@ -2669,6 +3052,79 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               <span className="text-slate-400 text-[11px]">📊</span>
             </button>
 
+            {/* Multiplayer Active Room HUD Banner */}
+            {activeRoom && (
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/92 border border-sky-500/55 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 font-mono font-extrabold text-amber-200 tracking-wider">
+                  🌐 {activeRoom.code}
+                </span>
+                <span
+                  className={`font-semibold ${
+                    roomSyncStatus === 'syncing'
+                      ? 'text-amber-300'
+                      : roomSyncStatus === 'error' || roomSyncStatus === 'conflict'
+                        ? 'text-rose-300'
+                        : 'text-emerald-300'
+                  }`}
+                >
+                  {roomSyncStatus === 'syncing'
+                    ? '⟳ 同步中...'
+                    : roomSyncStatus === 'conflict'
+                      ? '⚠️ 版本衝突重載'
+                      : roomSyncStatus === 'error'
+                        ? '⚠️ 同步異常'
+                        : `● 已同步 v${activeRoom.stateVersion}`}
+                </span>
+                <span className="text-slate-600">|</span>
+                <span className="font-bold text-slate-100">
+                  輪到：{FACTION_SHORT_LABELS[gameState.activeFaction]}（
+                  {isCurrentSideAi
+                    ? isRoomHost
+                      ? '🤖 AI · 房主執行'
+                      : isManualAiTakeover
+                        ? '🤖 AI · 代為推進中'
+                        : '⏳ 等待房主執行 AI 回合…'
+                    : isMyMultiplayerTurn
+                      ? '✨ 你的回合'
+                      : `👤 ${activeRoomSeat?.userName || activeRoomSeat?.username || '其他玩家'}`}
+                  ）
+                </span>
+                {isMultiplayer && isAiTurn && !isRoomHost && !isManualAiTakeover && (
+                  <button
+                    type="button"
+                    disabled={isMultiplayerSyncing}
+                    onClick={() => {
+                      aiProcessedRef.current.clear();
+                      setAiTakeoverTurnKey(currentTurnKey);
+                      setSaveNotice('🤖 已啟用備援代跑，正在推進目前 AI 回合...');
+                    }}
+                    className="px-2.5 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold shadow-sm"
+                  >
+                    🤖 代為推進 AI 回合
+                  </button>
+                )}
+                {isRoomHost && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMultiplayerModalMode('seats');
+                      setShowMultiplayerModal(true);
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border border-sky-400/45 font-bold"
+                  >
+                    ⚙️ 座位設定
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLeaveMultiplayerRoom}
+                  className="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold"
+                >
+                  離開房間
+                </button>
+              </div>
+            )}
+
             {/* Compact Contextual Floating Banners (Only shown when active) */}
             {saveNotice && (
               <div className="px-3 py-1.5 rounded-xl bg-teal-950/90 border border-teal-400/50 text-xs font-semibold text-teal-200 shadow-lg backdrop-blur-md flex items-center gap-2">
@@ -2701,7 +3157,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
             {/* Selected Building Quick Upgrade Pill */}
             {selectedBuildingCoord &&
-              !isAiTurn &&
+              !isInteractionLocked &&
               gameState.winner === null &&
               (() => {
                 const upg = getBuildingUpgradeInfo(
@@ -2750,7 +3206,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               })()}
 
             {/* Goblin Caravan Commission / Kodo Trade / Wild Creep Subjugation Compact Floating Actions */}
-            {!isAiTurn &&
+            {!isInteractionLocked &&
               gameState.winner === null &&
               accessibleGoblinCaravanCastles.length > 0 && (
                 <div className="px-3 py-1.5 rounded-xl bg-orange-950/90 border border-orange-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
@@ -2770,7 +3226,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               )}
 
             {selectedUnit &&
-              !isAiTurn &&
+              !isInteractionLocked &&
               gameState.winner === null &&
               selectedUnit.isEnvoy &&
               !selectedUnit.hasAttacked && (
@@ -2927,7 +3383,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               )}
 
             {selectedUnit &&
-              !isAiTurn &&
+              !isInteractionLocked &&
               gameState.winner === null &&
               selectedUnit.isCaravan &&
               !selectedUnit.hasAttacked && (
@@ -2988,72 +3444,54 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               )}
 
             {/* Rexxar Beastmaster Split / Immediate Merge Floating Pill */}
-            {selectedUnit &&
-              !isAiTurn &&
-              gameState.winner === null &&
-              selectedUnit.faction === gameState.activeFaction &&
-              (selectedUnit.typeId === 'hero-hybrid-rexxar' ||
-                Boolean(selectedUnit.summonerId)) &&
-              (() => {
-                const rexxarUnit =
-                  selectedUnit.typeId === 'hero-hybrid-rexxar'
-                    ? selectedUnit
-                    : gameState.units.find(
-                        (u) => u.id === selectedUnit.summonerId && u.hp > 0,
-                      );
-                if (!rexxarUnit) return null;
-                const activeCompanions = gameState.units.filter(
-                  (u) => u.summonerId === rexxarUnit.id && u.hp > 0,
-                );
-                const cooldowns = rexxarUnit.companionCooldowns ?? {};
-                const readyCount = REXXAR_COMPANIONS.filter(
-                  (c) => (cooldowns[c.key] ?? 0) <= 0,
-                ).length;
-                const cdEntries = REXXAR_COMPANIONS.filter(
-                  (c) => (cooldowns[c.key] ?? 0) > 0,
-                );
-                return (
-                  <div className="px-3 py-1.5 rounded-xl bg-cyan-950/92 border border-cyan-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-cyan-200 font-bold">
-                      🐾 獸王分身（Lv{rexxarUnit.level}）
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-cyan-500/40 font-mono text-[11px] text-amber-200">
-                      {activeCompanions.length > 0
-                        ? `在場 ${activeCompanions.length}/${REXXAR_COMPANIONS.length}`
-                        : `可派出 ${readyCount}/${REXXAR_COMPANIONS.length}`}
-                    </span>
-                    {cdEntries.map((c) => (
-                      <span
-                        key={`rexxar-cd-${c.key}`}
-                        className="px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-400/45 font-mono text-[11px] text-rose-200"
-                      >
-                        ⏳ {c.name} CD {cooldowns[c.key]}
-                      </span>
-                    ))}
-                    {activeCompanions.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => handleRecallRexxarCompanions(rexxarUnit.id)}
-                        className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm"
-                      >
-                        🔄 立即合體（{activeCompanions.length} 隻）
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={rexxarUnit.hasAttacked || readyCount === 0}
-                        onClick={() => handleSplitRexxarCompanions(rexxarUnit.id)}
-                        className="px-2.5 py-1 rounded-lg font-bold bg-cyan-400 hover:bg-cyan-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm"
-                      >
-                        🐾 派出夥伴（{readyCount}/{REXXAR_COMPANIONS.length}）
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
+            {rexxarPillData && (
+              <div className="px-3 py-1.5 rounded-xl bg-cyan-950/92 border border-cyan-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-cyan-200 font-bold">
+                  🐾 獸王分身（Lv{rexxarPillData.rexxarUnit.level}）
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-cyan-500/40 font-mono text-[11px] text-amber-200">
+                  {rexxarPillData.activeCompanions.length > 0
+                    ? `在場 ${rexxarPillData.activeCompanions.length}/${REXXAR_COMPANIONS.length}`
+                    : `可派出 ${rexxarPillData.readyCount}/${REXXAR_COMPANIONS.length}`}
+                </span>
+                {rexxarPillData.cdEntries.map((c) => (
+                  <span
+                    key={`rexxar-cd-${c.key}`}
+                    className="px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-400/45 font-mono text-[11px] text-rose-200"
+                  >
+                    ⏳ {c.name} CD {rexxarPillData.cooldowns[c.key]}
+                  </span>
+                ))}
+                {rexxarPillData.activeCompanions.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRecallRexxarCompanions(rexxarPillData.rexxarUnit.id)
+                    }
+                    className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm"
+                  >
+                    🔄 立即合體（{rexxarPillData.activeCompanions.length} 隻）
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={
+                      rexxarPillData.rexxarUnit.hasAttacked ||
+                      rexxarPillData.readyCount === 0
+                    }
+                    onClick={() =>
+                      handleSplitRexxarCompanions(rexxarPillData.rexxarUnit.id)
+                    }
+                    className="px-2.5 py-1 rounded-lg font-bold bg-cyan-400 hover:bg-cyan-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm"
+                  >
+                    🐾 派出夥伴（{rexxarPillData.readyCount}/{REXXAR_COMPANIONS.length}）
+                  </button>
+                )}
+              </div>
+            )}
 
             {selectedUnit &&
-              !isAiTurn &&
+              !isInteractionLocked &&
               gameState.winner === null &&
               !selectedUnit.hasAttacked &&
               (() => {
@@ -3302,7 +3740,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   </div>
 
                   {/* Contextual Unit Quick Actions (Wait / Lv5 Promotion) */}
-                  {!isAiTurn &&
+                  {!isInteractionLocked &&
                     gameState.winner === null &&
                     selectedUnit.faction === gameState.activeFaction && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -3359,7 +3797,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   🏰 召喚
                 </button>
               )}
-              {accessibleMercCamps.length > 0 && !isAiTurn && gameState.winner === null && (
+              {accessibleMercCamps.length > 0 && !isInteractionLocked && gameState.winner === null && (
                 <button
                   type="button"
                   onClick={() => setActiveMercCamp(accessibleMercCamps[0])}
@@ -3372,7 +3810,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               <button
                 type="button"
                 onClick={handleUndo}
-                disabled={!undoAvailable || isAiTurn}
+                disabled={!undoAvailable || isInteractionLocked}
                 title="撤銷上一步（Cmd/Ctrl + Z）"
                 className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-amber-200 border border-slate-700/90 shadow-lg backdrop-blur-md transition-colors"
               >
@@ -3381,7 +3819,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               <button
                 type="button"
                 onClick={handleSelectNextReadyUnit}
-                disabled={isAiTurn || gameState.winner !== null || readyUnits.length === 0}
+                disabled={isInteractionLocked || gameState.winner !== null || readyUnits.length === 0}
                 title="跳選下一個待命單位並聚焦鏡頭（Tab / N）"
                 className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-sky-200 border border-sky-500/45 shadow-lg backdrop-blur-md transition-colors"
               >
@@ -3396,14 +3834,20 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             <button
               type="button"
               onClick={handleEndTurn}
-              disabled={gameState.winner !== null || isAiTurn}
+              disabled={gameState.winner !== null || isInteractionLocked}
               className="px-6 py-3 rounded-2xl text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all"
             >
-              {isAiTurn
-                ? '🤖 AI 行動中...'
-                : readyUnits.length > 0
-                  ? `結束回合（尚有 ${readyUnits.length} 單位）`
-                  : '✓ 結束回合'}
+              {isMultiplayerSyncing
+                ? '⟳ 同步戰局中...'
+                : isAiTurn
+                  ? isMultiplayer && !isRoomHost && !isManualAiTakeover
+                    ? '⏳ 等待房主執行 AI 回合…'
+                    : '🤖 AI 行動中...'
+                  : isMultiplayer && !isMyMultiplayerTurn
+                    ? '⏳ 等待對手回合...'
+                    : readyUnits.length > 0
+                      ? `結束回合（尚有 ${readyUnits.length} 單位）`
+                      : '✓ 結束回合'}
             </button>
           </div>
         </div>
@@ -3422,7 +3866,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           <InspectInfoCard
             state={gameState}
             target={inspectedTarget}
-            isAiTurn={isAiTurn}
+            isAiTurn={isInteractionLocked}
             canRecruitAtCoord={
               inspectedTarget.kind === 'building' &&
               recruitableCastleKeys.has(hexKey(inspectedTarget.coord))
@@ -3497,7 +3941,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                 <BattleStatsPanel
                   state={gameState}
                   selectedUnitId={selectedUnitId}
-                  isAiTurn={isAiTurn}
+                  isAiTurn={isInteractionLocked}
                   fogView={fogView}
                   recruitableCastleKeys={recruitableCastleKeys}
                   onSelectUnit={(unitId) => {
@@ -3753,6 +4197,19 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           initialPlayerCount={currentPlayerCount}
           onPlayCustomMap={handlePlayCustomMap}
           onClose={() => setShowMapEditorModal(false)}
+        />
+      )}
+      {/* Multiplayer Lobby & Seat Assignment Modal */}
+      {showMultiplayerModal && token && user && (
+        <MultiplayerLobbyModal
+          token={token}
+          currentUser={user}
+          activeRoom={activeRoom}
+          initialMode={multiplayerModalMode}
+          onEnterRoom={handleEnterMultiplayerRoom}
+          onRoomUpdated={handleMultiplayerRoomUpdated}
+          onLeaveRoom={handleLeaveMultiplayerRoom}
+          onClose={() => setShowMultiplayerModal(false)}
         />
       )}
     </section>
