@@ -42,6 +42,7 @@ import {
   getRaceFavoredTerrains,
   getRacialFriendliness,
   getSwornEnemyRaces,
+  getUnitMoveCost,
   getUnitTerrainDefense,
   isIrreconcilableFeud,
   type FactionPresetId,
@@ -106,6 +107,26 @@ export interface CaravanRouteTarget {
   readonly estimatedGold: number;
 }
 
+export type RexxarCompanionKey = 'misha' | 'huffer' | 'leokk';
+
+export const REXXAR_COMPANION_COOLDOWN_TURNS = 2;
+
+export const REXXAR_COMPANIONS: ReadonlyArray<{
+  readonly key: RexxarCompanionKey;
+  readonly templateId: string;
+  readonly name: string;
+}> = [
+  { key: 'misha', templateId: 'rexxar-misha', name: '米莎戰熊' },
+  { key: 'huffer', templateId: 'rexxar-huffer', name: '霍弗野豬' },
+  { key: 'leokk', templateId: 'rexxar-leokk', name: '雷歐克飛龍' },
+] as const;
+
+export interface RexxarSplitActionResult {
+  readonly state: GameState;
+  readonly spawnedUnits: readonly GameUnit[];
+  readonly error?: string;
+}
+
 export interface GameUnit extends CombatUnit {
   readonly race: RaceId;
   readonly xp: number;
@@ -130,6 +151,9 @@ export interface GameUnit extends CombatUnit {
   readonly stackedSkills?: readonly string[];
   readonly homeLair?: OffsetCoord;
   readonly homeMercCamp?: OffsetCoord;
+  readonly summonerId?: string;
+  readonly companionKey?: RexxarCompanionKey;
+  readonly companionCooldowns?: Readonly<Partial<Record<string, number>>>;
 }
 
 export interface OgreUpgradeSkillDef {
@@ -2209,6 +2233,9 @@ export function createGameUnit(
       | 'slowed'
       | 'homeLair'
       | 'homeMercCamp'
+      | 'summonerId'
+      | 'companionKey'
+      | 'companionCooldowns'
     >
   > = {},
 ): GameUnit {
@@ -2257,6 +2284,11 @@ export function createGameUnit(
     resistances: tpl.resistances,
     ...(overrides.homeLair ? { homeLair: overrides.homeLair } : {}),
     ...(overrides.homeMercCamp ? { homeMercCamp: overrides.homeMercCamp } : {}),
+    ...(overrides.summonerId ? { summonerId: overrides.summonerId } : {}),
+    ...(overrides.companionKey ? { companionKey: overrides.companionKey } : {}),
+    ...(overrides.companionCooldowns
+      ? { companionCooldowns: overrides.companionCooldowns }
+      : {}),
   };
 }
 
@@ -3576,11 +3608,30 @@ export function attackBuilding(
     hasMoved: true,
     hasAttacked: true,
   };
-  const xpRes = applyXpAndLevelUp(updatedBase, gainedXp);
-  if (xpRes.leveledUp) {
-    newLogs.push(
-      `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
-    );
+  let nextUnits: GameUnit[];
+  if (attacker.summonerId) {
+    // 夥伴攻城經驗匯回雷克薩本體
+    nextUnits = state.units.map((u) => {
+      if (u.id === attacker.id) return updatedBase;
+      if (u.id === attacker.summonerId && u.hp > 0) {
+        const summonerXpRes = applyXpAndLevelUp(u, gainedXp);
+        if (summonerXpRes.leveledUp) {
+          newLogs.push(
+            `★ ${summonerXpRes.unit.name} 升至 Lv${summonerXpRes.unit.level}（HP 全滿 ${summonerXpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+          );
+        }
+        return summonerXpRes.unit;
+      }
+      return u;
+    });
+  } else {
+    const xpRes = applyXpAndLevelUp(updatedBase, gainedXp);
+    if (xpRes.leveledUp) {
+      newLogs.push(
+        `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+      );
+    }
+    nextUnits = state.units.map((u) => (u.id === attacker.id ? xpRes.unit : u));
   }
 
   if (breached) {
@@ -3604,7 +3655,6 @@ export function attackBuilding(
     );
   }
 
-  const nextUnits = state.units.map((u) => (u.id === attacker.id ? xpRes.unit : u));
   const pendingAdvancement =
     state.winner === null ? findNextPendingAdvancement() : null;
 
@@ -3623,21 +3673,30 @@ export function attackBuilding(
     newLogs.push(...retaliation.logs);
   }
 
-  return {
-    state: {
-      ...state,
-      units: nextUnits,
-      buildingHp: {
-        ...(state.buildingHp ?? {}),
-        [key]: remainingHp,
-      },
-      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
-      ...(retaliation.racialHatred ? { racialHatred: retaliation.racialHatred } : {}),
-      ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
-      pendingAdvancement,
-      rngSeed: (state.rngSeed + 1) >>> 0,
-      log: appendLog(state.log, ...newLogs),
+  let nextState: GameState = {
+    ...state,
+    units: nextUnits,
+    buildingHp: {
+      ...(state.buildingHp ?? {}),
+      [key]: remainingHp,
     },
+    ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+    ...(retaliation.racialHatred ? { racialHatred: retaliation.racialHatred } : {}),
+    ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
+    pendingAdvancement,
+    rngSeed: (state.rngSeed + 1) >>> 0,
+    log: appendLog(state.log, ...newLogs),
+  };
+
+  const affectedRexxarId =
+    attacker.summonerId ??
+    (attacker.typeId === 'hero-hybrid-rexxar' ? attacker.id : undefined);
+  if (affectedRexxarId) {
+    nextState = autoMergeRexxarIfOutOfCombat(nextState, affectedRexxarId);
+  }
+
+  return {
+    state: nextState,
     attacked: true,
     damageDealt: totalDamage,
     remainingHp,
@@ -4660,6 +4719,247 @@ export function recruitCaravanAtGoblinCastle(
   };
 }
 
+export function splitRexxarCompanions(
+  state: GameState,
+  rexxarId: string,
+): RexxarSplitActionResult {
+  if (state.winner !== null) {
+    return { state, spawnedUnits: [], error: '對局已結束' };
+  }
+  const rexxar = state.units.find((u) => u.id === rexxarId);
+  if (!rexxar || rexxar.hp <= 0 || rexxar.typeId !== 'hero-hybrid-rexxar') {
+    return { state, spawnedUnits: [], error: '找不到存活的雷克薩單位' };
+  }
+  if (rexxar.faction !== state.activeFaction) {
+    return { state, spawnedUnits: [], error: '非雷克薩所屬陣營的行動回合' };
+  }
+  if (rexxar.hasAttacked) {
+    return { state, spawnedUnits: [], error: '雷克薩本回合已完成行動，無法召喚夥伴' };
+  }
+  const alreadySplit = state.units.some(
+    (u) => u.summonerId === rexxar.id && u.hp > 0,
+  );
+  if (alreadySplit) {
+    return { state, spawnedUnits: [], error: '雷克薩的獸王夥伴已在戰場上' };
+  }
+
+  const cooldowns = rexxar.companionCooldowns ?? {};
+  const availableCompanions = REXXAR_COMPANIONS.filter(
+    (c) => (cooldowns[c.key] ?? 0) <= 0,
+  );
+  if (availableCompanions.length === 0) {
+    return { state, spawnedUnits: [], error: '所有獸王夥伴皆在冷卻中' };
+  }
+
+  const occupiedKeys = new Set(
+    state.units.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+  );
+  const blockedBuildingHexes = getBlockedBuildingHexKeys(state, rexxar.faction);
+
+  const candidateCoords: OffsetCoord[] = [];
+  for (
+    let row = Math.max(0, rexxar.position.row - 2);
+    row <= Math.min(state.map.rows - 1, rexxar.position.row + 2);
+    row++
+  ) {
+    for (
+      let col = Math.max(0, rexxar.position.col - 2);
+      col <= Math.min(state.map.cols - 1, rexxar.position.col + 2);
+      col++
+    ) {
+      const coord = { col, row };
+      const dist = hexDistance(rexxar.position, coord);
+      if (dist !== 1 && dist !== 2) {
+        continue;
+      }
+      const key = hexKey(coord);
+      if (occupiedKeys.has(key) || blockedBuildingHexes.has(key)) {
+        continue;
+      }
+      const terrain = getTerrainAt(state.map, coord);
+      if (!terrain || terrain.id === 'lair') {
+        continue;
+      }
+      candidateCoords.push(coord);
+    }
+  }
+  candidateCoords.sort((a, b) => {
+    const da = hexDistance(rexxar.position, a);
+    const db = hexDistance(rexxar.position, b);
+    if (da !== db) return da - db;
+    if (a.row !== b.row) return a.row - b.row;
+    return a.col - b.col;
+  });
+
+  const levelBonus = Math.max(0, rexxar.level - 1);
+  const spawnedUnits: GameUnit[] = [];
+  const usedHexKeys = new Set<string>();
+  let nextSeq = state.nextUnitSeq;
+
+  for (const comp of availableCompanions) {
+    const tpl = UNIT_TEMPLATES[comp.templateId];
+    if (!tpl) {
+      continue;
+    }
+    const chosenCoord = candidateCoords.find((coord) => {
+      const key = hexKey(coord);
+      if (usedHexKeys.has(key)) {
+        return false;
+      }
+      return getUnitMoveCost(state.map, coord, tpl.race, undefined, tpl.flying) < 99;
+    });
+    if (!chosenCoord) {
+      continue;
+    }
+    usedHexKeys.add(hexKey(chosenCoord));
+    const scaledMaxHp = tpl.maxHp + levelBonus * LEVEL_UP_HP_BONUS;
+    const scaledWeapons = tpl.weapons.map((w) => ({
+      ...w,
+      damage: w.damage + levelBonus * LEVEL_UP_DAMAGE_BONUS,
+    }));
+    const companionUnit: GameUnit = {
+      ...createGameUnit(
+        `${rexxar.faction}-companion-${comp.key}-${nextSeq}`,
+        comp.templateId,
+        rexxar.faction,
+        chosenCoord,
+        {
+          alignment: rexxar.alignment,
+          movesLeft: tpl.maxMoves,
+          hasMoved: false,
+          hasAttacked: false,
+          summonerId: rexxar.id,
+          companionKey: comp.key,
+        },
+      ),
+      level: rexxar.level,
+      hp: scaledMaxHp,
+      maxHp: scaledMaxHp,
+      weapons: scaledWeapons,
+      upkeepPerTurn: 0,
+    };
+    spawnedUnits.push(companionUnit);
+    nextSeq++;
+  }
+
+  if (spawnedUnits.length === 0) {
+    return {
+      state,
+      spawnedUnits: [],
+      error: '雷克薩周圍半徑 1～2 格內沒有可供夥伴進駐的空格',
+    };
+  }
+
+  const names = spawnedUnits.map((u) => u.name).join('、');
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, ...spawnedUnits],
+    nextUnitSeq: nextSeq,
+    log: appendLog(
+      state.log,
+      `🐾 ${rexxar.name}（Lv${rexxar.level}）發動【獸王分身】，派出同等級夥伴：${names}！`,
+    ),
+  });
+  return { state: nextState, spawnedUnits };
+}
+
+export function recallRexxarCompanions(
+  state: GameState,
+  rexxarId: string,
+  reason?: string,
+): GameState {
+  const activeCompanions = state.units.filter((u) => u.summonerId === rexxarId);
+  if (activeCompanions.length === 0) {
+    return state;
+  }
+  const rexxar = state.units.find((u) => u.id === rexxarId);
+  const nextUnits = state.units.filter((u) => u.summonerId !== rexxarId);
+  const label = rexxar ? rexxar.name : '雷克薩';
+  const reasonSuffix = reason ? `（${reason}）` : '';
+  return refreshFogForState({
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🐾 ${label} 收回了 ${activeCompanions.length} 隻獸王夥伴，合體回歸單一單位${reasonSuffix}。`,
+    ),
+  });
+}
+
+export function isRexxarPackInCombat(
+  state: GameState,
+  rexxarId: string,
+  radius = 2,
+): boolean {
+  const rexxar = state.units.find((u) => u.id === rexxarId && u.hp > 0);
+  if (!rexxar) {
+    return false;
+  }
+  const packUnits = state.units.filter(
+    (u) => u.hp > 0 && (u.id === rexxarId || u.summonerId === rexxarId),
+  );
+  if (packUnits.length === 0) {
+    return false;
+  }
+  const hostileUnits = state.units.filter(
+    (other) =>
+      other.hp > 0 &&
+      other.faction !== rexxar.faction &&
+      !hasNonAggressionTreaty(state, rexxar.faction, other.faction) &&
+      !(
+        other.faction === 'creep' &&
+        Boolean(other.homeMercCamp) &&
+        hasMercNonAggressionTreaty(state, rexxar.faction)
+      ),
+  );
+  for (const member of packUnits) {
+    for (const enemy of hostileUnits) {
+      if (hexDistance(member.position, enemy.position) <= radius) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function autoMergeRexxarIfOutOfCombat(
+  state: GameState,
+  rexxarId: string | undefined,
+  reason = '脫離戰鬥自動合體',
+): GameState {
+  if (!rexxarId) {
+    return state;
+  }
+  const hasActiveCompanions = state.units.some(
+    (u) => u.summonerId === rexxarId && u.hp > 0,
+  );
+  if (!hasActiveCompanions) {
+    return state;
+  }
+  if (isRexxarPackInCombat(state, rexxarId, 2)) {
+    return state;
+  }
+  return recallRexxarCompanions(state, rexxarId, reason);
+}
+
+function autoMergeOutOfCombatRexxarPacks(
+  state: GameState,
+  faction?: FactionId,
+  reason = '脫離戰鬥自動合體',
+): GameState {
+  const summonerIds = new Set<string>();
+  for (const u of state.units) {
+    if (u.hp > 0 && u.summonerId && (faction === undefined || u.faction === faction)) {
+      summonerIds.add(u.summonerId);
+    }
+  }
+  let working = state;
+  for (const sid of summonerIds) {
+    working = autoMergeRexxarIfOutOfCombat(working, sid, reason);
+  }
+  return working;
+}
+
 export function waitUnit(state: GameState, unitId: string): GameState {
   if (state.winner !== null) {
     return state;
@@ -4678,11 +4978,15 @@ export function waitUnit(state: GameState, unitId: string): GameState {
         }
       : u,
   );
-  return {
+  const waitedState: GameState = {
     ...state,
     units: nextUnits,
     log: appendLog(state.log, `⏸ ${unit.name} 選擇原地待機結束本回合行動。`),
   };
+  const rexxarId =
+    unit.summonerId ??
+    (unit.typeId === 'hero-hybrid-rexxar' ? unit.id : undefined);
+  return autoMergeRexxarIfOutOfCombat(waitedState, rexxarId);
 }
 
 export function moveUnit(
@@ -4714,15 +5018,19 @@ export function moveUnit(
   const villageOwner = state.villageOwners[destKey];
   const castleOwner = state.castleOwners[destKey];
   const mercCampOwner = state.mercCampOwners?.[destKey];
+  const isCompanion = Boolean(unit.summonerId);
   const capturedVillage =
+    !isCompanion &&
     (isVillage || isTown) &&
     villageOwner !== unit.faction &&
     !(villageOwner && hasNonAggressionTreaty(state, unit.faction, villageOwner));
   const capturedCastle =
+    !isCompanion &&
     isCastle &&
     castleOwner !== unit.faction &&
     !(castleOwner && hasNonAggressionTreaty(state, unit.faction, castleOwner));
   const capturedMercCamp =
+    !isCompanion &&
     isMercCamp &&
     mercCampOwner !== unit.faction &&
     !(mercCampOwner && hasNonAggressionTreaty(state, unit.faction, mercCampOwner)) &&
@@ -4803,17 +5111,19 @@ export function moveUnit(
     );
   }
 
+  const movedState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    villageOwners: nextVillageOwners,
+    castleOwners: nextCastleOwners,
+    ...(nextMercCampOwners ? { mercCampOwners: nextMercCampOwners } : {}),
+    ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+    ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
+    log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
+  });
+
   return {
-    state: refreshFogForState({
-      ...state,
-      units: nextUnits,
-      villageOwners: nextVillageOwners,
-      castleOwners: nextCastleOwners,
-      ...(nextMercCampOwners ? { mercCampOwners: nextMercCampOwners } : {}),
-      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
-      ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
-      log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
-    }),
+    state: autoMergeOutOfCombatRexxarPacks(movedState),
     moved: true,
     capturedVillage,
     capturedMercCamp,
@@ -4947,10 +5257,27 @@ export function attackUnit(
   const nextUnits: GameUnit[] = [];
   const newlyFallen: FallenUnitRecord[] = [];
   const newlyFallenHeroes: FallenHeroRecord[] = [];
+  const xpToSummoner = new Map<string, number>();
+  const fallenCompanions: Array<{
+    summonerId: string;
+    key: RexxarCompanionKey;
+    name: string;
+  }> = [];
+  const deadSummonerIds = new Set<string>();
 
   for (const u of state.units) {
     if (u.id === attacker.id) {
       if (resolution.attackerKilled) {
+        if (attacker.summonerId && attacker.companionKey) {
+          fallenCompanions.push({
+            summonerId: attacker.summonerId,
+            key: attacker.companionKey,
+            name: attacker.name,
+          });
+        }
+        if (attacker.typeId === 'hero-hybrid-rexxar') {
+          deadSummonerIds.add(attacker.id);
+        }
         newlyFallen.push({
           id: attacker.id,
           typeId: attacker.typeId,
@@ -4990,19 +5317,37 @@ export function attackUnit(
       if (resolution.attackerSlowed && !u.slowed) {
         newLogs.push(`❄️ ${u.name} 受到緩速（傷害與移動力減半）！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain);
-      if (xpRes.leveledUp) {
-        leveledUpUnitIds.push(xpRes.unit.id);
-        newLogs.push(
-          `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+      if (u.summonerId) {
+        xpToSummoner.set(
+          u.summonerId,
+          (xpToSummoner.get(u.summonerId) ?? 0) + attackerXpGain,
         );
+        nextUnits.push(updatedBase);
+      } else {
+        const xpRes = applyXpAndLevelUp(updatedBase, attackerXpGain);
+        if (xpRes.leveledUp) {
+          leveledUpUnitIds.push(xpRes.unit.id);
+          newLogs.push(
+            `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+          );
+        }
+        nextUnits.push(xpRes.unit);
       }
-      nextUnits.push(xpRes.unit);
       continue;
     }
 
     if (u.id === defender.id) {
       if (resolution.defenderKilled) {
+        if (defender.summonerId && defender.companionKey) {
+          fallenCompanions.push({
+            summonerId: defender.summonerId,
+            key: defender.companionKey,
+            name: defender.name,
+          });
+        }
+        if (defender.typeId === 'hero-hybrid-rexxar') {
+          deadSummonerIds.add(defender.id);
+        }
         newlyFallen.push({
           id: defender.id,
           typeId: defender.typeId,
@@ -5041,14 +5386,22 @@ export function attackUnit(
       if (resolution.defenderSlowed && !u.slowed) {
         newLogs.push(`❄️ ${u.name} 受到緩速（下回合移動力與傷害減半）！`);
       }
-      const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain);
-      if (xpRes.leveledUp) {
-        leveledUpUnitIds.push(xpRes.unit.id);
-        newLogs.push(
-          `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+      if (u.summonerId) {
+        xpToSummoner.set(
+          u.summonerId,
+          (xpToSummoner.get(u.summonerId) ?? 0) + defenderXpGain,
         );
+        nextUnits.push(updatedBase);
+      } else {
+        const xpRes = applyXpAndLevelUp(updatedBase, defenderXpGain);
+        if (xpRes.leveledUp) {
+          leveledUpUnitIds.push(xpRes.unit.id);
+          newLogs.push(
+            `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+          );
+        }
+        nextUnits.push(xpRes.unit);
       }
-      nextUnits.push(xpRes.unit);
       continue;
     }
 
@@ -5090,6 +5443,16 @@ export function attackUnit(
           killed,
         });
         if (killed) {
+          if (u.summonerId && u.companionKey) {
+            fallenCompanions.push({
+              summonerId: u.summonerId,
+              key: u.companionKey,
+              name: u.name,
+            });
+          }
+          if (u.typeId === 'hero-hybrid-rexxar') {
+            deadSummonerIds.add(u.id);
+          }
           newlyFallen.push({
             id: u.id,
             typeId: u.typeId,
@@ -5282,6 +5645,57 @@ export function attackUnit(
     }
   }
 
+  // 獸王夥伴連動結算：1) 雷克薩陣亡立即移除所有在場夥伴 2) 夥伴陣亡寫入 2 回合冷卻 3) 夥伴戰鬥 XP 全數匯回雷克薩本體
+  if (deadSummonerIds.size > 0) {
+    const removedCount = finalUnits.filter(
+      (u) => u.summonerId && deadSummonerIds.has(u.summonerId),
+    ).length;
+    if (removedCount > 0) {
+      finalUnits = finalUnits.filter(
+        (u) => !(u.summonerId && deadSummonerIds.has(u.summonerId)),
+      );
+      newLogs.push(`🐾 雷克薩陣亡，在場的 ${removedCount} 隻獸王夥伴隨之撤離戰場！`);
+    }
+  }
+  if (fallenCompanions.length > 0) {
+    finalUnits = finalUnits.map((u) => {
+      const lostForThis = fallenCompanions.filter((fc) => fc.summonerId === u.id);
+      if (lostForThis.length === 0) {
+        return u;
+      }
+      const nextCooldowns: Record<string, number> = {
+        ...(u.companionCooldowns ?? {}),
+      };
+      for (const fc of lostForThis) {
+        nextCooldowns[fc.key] = REXXAR_COMPANION_COOLDOWN_TURNS;
+        newLogs.push(
+          `⏳ 獸王夥伴「${fc.name}」陣亡，進入 ${REXXAR_COMPANION_COOLDOWN_TURNS} 回合休養冷卻！`,
+        );
+      }
+      return {
+        ...u,
+        companionCooldowns: nextCooldowns,
+      };
+    });
+  }
+  if (xpToSummoner.size > 0) {
+    finalUnits = finalUnits.map((u) => {
+      const routedXp = xpToSummoner.get(u.id);
+      if (!routedXp || u.hp <= 0) {
+        return u;
+      }
+      const xpRes = applyXpAndLevelUp(u, routedXp);
+      newLogs.push(`🐾 獸王夥伴獲得的 +${routedXp} XP 已全數匯回 ${u.name}！`);
+      if (xpRes.leveledUp) {
+        leveledUpUnitIds.push(xpRes.unit.id);
+        newLogs.push(
+          `★ ${xpRes.unit.name} 升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）${xpRes.unit.level >= PROMOTION_LEVEL && getUnitPromotionOptions(xpRes.unit).length > 0 ? '，已達 5 級可花費金幣轉職' : ''}！`,
+        );
+      }
+      return xpRes.unit;
+    });
+  }
+
   const winner = checkWinner(finalUnits);
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
@@ -5322,27 +5736,33 @@ export function attackUnit(
     );
   }
 
+  let nextAttackState: GameState = {
+    ...state,
+    units: finalUnits,
+    fallenUnits:
+      newlyFallen.length > 0
+        ? [...newlyFallen, ...state.fallenUnits]
+        : state.fallenUnits,
+    ...(newlyFallenHeroes.length > 0
+      ? { fallenHeroes: upsertFallenHeroRecords(state.fallenHeroes, newlyFallenHeroes) }
+      : {}),
+    ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+    ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
+    ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
+    ...(nextMercTreaties !== undefined ? { mercTreaties: nextMercTreaties } : {}),
+    ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
+    pendingAdvancement,
+    winner,
+    rngSeed: (state.rngSeed + 1) >>> 0,
+    log: appendLog(state.log, ...newLogs),
+  };
+
+  if (winner === null) {
+    nextAttackState = autoMergeOutOfCombatRexxarPacks(nextAttackState);
+  }
+
   return {
-    state: {
-      ...state,
-      units: finalUnits,
-      fallenUnits:
-        newlyFallen.length > 0
-          ? [...newlyFallen, ...state.fallenUnits]
-          : state.fallenUnits,
-      ...(newlyFallenHeroes.length > 0
-        ? { fallenHeroes: upsertFallenHeroRecords(state.fallenHeroes, newlyFallenHeroes) }
-        : {}),
-      ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
-      ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
-      ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
-      ...(nextMercTreaties !== undefined ? { mercTreaties: nextMercTreaties } : {}),
-      ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
-      pendingAdvancement,
-      winner,
-      rngSeed: (state.rngSeed + 1) >>> 0,
-      log: appendLog(state.log, ...newLogs),
-    },
+    state: nextAttackState,
     resolution,
     leveledUpUnitIds,
     ...(splashHits.length > 0 ? { splashHits } : {}),
@@ -5354,13 +5774,20 @@ export function endTurn(state: GameState): GameState {
     return state;
   }
 
-  const activeSides = getActiveSides(state);
-  const currentIdx = Math.max(0, activeSides.indexOf(state.activeFaction));
+  // 回合結束時：僅當雷克薩與在場夥伴周圍 R2 內皆無敵對單位（脫離戰鬥）時自動合體；若仍在戰鬥中則允許跨回合留場
+  const workingState = autoMergeOutOfCombatRexxarPacks(
+    state,
+    state.activeFaction,
+    '回合結束脫離戰鬥自動合體',
+  );
+
+  const activeSides = getActiveSides(workingState);
+  const currentIdx = Math.max(0, activeSides.indexOf(workingState.activeFaction));
   let nextIdx = (currentIdx + 1) % activeSides.length;
   let wrapped = nextIdx <= currentIdx;
   for (let step = 0; step < activeSides.length; step++) {
     const candidate = activeSides[nextIdx];
-    const hasAliveUnits = state.units.some(
+    const hasAliveUnits = workingState.units.some(
       (u) => u.faction === candidate && u.hp > 0,
     );
     if (hasAliveUnits || step === activeSides.length - 1) {
@@ -5373,26 +5800,26 @@ export function endTurn(state: GameState): GameState {
   }
   const nextFaction: PlayableFactionId = activeSides[nextIdx];
   const advancesTurn = wrapped;
-  const nextTurn = advancesTurn ? state.turn + 1 : state.turn;
+  const nextTurn = advancesTurn ? workingState.turn + 1 : workingState.turn;
   const nextTimeOfDay = advancesTurn
-    ? getNextTimeOfDay(state.timeOfDay)
-    : state.timeOfDay;
+    ? getNextTimeOfDay(workingState.timeOfDay)
+    : workingState.timeOfDay;
 
   const newLogs: string[] = [];
   const nextVillageOwners: Record<string, PlayableFactionId> = {
-    ...state.villageOwners,
+    ...workingState.villageOwners,
   };
 
-  const friendlyTier2Healers = state.units.filter(
+  const friendlyTier2Healers = workingState.units.filter(
     (u) => u.faction === nextFaction && u.abilities?.includes('heals-8'),
   );
-  const friendlyAoEHealers = state.units.filter(
+  const friendlyAoEHealers = workingState.units.filter(
     (u) => u.faction === nextFaction && u.abilities?.includes('heals'),
   );
-  const friendlyCurers = state.units.filter(
+  const friendlyCurers = workingState.units.filter(
     (u) => u.faction === nextFaction && u.abilities?.includes('cures'),
   );
-  const friendlySingleHealers = state.units.filter(
+  const friendlySingleHealers = workingState.units.filter(
     (u) =>
       u.faction === nextFaction &&
       (u.abilities?.includes('heal-single-plus') ||
@@ -5408,7 +5835,7 @@ export function endTurn(state: GameState): GameState {
   });
   const singleHealTargets = new Map<string, GameUnit>();
   for (const cleric of sortedSingleHealers) {
-    const candidates = state.units.filter(
+    const candidates = workingState.units.filter(
       (u) =>
         u.faction === nextFaction &&
         u.id !== cleric.id &&
@@ -5431,15 +5858,15 @@ export function endTurn(state: GameState): GameState {
     singleHealTargets.set(chosen.id, cleric);
   }
 
-  const nextUnits = state.units.map((u) => {
+  const nextUnits = workingState.units.map((u) => {
     if (u.faction !== nextFaction) {
       return u.slowed ? { ...u, slowed: false } : u;
     }
 
     let nextHp = u.hp;
     let nextPoisoned = Boolean(u.poisoned);
-    const terrain = getTerrainAt(state.map, u.position);
-    if (terrain?.id === 'village' || terrain?.id === 'town') {
+    const terrain = getTerrainAt(workingState.map, u.position);
+    if (!u.summonerId && (terrain?.id === 'village' || terrain?.id === 'town')) {
       nextVillageOwners[hexKey(u.position)] = nextFaction;
     }
 
@@ -5516,8 +5943,23 @@ export function endTurn(state: GameState): GameState {
       ? Math.max(1, Math.floor(u.maxMoves / 2))
       : u.maxMoves;
 
+    let nextCompanionCooldowns: Record<string, number> | undefined;
+    if (u.companionCooldowns) {
+      const decremented: Record<string, number> = {};
+      for (const [k, v] of Object.entries(u.companionCooldowns)) {
+        if (v > 1) {
+          decremented[k] = v - 1;
+        }
+      }
+      if (Object.keys(decremented).length > 0) {
+        nextCompanionCooldowns = decremented;
+      }
+    }
+
+    const { companionCooldowns: _oldCd, ...unitRest } = u;
     return {
-      ...u,
+      ...unitRest,
+      ...(nextCompanionCooldowns ? { companionCooldowns: nextCompanionCooldowns } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,
       movesLeft: refreshedMoves,
@@ -5527,7 +5969,7 @@ export function endTurn(state: GameState): GameState {
   });
 
   const nextIncomeState: GameState = {
-    ...state,
+    ...workingState,
     units: nextUnits,
     villageOwners: nextVillageOwners,
   };
@@ -5610,7 +6052,7 @@ export function endTurn(state: GameState): GameState {
   }
 
   const afterPlayerTurn: GameState = refreshFogForState({
-    ...state,
+    ...workingState,
     units: finalTurnUnits,
     turn: nextTurn,
     activeFaction: nextFaction,
@@ -5618,10 +6060,10 @@ export function endTurn(state: GameState): GameState {
     villageOwners: nextVillageOwners,
     ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
     gold: {
-      ...state.gold,
+      ...workingState.gold,
       [nextFaction]: nextGoldValue,
     },
-    log: appendLog(state.log, ...newLogs),
+    log: appendLog(workingState.log, ...newLogs),
   });
 
   let nextState = advancesTurn
@@ -5636,6 +6078,12 @@ export function endTurn(state: GameState): GameState {
     for (const cid of routedCaravanIds) {
       nextState = advanceCaravanAlongRoute(nextState, cid);
     }
+    // 新回合開始時檢查：若跨回合留場的雷克薩小隊已脫離戰鬥（R2 內無敵軍），自動合體
+    nextState = autoMergeOutOfCombatRexxarPacks(
+      nextState,
+      nextFaction,
+      '回合開始脫離戰鬥自動合體',
+    );
   }
 
   return nextState;

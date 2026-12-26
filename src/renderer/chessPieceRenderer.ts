@@ -11,6 +11,8 @@ export const PIECE_VISUAL_CONFIG = {
   baseHeightRatio: 0.22,
   /** 上層西洋棋剪影相對於棋座半徑的放大倍率 */
   figureScaleRatio: 1.32,
+  /** 雷克薩獸王夥伴棋座相對於一般／英雄單位的縮放比例 */
+  companionScaleRatio: 0.85,
   /** 2.5D 俯視透視橢圓扁平比 */
   baseEllipseAspect: 0.68,
   /** Lv5 轉職專精：第二層階梯底座厚度與收窄比例 */
@@ -126,6 +128,10 @@ export type PiecePrototypeId =
   | 'merc-furbolg'
   | 'merc-tolvir'
   | 'merc-insectoid'
+  // 3 雷克薩獸王夥伴專屬原型
+  | 'rexxar-misha'
+  | 'rexxar-huffer'
+  | 'rexxar-leokk'
   // 預設 fallback
   | 'fallback-pawn';
 
@@ -293,6 +299,11 @@ const TYPE_TO_PROTOTYPE: Readonly<Record<string, PiecePrototypeId>> = {
   'merc-dragon-green': 'dragon-aspect',
   'merc-dragon-bronze': 'dragon-aspect',
   'merc-dragon-blue': 'dragon-aspect',
+
+  // 雷克薩獸王夥伴（3 種專屬剪影）
+  'rexxar-misha': 'rexxar-misha',
+  'rexxar-huffer': 'rexxar-huffer',
+  'rexxar-leokk': 'rexxar-leokk',
 };
 
 const UNIT_SHORT_LABELS: Readonly<Record<string, string>> = {
@@ -358,6 +369,9 @@ const UNIT_SHORT_LABELS: Readonly<Record<string, string>> = {
   'hero-creep-dragon': '巨龍',
   'hero-hybrid-rexxar': '雷克',
   'hero-hybrid-garona': '迦羅',
+  'rexxar-misha': '米莎',
+  'rexxar-huffer': '霍弗',
+  'rexxar-leokk': '飛龍',
   'hero-hybrid-arator': '阿拉',
   'hero-hybrid-medan': '麥德',
   'hero-gobrou': '哥布',
@@ -1007,6 +1021,89 @@ function drawPrototypeSilhouette(
       break;
     }
 
+    // =========================================================================
+    // 雷克薩獸王夥伴專屬剪影（米莎戰熊 / 霍弗野豬 / 雷歐克飛龍）
+    // =========================================================================
+    case 'rexxar-misha': {
+      // 米莎戰熊：厚實熊肩、圓潤熊首雙耳與利爪紋路
+      ctx.moveTo(-w * 0.52, 0);
+      ctx.quadraticCurveTo(-w * 0.56, -h * 0.44, -w * 0.34, -h * 0.68);
+      ctx.quadraticCurveTo(-w * 0.24, -h * 0.86, 0, -h * 0.88);
+      ctx.quadraticCurveTo(w * 0.24, -h * 0.86, w * 0.34, -h * 0.68);
+      ctx.quadraticCurveTo(w * 0.56, -h * 0.44, w * 0.52, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // 雙圓熊耳
+      ctx.beginPath();
+      ctx.arc(-w * 0.28, -h * 0.84, w * 0.13, 0, Math.PI * 2);
+      ctx.arc(w * 0.28, -h * 0.84, w * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // 熊吻部高光與胸前爪痕
+      ctx.beginPath();
+      ctx.ellipse(0, -h * 0.56, w * 0.16, h * 0.1, 0, 0, Math.PI * 2);
+      ctx.fillStyle = palette.rim;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.2, -h * 0.34);
+      ctx.lineTo(-w * 0.08, -h * 0.14);
+      ctx.moveTo(0, -h * 0.36);
+      ctx.lineTo(w * 0.02, -h * 0.12);
+      ctx.moveTo(w * 0.2, -h * 0.34);
+      ctx.lineTo(w * 0.1, -h * 0.14);
+      drawAccentStroke('#67e8f9', 0.08);
+      break;
+    }
+    case 'rexxar-huffer': {
+      // 霍弗野豬：低頭衝鋒拱背鬃毛＋上揚雙獠牙
+      ctx.moveTo(-w * 0.5, 0);
+      ctx.quadraticCurveTo(-w * 0.52, -h * 0.54, -w * 0.18, -h * 0.82);
+      ctx.lineTo(-w * 0.06, -h * 0.94);
+      ctx.lineTo(w * 0.08, -h * 0.84);
+      ctx.lineTo(w * 0.24, -h * 0.9);
+      ctx.quadraticCurveTo(w * 0.52, -h * 0.62, w * 0.48, -h * 0.18);
+      ctx.lineTo(w * 0.38, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // 雙側彎曲獠牙
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.22, -h * 0.3);
+      ctx.quadraticCurveTo(-w * 0.48, -h * 0.38, -w * 0.42, -h * 0.64);
+      ctx.moveTo(w * 0.22, -h * 0.3);
+      ctx.quadraticCurveTo(w * 0.48, -h * 0.38, w * 0.42, -h * 0.64);
+      drawAccentStroke('#fef08a', 0.12);
+      break;
+    }
+    case 'rexxar-leokk': {
+      // 雷歐克飛龍：展開蝠翼、角冠龍首與毒刺尾鉤
+      ctx.moveTo(0, -h * 0.06);
+      ctx.lineTo(-w * 0.22, -h * 0.38);
+      ctx.lineTo(-w * 0.62, -h * 0.72);
+      ctx.lineTo(-w * 0.42, -h * 0.92);
+      ctx.lineTo(-w * 0.14, -h * 0.62);
+      ctx.lineTo(0, -h * 0.96);
+      ctx.lineTo(w * 0.14, -h * 0.62);
+      ctx.lineTo(w * 0.42, -h * 0.92);
+      ctx.lineTo(w * 0.62, -h * 0.72);
+      ctx.lineTo(w * 0.22, -h * 0.38);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // 毒刺尾尖與翼脈亮線
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.38, -h * 0.72);
+      ctx.lineTo(0, -h * 0.46);
+      ctx.lineTo(w * 0.38, -h * 0.72);
+      drawAccentStroke('#67e8f9', 0.075);
+      ctx.beginPath();
+      ctx.arc(0, -h * 0.12, Math.max(1.6, scale * 0.11), 0, Math.PI * 2);
+      ctx.fillStyle = '#a3e635';
+      ctx.fill();
+      break;
+    }
+
     // 預設 fallback：經典西洋棋步兵
     case 'fallback-pawn':
     default: {
@@ -1207,10 +1304,19 @@ export function drawChessPiece25D(
     landedAt,
   } = animState;
 
+  const isRexxarCompanion =
+    Boolean(unit.summonerId) ||
+    unit.typeId === 'rexxar-misha' ||
+    unit.typeId === 'rexxar-huffer' ||
+    unit.typeId === 'rexxar-leokk';
+  const pieceSizeScale = isRexxarCompanion
+    ? PIECE_VISUAL_CONFIG.companionScaleRatio
+    : 1;
+
   const scaleFactor = hexSize / 44;
-  const rx = hexSize * PIECE_VISUAL_CONFIG.baseRadiusRatio;
+  const rx = hexSize * PIECE_VISUAL_CONFIG.baseRadiusRatio * pieceSizeScale;
   const ry = rx * PIECE_VISUAL_CONFIG.baseEllipseAspect;
-  const baseH = hexSize * PIECE_VISUAL_CONFIG.baseHeightRatio;
+  const baseH = hexSize * PIECE_VISUAL_CONFIG.baseHeightRatio * pieceSizeScale;
 
   const isMercGuard = unit.faction === 'creep' && Boolean(unit.homeMercCamp);
   const resolvedSideColor: ChessPieceSideColor = isMercGuard
@@ -1355,6 +1461,21 @@ export function drawChessPiece25D(
       ctx.lineWidth = 2.3;
       ctx.stroke();
     }
+  } else if (isRexxarCompanion) {
+    // 雷克薩獸王夥伴：細青金雙線光環（呼應雷克薩混血青金環）
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 2.2, ry + 1.6, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 3.8, ry + 2.8, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   } else if (isMercGuard) {
     ctx.beginPath();
     ctx.ellipse(x, haloY, rx + 2.8, ry + 2, 0, 0, Math.PI * 2);
@@ -1424,9 +1545,18 @@ export function drawChessPiece25D(
   ctx.fillStyle = topGrad;
   ctx.fill();
 
-  ctx.lineWidth = isTurnOwner && !isExhausted ? 2.1 : 1.4;
-  ctx.strokeStyle = palette.rim;
+  ctx.lineWidth = isRexxarCompanion ? 1.6 : isTurnOwner && !isExhausted ? 2.1 : 1.4;
+  ctx.strokeStyle = isRexxarCompanion ? '#67e8f9' : palette.rim;
   ctx.stroke();
+
+  if (isRexxarCompanion) {
+    // 夥伴棋座內圈細金邊框，構成細青金雙色邊框
+    ctx.beginPath();
+    ctx.ellipse(x, pieceBaseY, rx * 0.86, ry * 0.86, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.82)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
 
   // Lv5 轉職專精：雙層階梯底座（第二層收窄圓柱階台）
   let figureAnchorY = pieceBaseY + ry * 0.22;

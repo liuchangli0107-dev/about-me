@@ -66,6 +66,7 @@ import {
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
   PROMOTION_LEVEL,
+  REXXAR_COMPANIONS,
   advanceUnit,
   attackBuilding,
   attackUnit,
@@ -109,12 +110,14 @@ import {
   isUnownedBuilding,
   mediateWithCastle,
   moveUnit,
+  recallRexxarCompanions,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
   reviveHero,
   setCaravanTradeRoute,
   signOrCancelMercTreaty,
   signOrCancelTreaty,
+  splitRexxarCompanions,
   subjugateCreep,
   toggleFogOfWar,
   tradeWithCastle,
@@ -2022,6 +2025,36 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
   };
 
+  const handleSplitRexxarCompanions = (rexxarId: string) => {
+    const res = splitRexxarCompanions(gameState, rexxarId);
+    if (res.spawnedUnits.length > 0) {
+      playSoundEffect('recruit', soundEnabled);
+      for (const comp of res.spawnedUnits) {
+        pushFloatingText(comp.position, `🐾 ${comp.name}`, '#67e8f9', -10, 1200);
+      }
+      setHistory((prev) => commitState(prev, res.state));
+      const names = res.spawnedUnits.map((u) => u.name).join('、');
+      setSaveNotice(
+        `🐾 雷克薩已派出 ${res.spawnedUnits.length} 隻同等級獸王夥伴（${names}）！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleRecallRexxarCompanions = (rexxarId: string) => {
+    const next = recallRexxarCompanions(gameState, rexxarId, '手動立即合體');
+    if (next !== gameState) {
+      playSoundEffect('select', soundEnabled);
+      if (selectedUnit?.summonerId === rexxarId) {
+        setSelectedUnitId(rexxarId);
+        setInspectedTarget({ kind: 'unit', unitId: rexxarId });
+      }
+      setHistory((prev) => commitState(prev, next));
+      setSaveNotice('🔄 雷克薩已立即收回所有獸王夥伴合體！');
+    }
+  };
+
   const handleConfirmCombat = (weapon: Weapon) => {
     if (!pendingCombat) {
       return;
@@ -2953,6 +2986,71 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   })}
                 </div>
               )}
+
+            {/* Rexxar Beastmaster Split / Immediate Merge Floating Pill */}
+            {selectedUnit &&
+              !isAiTurn &&
+              gameState.winner === null &&
+              selectedUnit.faction === gameState.activeFaction &&
+              (selectedUnit.typeId === 'hero-hybrid-rexxar' ||
+                Boolean(selectedUnit.summonerId)) &&
+              (() => {
+                const rexxarUnit =
+                  selectedUnit.typeId === 'hero-hybrid-rexxar'
+                    ? selectedUnit
+                    : gameState.units.find(
+                        (u) => u.id === selectedUnit.summonerId && u.hp > 0,
+                      );
+                if (!rexxarUnit) return null;
+                const activeCompanions = gameState.units.filter(
+                  (u) => u.summonerId === rexxarUnit.id && u.hp > 0,
+                );
+                const cooldowns = rexxarUnit.companionCooldowns ?? {};
+                const readyCount = REXXAR_COMPANIONS.filter(
+                  (c) => (cooldowns[c.key] ?? 0) <= 0,
+                ).length;
+                const cdEntries = REXXAR_COMPANIONS.filter(
+                  (c) => (cooldowns[c.key] ?? 0) > 0,
+                );
+                return (
+                  <div className="px-3 py-1.5 rounded-xl bg-cyan-950/92 border border-cyan-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-cyan-200 font-bold">
+                      🐾 獸王分身（Lv{rexxarUnit.level}）
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-cyan-500/40 font-mono text-[11px] text-amber-200">
+                      {activeCompanions.length > 0
+                        ? `在場 ${activeCompanions.length}/${REXXAR_COMPANIONS.length}`
+                        : `可派出 ${readyCount}/${REXXAR_COMPANIONS.length}`}
+                    </span>
+                    {cdEntries.map((c) => (
+                      <span
+                        key={`rexxar-cd-${c.key}`}
+                        className="px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-400/45 font-mono text-[11px] text-rose-200"
+                      >
+                        ⏳ {c.name} CD {cooldowns[c.key]}
+                      </span>
+                    ))}
+                    {activeCompanions.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRecallRexxarCompanions(rexxarUnit.id)}
+                        className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm"
+                      >
+                        🔄 立即合體（{activeCompanions.length} 隻）
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={rexxarUnit.hasAttacked || readyCount === 0}
+                        onClick={() => handleSplitRexxarCompanions(rexxarUnit.id)}
+                        className="px-2.5 py-1 rounded-lg font-bold bg-cyan-400 hover:bg-cyan-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm"
+                      >
+                        🐾 派出夥伴（{readyCount}/{REXXAR_COMPANIONS.length}）
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
             {selectedUnit &&
               !isAiTurn &&

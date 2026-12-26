@@ -31,8 +31,9 @@ import {
   getMinBuildingDistance,
   getTerrainAt,
 } from '../../src/core/map';
-import { computeReachableHexes } from '../../src/core/pathfinding';
+import { computeReachableHexes, getEnemyZocHexes } from '../../src/core/pathfinding';
 import { createFixedRng } from '../../src/core/rng';
+import { parseGameSave, serializeGameSave } from '../../src/core/save';
 import {
   BASE_TURN_INCOME,
   CARAVAN_MEDIATION_COST,
@@ -62,6 +63,7 @@ import {
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
   PROMOTION_LEVEL,
+  REXXAR_COMPANION_COOLDOWN_TURNS,
   SINGLE_HEAL_PERCENT,
   SINGLE_HEAL_PLUS_PERCENT,
   TOWN_TO_CASTLE_COST,
@@ -83,6 +85,10 @@ import {
   createHistoryState,
   createInitialSkirmishState,
   endTurn,
+  isRexxarPackInCombat,
+  recallRexxarCompanions,
+  splitRexxarCompanions,
+  waitUnit,
   CARAVAN_TRADE_XP_GAIN,
   clearCaravanTradeRoute,
   getAccessibleGoblinCaravanCastles,
@@ -2566,5 +2572,328 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const enemyAttack = attackUnit(enemyTurn, 'e-w', 'p-caravan', 'greatsword', createFixedRng([0.01]));
     expect(enemyAttack.resolution).not.toBeNull();
     expect(getMercHatred(enemyAttack.state, 'enemy')).toBeGreaterThanOrEqual(25);
+  });
+
+  describe('Rexxar Beastmaster Split & Auto-Merge (獸王分身)', () => {
+    it('scales companions to Rexxar level with 0 upkeep and spawns only what fits in radius 1-2', () => {
+      const map = createMapFromAscii([
+        'GGGGGGG',
+        'GGGGGGG',
+        'GGGGGGG',
+        'GGGGGGG',
+        'GGGGGGG',
+      ]);
+      const rexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 3, row: 2 }, {
+        level: 5,
+      });
+      const enemy = createGameUnit('e-1', 'warrior', 'enemy', { col: 6, row: 4 }, { race: 'orc' });
+      const state = makeTestState({ map, units: [rexxar, enemy] });
+
+      const splitRes = splitRexxarCompanions(state, 'p-rexxar');
+      expect(splitRes.error).toBeUndefined();
+      expect(splitRes.spawnedUnits).toHaveLength(3);
+
+      const misha = splitRes.state.units.find((u) => u.companionKey === 'misha')!;
+      const huffer = splitRes.state.units.find((u) => u.companionKey === 'huffer')!;
+      const leokk = splitRes.state.units.find((u) => u.companionKey === 'leokk')!;
+
+      // Lv5 => levelBonus = 4: maxHp + 4*6, weapon damage + 4*1
+      expect(misha.level).toBe(5);
+      expect(misha.maxHp).toBe(34 + 4 * LEVEL_UP_HP_BONUS);
+      expect(misha.hp).toBe(58);
+      expect(misha.weapons[0].damage).toBe(8 + 4 * LEVEL_UP_DAMAGE_BONUS);
+      expect(misha.upkeepPerTurn).toBe(0);
+      expect(misha.summonerId).toBe('p-rexxar');
+
+      expect(huffer.level).toBe(5);
+      expect(huffer.maxHp).toBe(24 + 4 * LEVEL_UP_HP_BONUS);
+      expect(huffer.weapons[0].damage).toBe(9 + 4 * LEVEL_UP_DAMAGE_BONUS);
+      expect(huffer.abilities).toContain('skirmisher');
+      expect(huffer.upkeepPerTurn).toBe(0);
+
+      expect(leokk.level).toBe(5);
+      expect(leokk.maxHp).toBe(22 + 4 * LEVEL_UP_HP_BONUS);
+      expect(leokk.weapons[0].damage).toBe(6 + 4 * LEVEL_UP_DAMAGE_BONUS);
+      expect(leokk.flying).toBe(true);
+      expect(leokk.abilities).toContain('leadership');
+      expect(leokk.upkeepPerTurn).toBe(0);
+
+      // All spawned within radius 1-2
+      for (const comp of [misha, huffer, leokk]) {
+        const dist = hexDistance(rexxar.position, comp.position);
+        expect(dist).toBeGreaterThanOrEqual(1);
+        expect(dist).toBeLessThanOrEqual(2);
+      }
+
+      // Tight map with only 1 passable empty hex within radius 1-2 => spawns only 1 companion
+      const tightMap = createMapFromAscii([
+        'MMMMM',
+        'MGGMM',
+        'MMMMM',
+      ]);
+      const tightRexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 1, row: 1 }, {
+        level: 3,
+      });
+      const tightEnemy = createGameUnit('e-1', 'warrior', 'enemy', { col: 4, row: 2 }, { race: 'orc' });
+      const tightState = makeTestState({ map: tightMap, units: [tightRexxar, tightEnemy] });
+      const tightSplit = splitRexxarCompanions(tightState, 'p-rexxar');
+      // Only (2,1) is non-mountain ground (Misha fits), plus Leokk is flying so Leokk can land on mountain!
+      // Verify at least 1 spawned and no duplicate hexes
+      expect(tightSplit.spawnedUnits.length).toBeGreaterThanOrEqual(1);
+      const uniqueCoords = new Set(tightSplit.spawnedUnits.map((u) => hexKey(u.position)));
+      expect(uniqueCoords.size).toBe(tightSplit.spawnedUnits.length);
+    });
+
+    it('exerts no ZoC and cannot capture villages, towns, or castles', () => {
+      const map = createMapFromAscii([
+        'GGGGGGG',
+        'GVTCGGG',
+        'GGGGGGG',
+      ]);
+      const rexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 0, row: 0 }, {
+        level: 5,
+      });
+      const misha = createGameUnit('p-misha', 'rexxar-misha', 'player', { col: 3, row: 0 }, {
+        level: 5,
+        summonerId: 'p-rexxar',
+        companionKey: 'misha',
+        movesLeft: 5,
+      });
+      const enemy = createGameUnit('e-runner', 'warrior', 'enemy', { col: 2, row: 0 }, {
+        race: 'orc',
+        movesLeft: 5,
+      });
+      const state = makeTestState({
+        map,
+        units: [rexxar, misha, enemy],
+        castleOwners: {},
+        villageOwners: {},
+        buildingHp: {},
+      });
+
+      // Even though Misha is Lv5, it has summonerId so it exerts NO ZoC
+      const enemyZoc = getEnemyZocHexes(state.units, 'enemy', map);
+      expect(enemyZoc.has(hexKey({ col: 2, row: 0 }))).toBe(false);
+      expect(enemyZoc.has(hexKey({ col: 4, row: 0 }))).toBe(false);
+
+      const reach = computeReachableHexes(map, enemy, state.units);
+      // Enemy at (2,0) can move past Misha at (3,0) to (4,1) without being stopped by ZoC at (3,1)
+      expect(reach.reachable.get(hexKey({ col: 3, row: 1 }))?.stoppedByZoc).toBe(false);
+      expect(reach.reachable.has(hexKey({ col: 4, row: 1 }))).toBe(true);
+
+      // Misha moves onto unowned village (1,1), town (2,1), castle (3,1) => none captured
+      // Keep hostile enemy at (0,2) (R2 from Rexxar at (0,0), away from Misha's path) so pack stays in combat
+      const clearState: GameState = {
+        ...state,
+        units: state.units.map((u) =>
+          u.id === 'e-runner' ? { ...u, position: { col: 0, row: 2 } } : u,
+        ),
+      };
+      const moveCastle = moveUnit(clearState, 'p-misha', { col: 3, row: 1 });
+      expect(moveCastle.moved).toBe(true);
+      expect(moveCastle.capturedVillage).toBe(false);
+      expect(moveCastle.state.castleOwners[hexKey({ col: 3, row: 1 })]).toBeUndefined();
+
+      const moveTown = moveUnit(moveCastle.state, 'p-misha', { col: 2, row: 1 });
+      expect(moveTown.moved).toBe(true);
+      expect(moveTown.capturedVillage).toBe(false);
+      expect(moveTown.state.villageOwners[hexKey({ col: 2, row: 1 })]).toBeUndefined();
+
+      const moveVillage = moveUnit(moveTown.state, 'p-misha', { col: 1, row: 1 });
+      expect(moveVillage.moved).toBe(true);
+      expect(moveVillage.capturedVillage).toBe(false);
+      expect(moveVillage.state.villageOwners[hexKey({ col: 1, row: 1 })]).toBeUndefined();
+    });
+
+    it('routes companion combat XP to Rexxar, stays split across turns while enemies are within R2, and auto-merges once out of combat', () => {
+      const map = createMapFromAscii([
+        'GGGGGGGG',
+        'GGGGGGGG',
+        'GGGGGGGG',
+        'GGGGGGGG',
+      ]);
+      const rexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 1, row: 1 }, {
+        level: 1,
+        xp: 12,
+        maxXp: 16,
+      });
+      const enemyTarget = createGameUnit('e-target', 'warrior', 'enemy', { col: 3, row: 1 }, {
+        race: 'orc',
+        hp: 5,
+      });
+      const enemyFar = createGameUnit('e-far', 'warrior', 'enemy', { col: 7, row: 3 }, {
+        race: 'orc',
+      });
+      const state = makeTestState({ map, units: [rexxar, enemyTarget, enemyFar] });
+
+      const splitRes = splitRexxarCompanions(state, 'p-rexxar');
+      const misha = splitRes.state.units.find((u) => u.companionKey === 'misha')!;
+      // Place Misha adjacent to enemyTarget at (2,1) for deterministic combat test
+      const positioned: GameState = {
+        ...splitRes.state,
+        units: splitRes.state.units.map((u) =>
+          u.id === misha.id ? { ...u, position: { col: 2, row: 1 } } : u,
+        ),
+      };
+
+      // 1. With enemyTarget within R2, pack IS in combat -> waiting all units & ending turn keeps companions on the field across turns!
+      expect(isRexxarPackInCombat(positioned, 'p-rexxar', 2)).toBe(true);
+      const huffer = positioned.units.find((u) => u.companionKey === 'huffer')!;
+      const leokk = positioned.units.find((u) => u.companionKey === 'leokk')!;
+      let cur = waitUnit(positioned, misha.id);
+      cur = waitUnit(cur, huffer.id);
+      cur = waitUnit(cur, leokk.id);
+      cur = waitUnit(cur, 'p-rexxar');
+      expect(cur.units.filter((u) => u.summonerId === 'p-rexxar')).toHaveLength(3);
+
+      // End player turn -> enemy turn -> back to player turn: companions stay on board AND refresh moves/action!
+      cur = endTurn(cur); // enemy turn
+      expect(cur.units.filter((u) => u.summonerId === 'p-rexxar')).toHaveLength(3);
+      cur = endTurn(cur); // player turn 2
+      const survivingCompanions = cur.units.filter((u) => u.summonerId === 'p-rexxar');
+      expect(survivingCompanions).toHaveLength(3);
+      for (const comp of survivingCompanions) {
+        expect(comp.hasAttacked).toBe(false);
+        expect(comp.hasMoved).toBe(false);
+        expect(comp.movesLeft).toBe(comp.maxMoves);
+      }
+
+      // Manual recall works at any time even while in combat
+      const manualRecall = recallRexxarCompanions(cur, 'p-rexxar');
+      expect(manualRecall.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+
+      // 2. Killing the last enemy within R2 routes XP to Rexxar (levels up to Lv2) AND immediately auto-merges!
+      const atk = attackUnit(cur, misha.id, 'e-target', 'bear-claw', createFixedRng([0.01, 0.01]));
+      expect(atk.resolution?.defenderKilled).toBe(true);
+      const rexxarAfter = atk.state.units.find((u) => u.id === 'p-rexxar')!;
+      expect(rexxarAfter.level).toBe(2);
+      expect(atk.leveledUpUnitIds).toContain('p-rexxar');
+      expect(isRexxarPackInCombat(atk.state, 'p-rexxar', 2)).toBe(false);
+      expect(atk.state.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+
+      // 3. Pulling away to R3+ from enemy immediately triggers auto-merge on moveUnit
+      const disengageBase = makeTestState({
+        map,
+        units: [
+          createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 2, row: 1 }),
+          createGameUnit('p-misha', 'rexxar-misha', 'player', { col: 3, row: 1 }, {
+            summonerId: 'p-rexxar',
+            companionKey: 'misha',
+            movesLeft: 5,
+          }),
+          createGameUnit('e-guard', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' }),
+        ],
+      });
+      // Currently Misha at (3,1) is distance 2 from e-guard at (5,1) -> in combat
+      expect(isRexxarPackInCombat(disengageBase, 'p-rexxar', 2)).toBe(true);
+      // Move Misha left to (1,1) -> now Rexxar (2,1) is R3 and Misha (1,1) is R4 from e-guard (5,1) -> out of combat -> auto-merges!
+      const movedOut = moveUnit(disengageBase, 'p-misha', { col: 1, row: 1 });
+      expect(movedOut.moved).toBe(true);
+      expect(isRexxarPackInCombat(movedOut.state, 'p-rexxar', 2)).toBe(false);
+      expect(movedOut.state.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+    });
+
+    it('applies 2-turn cooldown on companion death, removes companions when Rexxar dies, and supports save/load', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const rexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 0, row: 0 });
+      const huffer = createGameUnit('p-huffer', 'rexxar-huffer', 'player', { col: 2, row: 1 }, {
+        summonerId: 'p-rexxar',
+        companionKey: 'huffer',
+        hp: 1,
+      });
+      const misha = createGameUnit('p-misha', 'rexxar-misha', 'player', { col: 1, row: 0 }, {
+        summonerId: 'p-rexxar',
+        companionKey: 'misha',
+      });
+      const strongEnemy = createGameUnit('e-boss', 'warrior', 'enemy', { col: 3, row: 1 }, {
+        race: 'orc',
+        hp: 80,
+        maxHp: 80,
+      });
+      const state = makeTestState({ map, units: [rexxar, huffer, misha, strongEnemy] });
+
+      // Huffer attacks strongEnemy and dies to counterattack (miss attacker strikes, hit defender strikes)
+      const atkDeath = attackUnit(
+        state,
+        'p-huffer',
+        'e-boss',
+        'boar-tusk',
+        createFixedRng([0.99, 0.01, 0.99, 0.01]),
+      );
+      expect(atkDeath.resolution?.attackerKilled).toBe(true);
+      const rexxarAfterDeath = atkDeath.state.units.find((u) => u.id === 'p-rexxar')!;
+      expect(rexxarAfterDeath.companionCooldowns?.huffer).toBe(REXXAR_COMPANION_COOLDOWN_TURNS);
+
+      // Save & Load round-trip preserves summonerId, companionKey, companionCooldowns
+      const serialized = serializeGameSave(atkDeath.state, false);
+      const parsed = parseGameSave(serialized);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        const loadedRexxar = parsed.payload.state.units.find((u) => u.id === 'p-rexxar')!;
+        const loadedMisha = parsed.payload.state.units.find((u) => u.id === 'p-misha')!;
+        expect(loadedRexxar.companionCooldowns?.huffer).toBe(2);
+        expect(loadedMisha.summonerId).toBe('p-rexxar');
+        expect(loadedMisha.companionKey).toBe('misha');
+      }
+
+      // Legacy v1 save without new companion fields still parses cleanly
+      const legacyPayload = JSON.parse(
+        serializeGameSave(
+          {
+            ...state,
+            units: [
+              createGameUnit('p-legacy', 'warrior', 'player', { col: 0, row: 0 }),
+              strongEnemy,
+            ],
+          },
+          false,
+        ),
+      );
+      const legacyParsed = parseGameSave(JSON.stringify(legacyPayload));
+      expect(legacyParsed.ok).toBe(true);
+
+      // Recall remaining companions, end player turn + enemy turn -> cooldown decrements 2 -> 1
+      let cycle = recallRexxarCompanions(atkDeath.state, 'p-rexxar');
+      cycle = endTurn(cycle); // enemy turn
+      cycle = endTurn(cycle); // player turn 2: cooldown 2 -> 1
+      expect(cycle.units.find((u) => u.id === 'p-rexxar')?.companionCooldowns?.huffer).toBe(1);
+
+      // Splitting while huffer is on cooldown spawns only misha & leokk (2 companions)
+      const splitOnCd = splitRexxarCompanions(cycle, 'p-rexxar');
+      expect(splitOnCd.spawnedUnits.map((u) => u.companionKey)).toEqual(['misha', 'leokk']);
+
+      // Another full turn -> cooldown 1 -> cleared (undefined), all 3 can spawn again
+      cycle = recallRexxarCompanions(splitOnCd.state, 'p-rexxar');
+      cycle = endTurn(cycle); // enemy turn
+      cycle = endTurn(cycle); // player turn 3: cooldown cleared
+      expect(cycle.units.find((u) => u.id === 'p-rexxar')?.companionCooldowns).toBeUndefined();
+      const splitUnlocked = splitRexxarCompanions(cycle, 'p-rexxar');
+      expect(splitUnlocked.spawnedUnits).toHaveLength(3);
+
+      // When Rexxar dies, all active companions are immediately removed
+      const rexxarDoomedState: GameState = {
+        ...state,
+        activeFaction: 'enemy',
+        units: [
+          { ...rexxar, position: { col: 2, row: 1 }, hp: 1 },
+          { ...misha, position: { col: 0, row: 0 } },
+          { ...huffer, position: { col: 0, row: 1 }, hp: 24 },
+          strongEnemy,
+        ],
+      };
+      const killRexxar = attackUnit(
+        rexxarDoomedState,
+        'e-boss',
+        'p-rexxar',
+        'greatsword',
+        createFixedRng([0.01, 0.01]),
+      );
+      expect(killRexxar.resolution?.defenderKilled).toBe(true);
+      expect(killRexxar.state.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+    });
   });
 });

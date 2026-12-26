@@ -96,6 +96,8 @@ export interface PathUnit {
   readonly affinityRaces?: readonly RaceId[];
   /** Flying units ignore all passable terrain movement penalties (cost 1). */
   readonly flying?: boolean;
+  /** Summoned companions (e.g. Rexxar's beasts) do NOT exert Zone of Control regardless of level. */
+  readonly summonerId?: string;
   /** Level 0 units do NOT exert Zone of Control (Wesnoth rule). */
   readonly level: number;
   readonly position: OffsetCoord;
@@ -147,7 +149,7 @@ export function getEnemyZocHexes(
 ): Set<string> {
   const zoc = new Set<string>();
   for (const other of allUnits) {
-    if (other.faction === movingFaction || other.level <= 0) {
+    if (other.faction === movingFaction || other.level <= 0 || Boolean(other.summonerId)) {
       continue;
     }
     for (const adj of getNeighbors(other.position, bounds)) {

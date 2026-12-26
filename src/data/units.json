@@ -479,5 +479,51 @@
       { "id": "diplomatic-staff", "name": "使節權杖", "damage": 3, "strikes": 2, "range": "melee", "type": "impact" }
     ],
     "resistances": { "fire": 10 }
+  },
+  "rexxar-misha": {
+    "typeId": "rexxar-misha",
+    "name": "米莎戰熊",
+    "race": "orc",
+    "specialSummary": "雷克薩專屬夥伴（無 ZoC、不可佔領、免維持費）：高血量前排坦熊，近戰熊掌附緩速控場",
+    "level": 1,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 34,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "misha-claw", "name": "熊掌", "damage": 8, "strikes": 2, "range": "melee", "type": "impact", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 10, "impact": 15 }
+  },
+  "rexxar-huffer": {
+    "typeId": "rexxar-huffer",
+    "name": "霍弗野豬",
+    "race": "orc",
+    "specialSummary": "雷克薩專屬夥伴（無 ZoC、不可佔領、免維持費）：7 MP 游擊突擊野豬，高爆發近戰獠牙",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 24,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "huffer-tusk", "name": "獠牙", "damage": 9, "strikes": 2, "range": "melee", "type": "pierce" }
+    ]
+  },
+  "rexxar-leokk": {
+    "typeId": "rexxar-leokk",
+    "name": "雷歐克飛龍",
+    "race": "orc",
+    "flying": true,
+    "specialSummary": "雷克薩專屬夥伴（無 ZoC、不可佔領、免維持費）：7 MP 飛行＋領袖光環支援，遠程神射毒刺",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 22,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "leokk-sting", "name": "毒刺", "damage": 6, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ]
   }
 }

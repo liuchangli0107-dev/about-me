@@ -42,6 +42,7 @@ import {
   MERCENARY_BRANCHES,
   MERC_CAMP_PATROL_RADIUS,
   MERC_CAMP_SPAWN_INTERVAL,
+  REXXAR_COMPANIONS,
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
@@ -274,6 +275,11 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   🦅 飛行
                 </span>
               )}
+              {unit.summonerId && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-amber-400/50">
+                  🐾 獸王夥伴（無ZoC·不佔城·XP歸雷克薩）
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-baseline gap-1.5">
               <h4 className="text-sm font-extrabold text-white truncate">
@@ -358,6 +364,22 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 ❄️ 緩速（傷/移減半）
               </span>
             )}
+            {unit.typeId === 'hero-hybrid-rexxar' &&
+              (() => {
+                const activeCount = state.units.filter(
+                  (u) => u.summonerId === unit.id && u.hp > 0,
+                ).length;
+                const cds = unit.companionCooldowns ?? {};
+                const cdSummary = REXXAR_COMPANIONS.filter((c) => (cds[c.key] ?? 0) > 0)
+                  .map((c) => `${c.name} CD ${cds[c.key]}`)
+                  .join(' · ');
+                return (
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-amber-400/45 text-[10px] font-semibold">
+                    🐾 獸王夥伴：{activeCount > 0 ? `在場 ${activeCount}/3` : '合體中'}
+                    {cdSummary ? `（${cdSummary}）` : ''}
+                  </span>
+                );
+              })()}
             {(unit.upkeepPerTurn ?? 0) > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[10px] font-mono">
                 💰 維持費 {unit.upkeepPerTurn}G/回合

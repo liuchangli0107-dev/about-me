@@ -300,6 +300,26 @@ function validateGameState(raw: unknown): raw is GameState {
     ) {
       return false;
     }
+    if (u.summonerId !== undefined && typeof u.summonerId !== 'string') {
+      return false;
+    }
+    if (
+      u.companionKey !== undefined &&
+      u.companionKey !== 'misha' &&
+      u.companionKey !== 'huffer' &&
+      u.companionKey !== 'leokk'
+    ) {
+      return false;
+    }
+    if (
+      u.companionCooldowns !== undefined &&
+      (!isRecord(u.companionCooldowns) ||
+        !Object.values(u.companionCooldowns).every(
+          (val) => typeof val === 'number' && Number.isFinite(val),
+        ))
+    ) {
+      return false;
+    }
   }
 
   // Validate optional fallenUnits array (backward-compatible with older v1 saves)
