@@ -22,9 +22,13 @@ import {
   GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  LAIR_INITIAL_TERRITORY_RADIUS,
+  LAIR_MAX_TERRITORY_RADIUS,
+  LAIR_SPAWN_INTERVAL,
   LAIR_SPECIES_DEFS,
   LAIR_SPECIES_IDS,
   MAX_CASTLE_LEVEL,
+  MAX_CREEPS_PER_LAIR,
   MERCENARY_BRANCHES,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
@@ -34,6 +38,7 @@ import {
   VILLAGE_TO_TOWN_COST,
   getAdvancementOptions,
   getHybridHeroesForRace,
+  isDetectorUnit,
   isGoblinRace,
   type UnitTemplate,
 } from '../core/state';
@@ -73,6 +78,29 @@ function formatResistances(tpl: UnitTemplate): string {
     .filter(([, val]) => val !== undefined && val !== 0)
     .map(([label, val]) => `${label}${(val ?? 0) > 0 ? `+${val}` : val}%`);
   return nonZero.length > 0 ? nonZero.join(' / ') : '全 0%';
+}
+
+const CREEP_COUNTER_TIPS: Readonly<Record<string, string>> = {
+  'hero-creep-dragon': '高血飛行且具 40% 範圍吐息，切忌單位相鄰扎堆；善用遠程神射／魔法集火，或派半龍人安全通過其領地。',
+  'hero-creep-chieftain': '具領袖光環會強化周圍低等野怪，建議優先點殺霍格或以緩速限制其貼身。',
+  'gnoll-warlord': '近戰狂暴血斧配領袖光環，避免用脆皮近戰硬拚，改以遠程輸出或緩速削血後收頭。',
+  'murloc-oracle': '會替鄰近野怪群補 +6 並施放寒冰緩速，建議優先擊殺以免陷入持久消耗戰。',
+  'kobold-taskmaster': '火焰抗性高達 35% 且遠程熔岩彈必中，改以物理斬擊／穿刺近戰貼身突破最有效。',
+  'forest-troll-berserker': '近戰狂暴雙斧爆發極高，遠程拉打最安全；食人妖勢力可直接相鄰招降入隊。',
+  'wild-ogre-bruiser': '高血高打擊抗性且重棒附緩速，建議以火焰／魔法削血；食人魔與雷克薩可直接招降。',
+  'gnoll-raider': '均衡型低等野怪，混亂陣營在白天傷害 -25%，適合白天搶先手刷經驗練級。',
+  'murloc-tidehunter': '遠程毒液會附加每回合 -8 HP 劇毒，記得搭配淨化／治療單位或利用村莊回血解毒。',
+  'kobold-geomancer': '遠程熔岩彈具 70% 必中但血量偏低，近戰貼身反擊或搶先集火即可快速清除。',
+  'forest-troll-trapper': '飛斧命中附緩速會拖慢推進節奏，建議白天以高防地形或遠程優先點掉。',
+  'wild-ogre-youngling': '血量偏厚且打擊抗性 15%，適合用斬擊或法術輸出，白天交戰可大幅降低戰損。',
+};
+
+function calcKillXp(level: number): number {
+  return Math.max(4, level * 8);
+}
+
+function calcCombatXp(level: number): number {
+  return Math.max(1, level);
 }
 
 const WEAPON_SPECIAL_DOCS: ReadonlyArray<{
@@ -720,18 +748,29 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
       ...CREEP_ELITE_TEMPLATE_IDS,
       ...CREEP_LV1_TEMPLATE_IDS,
     ];
+    const creepTerrainText = RACES.creep.traitSummary;
     return (
       <div className="space-y-4">
-        <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-1.5 text-xs">
+        {/* 上半部：野怪機制說明卡片 */}
+        <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-2.5 text-xs">
           <h4 className="text-sm font-extrabold text-purple-200">
-            🕳️ 野怪巢穴（每座巢穴專屬一種野怪＋菁英野怪）與領域擴張規則
+            🐾 野怪機制說明（生成／警戒／獎勵／特殊互動）
           </h4>
-          <p className="text-slate-300 leading-relaxed">
-            • <strong>一巢一族（1 般＋1 菁英）</strong>：每座野怪巢穴於開局指派專屬野怪種族（豺狼人、魚人、狗頭人、森林巨魔、荒野食人魔 5 大巢穴），前期僅孵化該族 Lv1 一般野怪，擴張至 R4 或第 8 回合後額外孵化該族 Lv2 菁英野怪；每座巢穴場上最多同時存活 3 隻野怪。
-            <br />• <strong>定期產怪與領域擴張</strong>：第 2 回合起首次孵化野怪，之後每 3 回合領域半徑向外擴張 +1（初始 R2 → 上限 R6）；R3 起有機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R5 或第 11 回合覺醒特殊野怪英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
-            <br />• <strong>領域性與特殊互動</strong>：野怪只主動襲擊踏入巢穴領域的入侵者，否則沿領域外緣巡邏；<strong>食人妖（Troll）</strong>可招降相鄰的「<strong>森林巨魔狂戰士</strong>」；<strong>食人魔（Ogre）</strong>與<strong>雷克薩</strong>限定可招降相鄰的「<strong>荒野食人魔</strong>」；<strong>巨龍</strong>因龍族血脈共鳴，<strong>絕不主動攻擊半龍人</strong>。
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2">
+          <ul className="space-y-1.5 text-slate-300 leading-relaxed list-disc pl-4">
+            <li>
+              <strong className="text-purple-200">生成、重生與巢穴規則</strong>：荒野巢穴（<code>lair</code>）<strong>不可通行、不可攻城且不可佔領</strong>。每座巢穴開局指派 1 種專屬野怪族群（1 般＋1 菁英），第 2 回合起首次孵化，之後每 <strong>{LAIR_SPAWN_INTERVAL} 回合</strong>擴張領域半徑 +1（R{LAIR_INITIAL_TERRITORY_RADIUS} → 上限 R{LAIR_MAX_TERRITORY_RADIUS}）並補充至最多 <strong>{MAX_CREEPS_PER_LAIR} 隻</strong>；擊殺清場後，下次孵化回合會重新重生。R3 起機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R4 或第 8 回合起解鎖該巢穴 Lv2 菁英，R5 或第 11 回合覺醒特殊英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
+            </li>
+            <li>
+              <strong className="text-amber-200">AI 警戒與行動傾向</strong>：野怪具強烈領域性，僅會主動攻擊踏入所屬巢穴警戒半徑（R{LAIR_INITIAL_TERRITORY_RADIUS}～R{LAIR_MAX_TERRITORY_RADIUS}）的非野怪目標；無入侵者時沿領地外緣巡邏。野怪在主動與被動交戰中皆可累積經驗並自動升級（一般野怪上限 Lv9、野怪英雄上限 Lv99，皆不可轉職）。
+            </li>
+            <li>
+              <strong className="text-emerald-200">擊殺獎勵與 XP 公式</strong>：擊殺野怪<strong>無額外金幣掉落（0G）</strong>、亦無道具掉落或自動回血（僅具吸血武器或哥布朗【吞噬】者依自身技能回血）；經驗值依標準戰鬥公式計算：<strong>擊殺 +max(4, 目標等級×8) XP</strong>（Lv1 = 8 XP、Lv2 = 16 XP），交戰未擊殺 <strong>+max(1, 目標等級) XP</strong>，無經驗衰減。
+            </li>
+            <li>
+              <strong className="text-sky-200">特殊規則（招募／戰俘／潛行偵查）</strong>：野怪<strong>不可於城堡招募</strong>（唯食人妖可相鄰招降「森林巨魔狂戰士」、食人魔與雷克薩可相鄰招降「荒野食人魔」）；野怪被擊殺<strong>不會成為戰俘</strong>，擊殺玩家亦不會俘虜對方（若擊殺押送戰俘的使者，該戰俘將退回原關押國牢中）；全數野怪皆<strong>不具偵查反隱能力</strong>，不會揭露潛行使者；<strong>遠古巨龍絕不主動攻擊半龍人</strong>。
+            </li>
+          </ul>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
             {LAIR_SPECIES_IDS.map((sid) => {
               const spec = LAIR_SPECIES_DEFS[sid];
               return (
@@ -754,11 +793,19 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </div>
         </div>
 
+        {/* 下半部：野怪圖鑑清單 */}
         <div className="space-y-3">
           {creepIds.map((id) => {
             const tpl = UNIT_TEMPLATES[id];
             if (!tpl) return null;
             const isDragon = id === CREEP_DRAGON_HERO_TEMPLATE_ID;
+            const killXp = calcKillXp(tpl.level);
+            const combatXp = calcCombatXp(tpl.level);
+            const detector = isDetectorUnit(tpl);
+            const tip = CREEP_COUNTER_TIPS[id];
+            const terrainNote = tpl.flying
+              ? '飛行（全地形消耗 1，可越過山脈與河流）'
+              : creepTerrainText;
             return (
               <div
                 key={id}
@@ -771,26 +818,52 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <span className="text-sm font-extrabold text-slate-100">
                       {isDragon ? '🐉 ' : tpl.isHero ? '👑 ' : '🐾 '}
                       {tpl.name}
                     </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] font-mono font-bold text-slate-200 border border-slate-700">
+                      Lv{tpl.level}
+                    </span>
                     {tpl.isHero && (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/20 text-yellow-200 border border-yellow-400/50">
-                        野怪英雄 · 上限 Lv99 · 不可轉職
+                        野怪英雄 · 上限 Lv99
+                      </span>
+                    )}
+                    {tpl.flying && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
+                        🦅 飛行
+                      </span>
+                    )}
+                    {detector && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/20 text-teal-200 border border-teal-400/45">
+                        🔍 偵查
                       </span>
                     )}
                     <span className="text-xs font-mono text-slate-300">
-                      HP {tpl.maxHp} · MP {tpl.maxMoves}
+                      {ALIGNMENT_LABELS[tpl.alignment]} · HP {tpl.maxHp} · MP {tpl.maxMoves}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono text-slate-400">
-                    抗性：{formatResistances(tpl)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/35">
+                      擊殺 0G / +{killXp} XP（交戰 +{combatXp}）
+                    </span>
+                    <span className="text-slate-400">
+                      抗性：{formatResistances(tpl)}
+                    </span>
+                  </div>
                 </div>
                 {tpl.specialSummary && (
-                  <p className="text-xs text-purple-200/95">{tpl.specialSummary}</p>
+                  <p className="text-xs text-purple-200/95 leading-relaxed">{tpl.specialSummary}</p>
+                )}
+                <div className="text-[11px] text-slate-400">
+                  🗺️ 地形：{terrainNote}
+                </div>
+                {tip && (
+                  <div className="text-[11px] text-amber-200/90 bg-slate-900/60 border border-slate-700/70 rounded-lg px-2.5 py-1.5">
+                    💡 應對建議：{tip}
+                  </div>
                 )}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {tpl.abilities?.map((ab) => (
@@ -1080,7 +1153,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
             }`}
           >
-            🐾 野怪與巨龍
+            🐾 野怪說明
           </button>
           <button
             type="button"

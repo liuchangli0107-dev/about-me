@@ -27,6 +27,7 @@ import {
 import {
   CARAVAN_MEDIATION_COST,
   CARAVAN_TRADE_XP_GAIN,
+  CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_OGRE_ELITE_TEMPLATE_ID,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
@@ -40,7 +41,6 @@ import {
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
   MERCENARY_BRANCHES,
-  MERC_CAMP_PATROL_RADIUS,
   MERC_CAMP_SPAWN_INTERVAL,
   REXXAR_COMPANIONS,
   TOWN_TO_CASTLE_COST,
@@ -53,10 +53,12 @@ import {
   getCaravanRouteTargets,
   getCastleGoldIncome,
   getCastleKeepAndLevel,
+  getLairSpecies,
   getMaxGuardsForMercCamp,
   getMercCampBranch,
   getMercCampHireableTemplateIds,
   getMercCampOwner,
+  getMercCampPatrolRadius,
   getMercHatred,
   getMercHatredStatusLabel,
   getMercenaryUnitCombatHatredBonus,
@@ -165,6 +167,15 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     const isOwn = unit.faction === activeFaction;
     const isCreep = unit.faction === 'creep';
     const isMercGuard = isCreep && Boolean(unit.homeMercCamp);
+    const homeLairRadius =
+      isCreep && !isMercGuard && unit.homeLair
+        ? (state.lairTerritories?.[hexKey(unit.homeLair)] ?? LAIR_INITIAL_TERRITORY_RADIUS)
+        : LAIR_INITIAL_TERRITORY_RADIUS;
+    const mercPatrolRadius = getMercCampPatrolRadius(state.turn);
+    const creepKillXp = Math.max(4, unit.level * 8);
+    const creepCombatXp = Math.max(1, unit.level);
+    const creepTemplateSummary = UNIT_TEMPLATES[unit.typeId]?.specialSummary;
+    const isDragonCreep = unit.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID;
     const guardBranch =
       isMercGuard && unit.homeMercCamp
         ? MERCENARY_BRANCHES[getMercCampBranch(state, unit.homeMercCamp)]
@@ -172,7 +183,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     const sideLabel = isMercGuard
       ? `⛺ 營地駐守傭兵${guardBranch ? `·${guardBranch.name}` : ''}`
       : isCreep
-        ? '🐾 荒野中立野怪'
+        ? '🐾 野怪'
         : getSideLabel(state, unit.faction);
     const campBadge = !isCreep
       ? CAMPS[FACTION_PRESETS[state.factions[unit.faction]].camp].name
@@ -208,9 +219,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
         : 0;
 
     const actionStatus = isMercGuard
-      ? `營地警戒巡邏（半徑 R${MERC_CAMP_PATROL_RADIUS}）`
+      ? `營地警戒巡邏（半徑 R${mercPatrolRadius}）`
       : isCreep
-        ? '荒野巡邏／領地警戒'
+        ? `領地警戒（半徑 R${homeLairRadius}）`
         : unit.hasAttacked
           ? '已結束行動'
           : unit.hasMoved
@@ -477,8 +488,38 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
           )}
 
           {isMercGuard && unit.homeMercCamp && (
-            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/55 border border-amber-400/45 text-[11px] text-amber-100">
-              🛡️ 駐守於營地 ({unit.homeMercCamp.col},{unit.homeMercCamp.row}) 外圍半徑 R{MERC_CAMP_PATROL_RADIUS}，會主動巡邏並攻擊踏入警戒區的入侵者；攻擊駐守傭兵會提升傭兵集團仇恨值。
+            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/55 border border-amber-400/45 text-[11px] text-amber-100 space-y-0.5">
+              <div>
+                🛡️ 駐守於營地 ({unit.homeMercCamp.col},{unit.homeMercCamp.row}) 外圍半徑 <strong>R{mercPatrolRadius}</strong>，會主動巡邏並攻擊踏入警戒區的入侵者；攻擊駐守傭兵會提升傭兵集團仇恨值。
+              </div>
+              <div className="text-amber-200/90 font-mono">
+                🎁 預估擊殺獎勵：0G · 擊殺 +{creepKillXp} XP（交戰 +{creepCombatXp} XP）
+              </div>
+            </div>
+          )}
+
+          {isCreep && !isMercGuard && (
+            <div className="px-2.5 py-2 rounded-lg bg-purple-950/55 border border-purple-400/45 text-[11px] text-purple-100 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-bold text-purple-200">🐾 野怪情報</span>
+                <span className="font-mono text-amber-300 font-semibold">
+                  0G · 擊殺 +{creepKillXp} XP（交戰 +{creepCombatXp} XP）
+                </span>
+              </div>
+              {creepTemplateSummary && (
+                <div className="text-slate-200">{creepTemplateSummary}</div>
+              )}
+              <div className="text-purple-200/90">
+                🎯 <strong>行為傾向：</strong>
+                {unit.homeLair
+                  ? `歸屬巢穴 (${unit.homeLair.col},${unit.homeLair.row})，僅主動追擊踏入半徑 R${homeLairRadius} 領地之敵人，否則向外緣巡邏。`
+                  : '領域型荒野野怪，主動攻擊警戒範圍內之勢力單位。'}
+                {isDragonCreep && ' 絕不主動攻擊半龍人。'}
+              </div>
+              <div className="text-[10px] text-slate-300">
+                規則：無金幣／道具掉落・不可城堡招募・不會成為戰俘・
+                {isDetectorUnit(unit) ? '🔍 具備偵查反潛行（2 格）' : '無偵查能力（無法揭露潛行使者）'}
+              </div>
             </div>
           )}
 
@@ -698,6 +739,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     terrain.id === 'lair'
       ? (state.lairTerritories?.[key] ?? LAIR_INITIAL_TERRITORY_RADIUS)
       : null;
+  const lairSpec = terrain.id === 'lair' ? getLairSpecies(state, coord) : null;
   const lairCreepCount =
     terrain.id === 'lair'
       ? state.units.filter(
@@ -714,6 +756,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   const mercBranchId =
     terrain.id === 'merc-camp' ? getMercCampBranch(state, coord) : null;
   const mercBranchDef = mercBranchId ? MERCENARY_BRANCHES[mercBranchId] : null;
+  const mercPatrolRadius = getMercCampPatrolRadius(state.turn);
   const mercHireableNames =
     terrain.id === 'merc-camp'
       ? getMercCampHireableTemplateIds(state, coord)
@@ -729,7 +772,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
             hexKey(u.homeMercCamp) === key,
         ).length
       : 0;
-  const mercGuardMax = mercBranchId ? getMaxGuardsForMercCamp(mercBranchId) : 0;
+  const mercGuardMax = mercBranchId ? getMaxGuardsForMercCamp(mercBranchId, state.turn) : 0;
 
   // Per-turn income description
   let incomeLabel = '—';
@@ -786,7 +829,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               </span>
             ) : terrain.id === 'lair' ? (
               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
-                不可佔領 · 荒野巢穴
+                🐾 野怪巢穴 · 不可佔領
               </span>
             ) : terrain.id === 'shrine' ? (
               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500/20 text-violet-200 border border-violet-400/40">
@@ -954,7 +997,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               </span>
             </div>
             <div>
-              🛡️ <strong>營地外圍駐守傭兵：{mercGuardCount}/{mercGuardMax}</strong>（警戒巡邏半徑 R{MERC_CAMP_PATROL_RADIUS}，未佔領時每 {MERC_CAMP_SPAWN_INTERVAL} 回合補充，主動巡邏並攻擊入侵者）
+              🛡️ <strong>營地外圍駐守傭兵：{mercGuardCount}/{mercGuardMax}</strong>（警戒巡邏半徑 R{mercPatrolRadius}，未佔領時每 {MERC_CAMP_SPAWN_INTERVAL} 回合補充，主動巡邏並攻擊入侵者）
             </div>
             {isOwnedByActive ? (
               <div className="text-emerald-200">
@@ -981,6 +1024,15 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
 
         {terrain.id === 'lair' && lairRadius !== null && (
           <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-100 space-y-1">
+            {lairSpec && (
+              <div>
+                {lairSpec.icon} <strong>本巢穴野怪種類：{lairSpec.name}</strong>
+                <span className="text-purple-200/90 ml-1">
+                  （{UNIT_TEMPLATES[lairSpec.basicTemplateId]?.name ?? lairSpec.basicTemplateId} Lv1 ／{' '}
+                  {UNIT_TEMPLATES[lairSpec.eliteTemplateId]?.name ?? lairSpec.eliteTemplateId} Lv2）
+                </span>
+              </div>
+            )}
             <div>
               🐾 <strong>目前警戒領域半徑：R{lairRadius}</strong>（上限 R{LAIR_MAX_TERRITORY_RADIUS}） · 場上守衛野怪{' '}
               <strong className="font-mono text-amber-300">
@@ -989,7 +1041,10 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               隻
             </div>
             <div className="text-purple-200/90">
-              每 {LAIR_SPAWN_INTERVAL} 回合向外擴張並孵化野怪（R3 現身豺狼王霍格、R5 覺醒遠古巨龍・奧妮克希亞）；野怪僅攻擊踏入領域之單位，巨龍絕不主動攻擊半龍人。
+              不可通行／攻破／佔領；第 2 回合起每 {LAIR_SPAWN_INTERVAL} 回合擴張並重生孵化（R3 機率現身豺狼王霍格、R5 覺醒遠古巨龍・奧妮克希亞）。野怪僅攻擊踏入領域之單位，巨龍絕不主動攻擊半龍人。
+            </div>
+            <div className="text-[10px] font-mono text-amber-300/90">
+              🎁 擊殺野怪獎勵：0G（無金幣掉落）· 擊殺 +max(4, 等級×8) XP · 交戰 +max(1, 等級) XP
             </div>
           </div>
         )}
