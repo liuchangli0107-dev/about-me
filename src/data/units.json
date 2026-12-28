@@ -222,6 +222,243 @@
     ],
     "resistances": { "blade": 0, "pierce": 0, "impact": 0, "fire": 20 }
   },
+  "savanna-lion": {
+    "typeId": "savanna-lion",
+    "name": "草原獅",
+    "race": "creep",
+    "specialSummary": "荒越野怪（Lv1・草原獅巢穴）：平原高機動爆發掠食者，擅長突襲落單目標",
+    "level": 1,
+    "cost": 14,
+    "alignment": "neutral",
+    "maxHp": 28,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "lion-claws", "name": "裂爪撲擊", "damage": 7, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "lion-pounce-roar", "name": "猛撲咆哮", "damage": 5, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 5, "pierce": 0, "impact": 5 }
+  },
+  "savanna-lion-king": {
+    "typeId": "savanna-lion-king",
+    "name": "草原獅王",
+    "race": "creep",
+    "specialSummary": "偵查型精英野怪（Lv2・草原獅巢穴）：高機動爆發、領袖激勵光環，並可偵查 2 格內潛行使者",
+    "abilities": ["leadership"],
+    "level": 2,
+    "cost": 24,
+    "alignment": "neutral",
+    "maxHp": 44,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "lion-king-claws", "name": "獅王裂爪", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "lion-king-roar", "name": "震懾咆哮", "damage": 7, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 10, "pierce": 5, "impact": 10 }
+  },
+  "frost-wolf": {
+    "typeId": "frost-wolf",
+    "name": "冰原狼",
+    "race": "creep",
+    "specialSummary": "荒越野怪（Lv1・冰原狼巢穴）：雪原高機動追擊型近戰，具 30% 寒冰抗性",
+    "level": 1,
+    "cost": 14,
+    "alignment": "neutral",
+    "maxHp": 28,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "frost-fang", "name": "寒霜利牙", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "frost-howl", "name": "凜冬狼嚎", "damage": 5, "strikes": 2, "range": "ranged", "type": "cold" }
+    ],
+    "resistances": { "blade": 5, "pierce": 0, "impact": 5, "cold": 30 }
+  },
+  "frost-wolf-alpha": {
+    "typeId": "frost-wolf-alpha",
+    "name": "霜狼王",
+    "race": "creep",
+    "specialSummary": "偵查型精英野怪（Lv2・冰原狼巢穴）：雪原高機動追擊首領，45% 寒冰抗性、近遠皆附緩速，並可偵查 2 格內潛行使者",
+    "level": 2,
+    "cost": 24,
+    "alignment": "neutral",
+    "maxHp": 42,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "alpha-frost-bite", "name": "霜狼王撕咬", "damage": 8, "strikes": 3, "range": "melee", "type": "blade", "specials": ["slow"] },
+      { "id": "glacial-howl", "name": "極寒咆哮", "damage": 7, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 5, "impact": 10, "cold": 45 }
+  },
+  "mini-dragon-red": {
+    "typeId": "mini-dragon-red",
+    "name": "紅龍成龍",
+    "race": "creep",
+    "flying": true,
+    "abilities": ["heals"],
+    "specialSummary": "五色龍迷你副本首領（紅龍）：生命烈焰必中、鄰格群療 +6，2 格偵查反潛行",
+    "level": 2,
+    "cost": 36,
+    "alignment": "neutral",
+    "maxHp": 58,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "red-dragon-claw", "name": "裂焰龍爪", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "red-life-flame", "name": "生命烈焰", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 5, "impact": 10, "fire": 35 }
+  },
+  "whelp-red": {
+    "typeId": "whelp-red",
+    "name": "紅龍幼龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色幼龍（紅龍）：飛行高機動與火焰吐息；通關迷你紅龍巢穴可收編 1 隻為可控制盟友",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 28,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "whelp-red-claw", "name": "幼龍利爪", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "whelp-red-breath", "name": "火苗吐息", "damage": 5, "strikes": 2, "range": "ranged", "type": "fire" }
+    ],
+    "resistances": { "blade": 5, "fire": 25 }
+  },
+  "mini-dragon-blue": {
+    "typeId": "mini-dragon-blue",
+    "name": "藍龍成龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色龍迷你副本首領（藍龍）：冰霜奧彈必中附緩速、40% 寒冰抗性，2 格偵查反潛行",
+    "level": 2,
+    "cost": 36,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "blue-dragon-claw", "name": "奧能利爪", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "blue-arcane-frost", "name": "冰霜奧彈", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 5, "pierce": 5, "cold": 40 }
+  },
+  "whelp-blue": {
+    "typeId": "whelp-blue",
+    "name": "藍龍幼龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色幼龍（藍龍）：飛行高機動與必中寒冰飛彈；通關迷你藍龍巢穴可收編 1 隻為可控制盟友",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 26,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "whelp-blue-claw", "name": "霜能利爪", "damage": 5, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "whelp-blue-bolt", "name": "寒冰飛彈", "damage": 6, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["magical"] }
+    ],
+    "resistances": { "cold": 30 }
+  },
+  "mini-dragon-green": {
+    "typeId": "mini-dragon-green",
+    "name": "綠龍成龍",
+    "race": "creep",
+    "flying": true,
+    "abilities": ["heals"],
+    "specialSummary": "五色龍迷你副本首領（綠龍）：近遠皆附劇毒並具群療 +6，2 格偵查反潛行",
+    "level": 2,
+    "cost": 36,
+    "alignment": "neutral",
+    "maxHp": 56,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "green-dragon-claw", "name": "夢境毒爪", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+      { "id": "green-dream-breath", "name": "腐蝕夢息", "damage": 8, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["poison"] }
+    ],
+    "resistances": { "pierce": 15, "cold": 20 }
+  },
+  "whelp-green": {
+    "typeId": "whelp-green",
+    "name": "綠龍幼龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色幼龍（綠龍）：飛行機動與夢境毒霧；通關迷你綠龍巢穴可收編 1 隻為可控制盟友",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 27,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "whelp-green-claw", "name": "翠綠幼爪", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "whelp-green-mist", "name": "夢境毒霧", "damage": 4, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["poison"] }
+    ],
+    "resistances": { "pierce": 10 }
+  },
+  "mini-dragon-bronze": {
+    "typeId": "mini-dragon-bronze",
+    "name": "青銅成龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色龍迷你副本首領（青銅龍）：近戰時光緩速＋必中砂時吐息，2 格偵查反潛行",
+    "level": 2,
+    "cost": 36,
+    "alignment": "neutral",
+    "maxHp": 58,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "bronze-dragon-claw", "name": "時光利爪", "damage": 10, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "bronze-sand-breath", "name": "砂時吐息", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "impact": 20, "fire": 20 }
+  },
+  "whelp-bronze": {
+    "typeId": "whelp-bronze",
+    "name": "青銅幼龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色幼龍（青銅龍）：飛行機動與時砂飛彈；通關迷你青銅龍巢穴可收編 1 隻為可控制盟友",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 28,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "whelp-bronze-claw", "name": "沙鱗幼爪", "damage": 6, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "whelp-bronze-bolt", "name": "時砂飛彈", "damage": 5, "strikes": 2, "range": "ranged", "type": "fire" }
+    ],
+    "resistances": { "impact": 15 }
+  },
+  "mini-dragon-black": {
+    "typeId": "mini-dragon-black",
+    "name": "黑龍成龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色龍迷你副本首領（黑龍・位階低於奧妮克希亞）：高斬擊與必中熔岩吐息，2 格偵查反潛行",
+    "level": 2,
+    "cost": 38,
+    "alignment": "neutral",
+    "maxHp": 60,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "black-dragon-claw", "name": "黑曜撕裂爪", "damage": 11, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "black-magma-breath", "name": "熔岩吐息", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "fire": 35 }
+  },
+  "whelp-black": {
+    "typeId": "whelp-black",
+    "name": "黑龍幼龍",
+    "race": "creep",
+    "flying": true,
+    "specialSummary": "五色幼龍（黑龍）：飛行機動與灰燼火花；通關迷你黑龍巢穴可收編 1 隻為可控制盟友",
+    "level": 1,
+    "cost": 18,
+    "alignment": "neutral",
+    "maxHp": 29,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "whelp-black-claw", "name": "黑曜幼爪", "damage": 6, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "whelp-black-spark", "name": "灰燼火花", "damage": 5, "strikes": 2, "range": "ranged", "type": "fire" }
+    ],
+    "resistances": { "blade": 5, "fire": 25 }
+  },
   "forest-troll-berserker": {
     "typeId": "forest-troll-berserker",
     "name": "森林巨魔狂戰士",

@@ -431,6 +431,10 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     ...(state.lairTerritories !== undefined
       ? { lairTerritories: normalizeRecord<number>(state.lairTerritories) }
       : {}),
+    nests: Array.isArray(state.nests) ? state.nests : [],
+    townCores: isRecord(state.townCores)
+      ? (normalizeRecord<number>(state.townCores) as Readonly<Partial<Record<PlayableFactionId, number>>>)
+      : {},
     ...(state.castleLevels !== undefined
       ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
       : {}),

@@ -32,6 +32,7 @@ interface RecruitModalProps {
   readonly faction: PlayableFactionId;
   readonly factionPresetId: FactionPresetId;
   readonly gold: number;
+  readonly turn?: number;
   readonly populationUsed?: number;
   readonly populationCap?: number;
   readonly hasAliveHero?: boolean;
@@ -51,6 +52,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   faction,
   factionPresetId,
   gold,
+  turn,
   populationUsed = 0,
   populationCap = 999,
   hasAliveHero = false,
@@ -93,9 +95,19 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
           <div>
-            <h3 className="text-lg font-bold">
-              🏰 {FACTION_LABELS[faction]}·{preset.name} 召喚單位
+            <h3 className="text-lg font-bold flex flex-wrap items-center gap-2">
+              <span>🏰 {FACTION_LABELS[faction]}·{preset.name} 召喚單位</span>
+              {turn === 1 && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                  ⚡ 首回合：招募後可立即行動
+                </span>
+              )}
             </h3>
+            {turn === 1 && populationUsed === 0 && (
+              <p className="text-[11px] text-sky-300 mt-1">
+                開局僅配置主帥英雄，請使用初始金幣自行招募開局兵種。
+              </p>
+            )}
             <p className="text-xs text-slate-400">
               種族：<span className="text-emerald-300">{race.name}</span>（{race.traitSummary}）· 目前金幣{' '}
               <span className="text-amber-300 font-mono font-bold">{gold}G</span>

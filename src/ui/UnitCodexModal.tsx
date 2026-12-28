@@ -14,10 +14,13 @@ import {
   type FactionPresetId,
 } from '../core/factions';
 import {
+  ACTIVE_WILD_FAMILY_IDS,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_ELITE_TEMPLATE_IDS,
   CREEP_HERO_TEMPLATE_ID,
   CREEP_LV1_TEMPLATE_IDS,
+  DRAGON_FLIGHT_COLORS,
+  DRAGON_FLIGHT_DEFS,
   ENVOY_TEMPLATE_ID,
   GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
@@ -27,19 +30,34 @@ import {
   LAIR_SPAWN_INTERVAL,
   LAIR_SPECIES_DEFS,
   LAIR_SPECIES_IDS,
+  MAJOR_RAID_CLEAR_GOLD,
+  MAJOR_RAID_PARTICIPATION_GOLD,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
   MERCENARY_BRANCHES,
   MERCENARY_BRANCH_IDS,
   MERCENARY_TEMPLATE_IDS,
+  MINI_RAID_CLEAR_GOLD,
+  MINI_RAID_PARTICIPATION_GOLD,
   OGRE_UPGRADE_SKILL_POOL,
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
+  WILD_FAMILY_DEFS,
+  WILD_NEST_CLEAR_BOUNTY,
+  WILD_NEST_EARLY_GUARD_TURNS,
+  WILD_NEST_MIGRATED_PROMOTION_DELAY,
+  WILD_NEST_MIN_CASTLE_DIST,
+  WILD_NEST_MIN_NEST_DIST,
+  WILD_NEST_OLD_PROMOTION_DELAY,
+  WILD_NEST_PATROL_CAPS,
+  WILD_NEST_UPGRADE_INTERVAL,
+  WILD_NEST_WANDERING_CAP_PER_NEST,
   getAdvancementOptions,
   getHybridHeroesForRace,
   isDetectorUnit,
   isGoblinRace,
+  type ActiveWildFamilyId,
   type UnitTemplate,
 } from '../core/state';
 
@@ -741,6 +759,14 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     </div>
   );
 
+  const WILD_FAMILY_TIPS: Readonly<Record<ActiveWildFamilyId, string>> = {
+    lion: '平原高機動爆發且獅王具偵查反隱與領袖光環；善用森林／丘陵卡位並先集火獅王。',
+    gnoll: '均衡近戰且族長具狂暴與偵查反隱；避免殘血近戰互砍，用遠程先行壓低血量。',
+    murloc: '河岸回血且具劇毒／緩速／群療；將魚人引離水域並帶聖騎／薩滿解毒。',
+    kobold: '每 3 回合快生極易外溢，監工熔岩必中且掉落金幣高；建議盡早拔巢領核心。',
+    'frost-wolf': '限定雪原生成，高機動、高寒抗且霜狼王近遠皆附緩速與偵查反隱；避免以寒冰法術硬拚。',
+  };
+
   const renderCreepsTab = () => {
     const creepIds: readonly string[] = [
       CREEP_DRAGON_HERO_TEMPLATE_ID,
@@ -751,41 +777,221 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     const creepTerrainText = RACES.creep.traitSummary;
     return (
       <div className="space-y-4">
-        {/* 上半部：野怪機制說明卡片 */}
+        {/* 上半部：動態野怪生態總覽卡片 */}
         <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-2.5 text-xs">
           <h4 className="text-sm font-extrabold text-purple-200">
-            🐾 野怪機制說明（生成／警戒／獎勵／特殊互動）
+            🐾 動態野怪生態規則總覽（5 族群・巢穴升級・城鎮核心・遷徙晉升）
           </h4>
           <ul className="space-y-1.5 text-slate-300 leading-relaxed list-disc pl-4">
             <li>
-              <strong className="text-purple-200">生成、重生與巢穴規則</strong>：荒野巢穴（<code>lair</code>）<strong>不可通行、不可攻城且不可佔領</strong>。每座巢穴開局指派 1 種專屬野怪族群（1 般＋1 菁英），第 2 回合起首次孵化，之後每 <strong>{LAIR_SPAWN_INTERVAL} 回合</strong>擴張領域半徑 +1（R{LAIR_INITIAL_TERRITORY_RADIUS} → 上限 R{LAIR_MAX_TERRITORY_RADIUS}）並補充至最多 <strong>{MAX_CREEPS_PER_LAIR} 隻</strong>；擊殺清場後，下次孵化回合會重新重生。R3 起機率現身野怪英雄「<strong>豺狼王霍格</strong>」，R4 或第 8 回合起解鎖該巢穴 Lv2 菁英，R5 或第 11 回合覺醒特殊英雄「<strong>遠古巨龍・奧妮克希亞</strong>」。
+              <strong className="text-amber-200">安全距離與前 {WILD_NEST_EARLY_GUARD_TURNS} 回合保護</strong>：動態巢穴距所有參戰主堡至少 <strong>{WILD_NEST_MIN_CASTLE_DIST} 格</strong>（空間充足優先 ≥ 6 格）、距他巢 ≥ <strong>{WILD_NEST_MIN_NEST_DIST} 格</strong>；每巢開局配 1 隻守巢精英，前 <strong>{WILD_NEST_EARLY_GUARD_TURNS} 回合</strong>僅於 R1～2 警戒，不主動追向主堡。
             </li>
             <li>
-              <strong className="text-amber-200">AI 警戒與行動傾向</strong>：野怪具強烈領域性，僅會主動攻擊踏入所屬巢穴警戒半徑（R{LAIR_INITIAL_TERRITORY_RADIUS}～R{LAIR_MAX_TERRITORY_RADIUS}）的非野怪目標；無入侵者時沿領地外緣巡邏。野怪在主動與被動交戰中皆可累積經驗並自動升級（一般野怪上限 Lv9、野怪英雄上限 Lv99，皆不可轉職）。
+              <strong className="text-purple-200">升級與領土邊界</strong>：首領存活時每 <strong>{WILD_NEST_UPGRADE_INTERVAL} 回合</strong>升級（Lv1 → Lv2 → Lv3），領土半徑依等級為 <strong>1 / 2 / 3 格</strong>，即時計算且<strong>絕不覆蓋玩家或 AI 已佔領建築與主堡</strong>；首領死亡期間暫停升級。
             </li>
             <li>
-              <strong className="text-emerald-200">擊殺獎勵與 XP 公式</strong>：擊殺野怪<strong>無額外金幣掉落（0G）</strong>、亦無道具掉落或自動回血（僅具吸血武器或哥布朗【吞噬】者依自身技能回血）；經驗值依標準戰鬥公式計算：<strong>擊殺 +max(4, 目標等級×8) XP</strong>（Lv1 = 8 XP、Lv2 = 16 XP），交戰未擊殺 <strong>+max(1, 目標等級) XP</strong>，無經驗衰減。
+              <strong className="text-sky-200">三層數量上限與外溢</strong>：單巢巡邏上限 <strong>Lv1={WILD_NEST_PATROL_CAPS[1]} / Lv2={WILD_NEST_PATROL_CAPS[2]} / Lv3={WILD_NEST_PATROL_CAPS[3]}</strong>（巡邏怪在領土內享 +2 HP 回血）、單巢外溢遊蕩上限 <strong>{WILD_NEST_WANDERING_CAP_PER_NEST} 隻</strong>、全圖總上限 <strong>max(12, 存活巢數×5)</strong>；巡邏滿編時新怪轉為外溢遊蕩騷擾弱小目標。
             </li>
             <li>
-              <strong className="text-sky-200">特殊規則（招募／戰俘／潛行偵查）</strong>：野怪<strong>不可於城堡招募</strong>（唯食人妖可相鄰招降「森林巨魔狂戰士」、食人魔與雷克薩可相鄰招降「荒野食人魔」）；野怪被擊殺<strong>不會成為戰俘</strong>，擊殺玩家亦不會俘虜對方（若擊殺押送戰俘的使者，該戰俘將退回原關押國牢中）；全數野怪皆<strong>不具偵查反隱能力</strong>，不會揭露潛行使者；<strong>遠古巨龍絕不主動攻擊半龍人</strong>。
+              <strong className="text-emerald-200">清理巢穴與城鎮核心建村</strong>：擊倒守巢首領後踏入巢穴核心即可清理，獲得 <strong>🏛️ 城鎮核心 ×1</strong> 與一次性賞金（<strong>Lv1: {WILD_NEST_CLEAR_BOUNTY[1]}G / Lv2: {WILD_NEST_CLEAR_BOUNTY[2]}G / Lv3: {WILD_NEST_CLEAR_BOUNTY[3]}G</strong>）；非使者單位可於合法中立空地消耗 1 核心建立 <strong>Lv1 村莊（人口上限 +2）</strong>。
+            </li>
+            <li>
+              <strong className="text-cyan-200">殘部遷徙防裂變與晉升新首領</strong>：清巢後存活巡邏怪同組遷徙，僅由首位抵達合法空地者重建 <strong>1 座新 Lv1 巢</strong>（其餘同組轉回巡邏；無空地則降級遊蕩）。首領陣亡後倒數 <strong>{WILD_NEST_OLD_PROMOTION_DELAY} 回合</strong>（遷徙新巢 <strong>{WILD_NEST_MIGRATED_PROMOTION_DELAY} 回合</strong>）由最高 XP 巡邏怪晉升新精英首領。
+            </li>
+            <li>
+              <strong className="text-rose-200">獎勵倒置與系統隔離</strong>：巡邏／外溢怪擊殺 XP 約為一般敵軍 <strong>60%</strong>（英雄高目標 ≥ 3 級再減半）、金幣低額，高報酬集中於精英首領與清巢賞金。<strong>一般野怪絕不揭露潛行使者</strong>（僅偵查型精英 2 格與存活巢穴核心 1 格揭露）；野怪不參與戰俘系統亦不佔玩家人口。
             </li>
           </ul>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+        </div>
+
+        {/* 中段：5 大動態野怪族群（動態讀取 WILD_FAMILY_DEFS + units.json，共 10 模板） */}
+        <div className="space-y-3">
+          <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+            🌍 5 大動態野怪族群圖鑑（共 10 個模板）
+          </h4>
+          {ACTIVE_WILD_FAMILY_IDS.map((fid) => {
+            const fam = WILD_FAMILY_DEFS[fid];
+            const basic = UNIT_TEMPLATES[fam.basicTemplateId];
+            const elite = UNIT_TEMPLATES[fam.eliteTemplateId];
+            const isFrostWolf = fid === 'frost-wolf';
+            const displayIcon = isFrostWolf ? '❄️' : fam.icon;
+            const terrainBadge = fam.requiredTerrain?.includes('snow')
+              ? "限定 'snow' 雪原（無雪原地圖跳過）"
+              : fam.terrainPreference.join(' / ');
+            return (
+              <div
+                key={fid}
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  isFrostWolf
+                    ? 'bg-sky-950/35 border-sky-400/50'
+                    : 'bg-slate-800/65 border-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-extrabold text-white">
+                      {displayIcon} {fam.name}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600 text-[10px] font-mono text-slate-300">
+                      每 {fam.spawnInterval} 回合生怪
+                    </span>
+                    {fam.isDetectorElite ? (
+                      <span className="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-200 border border-teal-400/45 text-[10px] font-bold">
+                        🔍 偵查精英（2 格反潛行）
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-300 border border-slate-600 text-[10px]">
+                        無偵查能力
+                      </span>
+                    )}
+                    {isFrostWolf && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/50 text-[10px] font-bold">
+                        ❄️ 限定雪原
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-mono text-amber-300">
+                    擊殺金：一般 {fam.basicKillGold}G ／ 精英 {fam.eliteKillGold}G
+                  </span>
+                </div>
+
+                <div className="text-[11px] text-slate-300">
+                  地形條件：<span className="text-emerald-300 font-semibold">{terrainBadge}</span>
+                  {' · '}
+                  <span className="text-amber-200/90">💡 {WILD_FAMILY_TIPS[fid]}</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {[
+                    { tpl: basic, roleLabel: '一般巡邏 (Lv1)', gold: fam.basicKillGold, isEl: false },
+                    { tpl: elite, roleLabel: `👑 ${fam.eliteTitle} (Lv2 精英)`, gold: fam.eliteKillGold, isEl: true },
+                  ].map(({ tpl, roleLabel, gold, isEl }) =>
+                    tpl ? (
+                      <div
+                        key={tpl.typeId}
+                        className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                          isEl
+                            ? 'bg-amber-950/25 border-amber-500/40'
+                            : 'bg-slate-900/75 border-slate-700/80'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-bold text-slate-100">
+                            {isFrostWolf ? '❄️ ' : ''}
+                            {tpl.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-amber-300">
+                            {roleLabel} · +{gold}G
+                          </span>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-300">
+                          HP {tpl.maxHp} · MP {tpl.maxMoves} · {ALIGNMENT_LABELS[tpl.alignment]} · 抗性 {formatResistances(tpl)}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {tpl.weapons.map((w) => (
+                            <span
+                              key={w.id}
+                              className="px-1.5 py-0.5 rounded bg-slate-950/70 border border-slate-800 text-[10px] font-mono text-slate-200"
+                            >
+                              {w.range === 'melee' ? '⚔️' : '🏹'} {w.name} {w.damage}×{w.strikes}
+                              {w.specials?.length ? ` (${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('·')})` : ''}
+                            </span>
+                          ))}
+                          {tpl.abilities?.map((ab) => (
+                            <span
+                              key={ab}
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]"
+                            >
+                              {UNIT_ABILITY_LABELS[ab]}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 靜態龍族副本巢穴：大型奧妮克希亞 vs 中型五色迷你龍巢 */}
+        <div className="p-4 rounded-xl bg-rose-950/25 border border-rose-500/45 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-extrabold text-rose-200">
+              🐉 靜態龍族副本巢穴（大型奧妮克希亞 ／ 中型五色迷你龍巢）
+            </h4>
+            <span className="text-[11px] font-mono text-amber-300">
+              不升級 · 不外溢 · 不遷徙 · 不計入全圖野怪上限
+            </span>
+          </div>
+          <ul className="space-y-1 text-slate-300 leading-relaxed list-disc pl-4 text-[11px]">
+            <li>
+              <strong className="text-rose-200">大型奧妮克希亞副本（<code>raidTier: &apos;major&apos;</code>）</strong>：僅生成於大型地圖（16 城／艾澤拉斯全面戰爭）；編制 1 隻奧妮克希亞＋2 隻黑龍幼龍，女王血量首次降至 <strong>≤ 50%</strong> 時觸發<strong>二階段喚雛（增援 2 隻黑龍幼龍）</strong>；通關獎勵 <strong>+{MAJOR_RAID_CLEAR_GOLD}G ＋ 2 城鎮核心 ＋ 可控制黑龍幼龍盟友</strong>（累計傷害 ≥ 25% 之他國獲 +{MAJOR_RAID_PARTICIPATION_GOLD}G）。
+            </li>
+            <li>
+              <strong className="text-amber-200">中型五色迷你龍巢（<code>raidTier: &apos;mini&apos;</code>）</strong>：生成於中型地圖（最多 1 座，小型圖不生成），依地圖地形擇優配置 5 色其一；編制 <strong>1 隻五色成龍（2 格偵查）＋ 2 隻同色幼龍（無偵查）</strong>，無二階段喚雛。任一成員受擊觸發同巢聯動，敵軍撤離領土＋2 格後折返脫戰。
+            </li>
+            <li>
+              <strong className="text-emerald-200">迷你龍巢通關獎勵</strong>：清空全部成員後發放 <strong>+{MINI_RAID_CLEAR_GOLD}G ＋ 1 城鎮核心 ＋ 1 隻可控制同色 Lv1 幼龍盟友</strong>（<code>isRaidAlly</code>，入隊不受人口上限阻擋、計 1 人口、當回合不可行動、免疫俘虜）；其他累計傷害 ≥ 25% 勢力獲 <strong>+{MINI_RAID_PARTICIPATION_GOLD}G</strong> 參與賞金。
+            </li>
+          </ul>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {DRAGON_FLIGHT_COLORS.map((color) => {
+              const def = DRAGON_FLIGHT_DEFS[color];
+              const adult = UNIT_TEMPLATES[def.adultTemplateId];
+              const whelp = UNIT_TEMPLATES[def.whelpTemplateId];
+              return (
+                <div
+                  key={color}
+                  className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/80 text-[11px] space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-slate-100">
+                      {def.icon} {def.name}
+                    </span>
+                    <span className="text-[10px] text-emerald-300">
+                      偏好：{def.terrainPreference.join(' / ')}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300">{def.traitSummary}</div>
+                  {adult && (
+                    <div className="text-[10px] font-mono text-amber-200">
+                      成龍：{adult.name} (HP {adult.maxHp} / MP {adult.maxMoves} / {adult.weapons.map((w) => `${w.damage}×${w.strikes}`).join('·')})
+                    </div>
+                  )}
+                  {whelp && (
+                    <div className="text-[10px] font-mono text-sky-200">
+                      幼龍：{whelp.name} (HP {whelp.maxHp} / MP {whelp.maxMoves} / {whelp.weapons.map((w) => `${w.damage}×${w.strikes}`).join('·')})
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 既有荒野巢穴 (lair) 與野怪英雄補充 */}
+        <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-700/80 space-y-2 text-xs">
+          <div className="font-bold text-purple-200">
+            🕳️ 經典不可佔領荒野巢穴（<code>lair</code>）與野怪英雄
+          </div>
+          <div className="text-[11px] text-slate-300">
+            第 2 回合起每 {LAIR_SPAWN_INTERVAL} 回合擴張（R{LAIR_INITIAL_TERRITORY_RADIUS} → R{LAIR_MAX_TERRITORY_RADIUS}，最多 {MAX_CREEPS_PER_LAIR} 隻）；R3 現身「豺狼王霍格」、R5 覺醒「遠古巨龍・奧妮克希亞」（絕不主動攻擊半龍人）。
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {LAIR_SPECIES_IDS.map((sid) => {
               const spec = LAIR_SPECIES_DEFS[sid];
               return (
                 <div
                   key={sid}
-                  className="px-3 py-2 rounded-lg bg-slate-900/75 border border-purple-500/30 text-[11px]"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-purple-500/25 text-[11px]"
                 >
                   <div className="font-bold text-purple-200">
                     {spec.icon} {spec.name}
                   </div>
-                  <div className="text-slate-300 mt-0.5">
-                    一般：{UNIT_TEMPLATES[spec.basicTemplateId]?.name}
-                  </div>
-                  <div className="text-amber-300">
-                    菁英：{UNIT_TEMPLATES[spec.eliteTemplateId]?.name}
+                  <div className="text-slate-400">
+                    {UNIT_TEMPLATES[spec.basicTemplateId]?.name} ／ {UNIT_TEMPLATES[spec.eliteTemplateId]?.name}
                   </div>
                 </div>
               );
@@ -793,7 +999,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </div>
         </div>
 
-        {/* 下半部：野怪圖鑑清單 */}
+        {/* 下半部：既有野怪與野怪英雄明細清單 */}
         <div className="space-y-3">
           {creepIds.map((id) => {
             const tpl = UNIT_TEMPLATES[id];
@@ -1153,7 +1359,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
             }`}
           >
-            🐾 野怪說明
+            🐾 野怪生態
           </button>
           <button
             type="button"

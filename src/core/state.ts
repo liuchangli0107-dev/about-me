@@ -154,6 +154,12 @@ export interface GameUnit extends CombatUnit {
   readonly stackedSkills?: readonly string[];
   readonly homeLair?: OffsetCoord;
   readonly homeMercCamp?: OffsetCoord;
+  readonly nestId?: string;
+  readonly wildRole?: WildUnitRole;
+  readonly isElite?: boolean;
+  readonly isDetectorElite?: boolean;
+  readonly isRaidAlly?: boolean;
+  readonly migrationGroupId?: string;
   readonly summonerId?: string;
   readonly companionKey?: RexxarCompanionKey;
   readonly companionCooldowns?: Readonly<Partial<Record<string, number>>>;
@@ -433,6 +439,8 @@ export interface GameState {
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly lairSpecies?: Readonly<Record<string, LairSpeciesId>>;
+  readonly nests?: readonly WildNest[];
+  readonly townCores?: Readonly<Partial<Record<PlayableFactionId, number>>>;
   readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
@@ -538,7 +546,8 @@ export const DEFAULT_FACTION_MATCHUP: Readonly<Record<PlayableFactionId, Faction
   side21: 'dragonkin',
 };
 
-export const INITIAL_GOLD = 20;
+export const INITIAL_GOLD = 100;
+export const INITIAL_PLAYER_GOLD = INITIAL_GOLD;
 
 export function createGoldMap(
   overrides: Readonly<Partial<Record<PlayableFactionId, number>>> = {},
@@ -554,6 +563,262 @@ export const LAIR_INITIAL_TERRITORY_RADIUS = 2;
 export const LAIR_MAX_TERRITORY_RADIUS = 6;
 export const LAIR_SPAWN_INTERVAL = 3;
 export const MAX_CREEPS_PER_LAIR = 3;
+
+// ============================================================================
+// Dynamic Wild Ecosystem (4 Core Families + Reserved 5th Family Interface)
+// ============================================================================
+
+export type ActiveWildFamilyId = 'lion' | 'gnoll' | 'murloc' | 'kobold' | 'frost-wolf';
+export type WildFamilyId = ActiveWildFamilyId;
+export type WildUnitRole = 'guardian' | 'patrol' | 'wandering' | 'migrating';
+
+export interface WildFamilyDef {
+  readonly id: ActiveWildFamilyId;
+  readonly name: string;
+  readonly icon: string;
+  readonly terrainPreference: readonly TerrainId[];
+  readonly requiredTerrain?: readonly TerrainId[];
+  readonly preferAdjacentTerrain?: TerrainId;
+  readonly basicTemplateId: string;
+  readonly eliteTemplateId: string;
+  readonly eliteTitle: string;
+  readonly spawnInterval: number;
+  readonly isDetectorElite: boolean;
+  readonly basicKillGold: number;
+  readonly eliteKillGold: number;
+  readonly waterHealAmount?: number;
+}
+
+export type DragonFlightColor = 'red' | 'blue' | 'green' | 'bronze' | 'black';
+
+export interface DragonFlightDef {
+  readonly color: DragonFlightColor;
+  readonly name: string;
+  readonly icon: string;
+  readonly adultTemplateId: string;
+  readonly whelpTemplateId: string;
+  readonly terrainPreference: readonly TerrainId[];
+  readonly tintFill: string;
+  readonly tintStroke: string;
+  readonly pillBg: string;
+  readonly pieceColor: { readonly flag: string; readonly fill: string; readonly stroke: string };
+  readonly traitSummary: string;
+}
+
+export const DRAGON_FLIGHT_COLORS: readonly DragonFlightColor[] = [
+  'red',
+  'blue',
+  'green',
+  'bronze',
+  'black',
+] as const;
+
+export const DRAGON_FLIGHT_DEFS: Readonly<Record<DragonFlightColor, DragonFlightDef>> = {
+  red: {
+    color: 'red',
+    name: '紅龍軍團',
+    icon: '🔥',
+    adultTemplateId: 'mini-dragon-red',
+    whelpTemplateId: 'whelp-red',
+    terrainPreference: ['grassland', 'hills', 'forest'],
+    tintFill: 'rgba(220, 38, 38, 0.14)',
+    tintStroke: 'rgba(248, 113, 113, 0.65)',
+    pillBg: 'rgba(127, 29, 29, 0.92)',
+    pieceColor: { flag: '#f87171', fill: '#b91c1c', stroke: '#fecaca' },
+    traitSummary: '生命烈焰必中＋鄰格群療 +6，35% 火抗',
+  },
+  blue: {
+    color: 'blue',
+    name: '藍龍軍團',
+    icon: '❄️',
+    adultTemplateId: 'mini-dragon-blue',
+    whelpTemplateId: 'whelp-blue',
+    terrainPreference: ['snow', 'hills', 'grassland'],
+    tintFill: 'rgba(37, 99, 235, 0.14)',
+    tintStroke: 'rgba(96, 165, 250, 0.65)',
+    pillBg: 'rgba(30, 58, 138, 0.92)',
+    pieceColor: { flag: '#60a5fa', fill: '#1d4ed8', stroke: '#bfdbfe' },
+    traitSummary: '冰霜奧彈必中附緩速，40% 寒抗',
+  },
+  green: {
+    color: 'green',
+    name: '綠龍軍團',
+    icon: '🌿',
+    adultTemplateId: 'mini-dragon-green',
+    whelpTemplateId: 'whelp-green',
+    terrainPreference: ['forest', 'grassland'],
+    tintFill: 'rgba(22, 163, 74, 0.14)',
+    tintStroke: 'rgba(74, 222, 128, 0.65)',
+    pillBg: 'rgba(20, 83, 45, 0.92)',
+    pieceColor: { flag: '#4ade80', fill: '#15803d', stroke: '#bbf7d0' },
+    traitSummary: '近遠皆附劇毒＋鄰格群療 +6',
+  },
+  bronze: {
+    color: 'bronze',
+    name: '青銅龍軍團',
+    icon: '⏳',
+    adultTemplateId: 'mini-dragon-bronze',
+    whelpTemplateId: 'whelp-bronze',
+    terrainPreference: ['desert', 'hills', 'grassland'],
+    tintFill: 'rgba(217, 119, 6, 0.14)',
+    tintStroke: 'rgba(251, 191, 36, 0.65)',
+    pillBg: 'rgba(120, 53, 15, 0.92)',
+    pieceColor: { flag: '#fbbf24', fill: '#b45309', stroke: '#fef08a' },
+    traitSummary: '時光近戰緩速＋必中砂時吐息',
+  },
+  black: {
+    color: 'black',
+    name: '黑龍軍團',
+    icon: '🌋',
+    adultTemplateId: 'mini-dragon-black',
+    whelpTemplateId: 'whelp-black',
+    terrainPreference: ['hills', 'desert', 'grassland'],
+    tintFill: 'rgba(124, 45, 18, 0.16)',
+    tintStroke: 'rgba(251, 146, 60, 0.65)',
+    pillBg: 'rgba(41, 37, 36, 0.94)',
+    pieceColor: { flag: '#a8a29e', fill: '#44403c', stroke: '#fdba74' },
+    traitSummary: '黑曜高斬擊＋必中熔岩吐息（位階低於奧妮克希亞）',
+  },
+};
+
+export const MINI_RAID_MIN_MAP_AREA = 2000;
+export const MAJOR_RAID_MIN_MAP_AREA = 5000;
+export const MINI_RAID_CLEAR_GOLD = 100;
+export const MINI_RAID_PARTICIPATION_GOLD = 25;
+export const MAJOR_RAID_CLEAR_GOLD = 200;
+export const MAJOR_RAID_PARTICIPATION_GOLD = 50;
+export const RAID_PARTICIPATION_DAMAGE_RATIO = 0.25;
+
+export function isMajorRaidEligibleMap(map: GameMap): boolean {
+  return map.cols * map.rows >= MAJOR_RAID_MIN_MAP_AREA;
+}
+
+export function isMiniRaidEligibleMap(map: GameMap): boolean {
+  const area = map.cols * map.rows;
+  return area >= MINI_RAID_MIN_MAP_AREA && area < MAJOR_RAID_MIN_MAP_AREA;
+}
+
+export interface WildNest {
+  readonly id: string;
+  readonly family: ActiveWildFamilyId;
+  readonly center: OffsetCoord;
+  readonly level: 1 | 2 | 3;
+  readonly guardianUnitId?: string;
+  readonly nextUpgradeTurn: number;
+  readonly nextSpawnTurn: number;
+  readonly promotionTurn?: number;
+  readonly alive: boolean;
+  readonly nestKind?: 'wild' | 'raid';
+  readonly raidTier?: 'mini' | 'major';
+  readonly dragonColor?: DragonFlightColor;
+  readonly raidState?: 'idle' | 'engaged' | 'cleared';
+  readonly phaseTriggered?: boolean;
+  readonly raidDamageBySide?: Readonly<Partial<Record<PlayableFactionId, number>>>;
+  readonly raidTotalHp?: number;
+}
+
+export const ACTIVE_WILD_FAMILY_IDS: readonly ActiveWildFamilyId[] = [
+  'lion',
+  'gnoll',
+  'murloc',
+  'kobold',
+  'frost-wolf',
+] as const;
+
+export const WILD_FAMILY_DEFS: Readonly<Record<ActiveWildFamilyId, WildFamilyDef>> = {
+  lion: {
+    id: 'lion',
+    name: '草原獅巢穴',
+    icon: '🦁',
+    terrainPreference: ['grassland', 'desert'],
+    basicTemplateId: 'savanna-lion',
+    eliteTemplateId: 'savanna-lion-king',
+    eliteTitle: '草原獅王',
+    spawnInterval: 5,
+    isDetectorElite: true,
+    basicKillGold: 4,
+    eliteKillGold: 22,
+  },
+  gnoll: {
+    id: 'gnoll',
+    name: '豺狼人巢穴',
+    icon: '🐺',
+    terrainPreference: ['hills', 'forest', 'grassland'],
+    basicTemplateId: 'gnoll-raider',
+    eliteTemplateId: 'gnoll-warlord',
+    eliteTitle: '豺狼族長',
+    spawnInterval: 4,
+    isDetectorElite: true,
+    basicKillGold: 4,
+    eliteKillGold: 20,
+  },
+  murloc: {
+    id: 'murloc',
+    name: '魚人巢穴',
+    icon: '🐟',
+    terrainPreference: ['grassland', 'bridge', 'forest'],
+    preferAdjacentTerrain: 'river',
+    basicTemplateId: 'murloc-tidehunter',
+    eliteTemplateId: 'murloc-oracle',
+    eliteTitle: '魚人潮汐王',
+    spawnInterval: 4,
+    isDetectorElite: false,
+    basicKillGold: 4,
+    eliteKillGold: 22,
+    waterHealAmount: 4,
+  },
+  kobold: {
+    id: 'kobold',
+    name: '狗頭人巢穴',
+    icon: '🕯️',
+    terrainPreference: ['hills', 'desert', 'grassland'],
+    preferAdjacentTerrain: 'mountain',
+    basicTemplateId: 'kobold-geomancer',
+    eliteTemplateId: 'kobold-taskmaster',
+    eliteTitle: '狗頭人監工',
+    spawnInterval: 3,
+    isDetectorElite: false,
+    basicKillGold: 5,
+    eliteKillGold: 28,
+  },
+  'frost-wolf': {
+    id: 'frost-wolf',
+    name: '冰原狼巢穴',
+    icon: '🐺',
+    terrainPreference: ['snow'],
+    requiredTerrain: ['snow'],
+    basicTemplateId: 'frost-wolf',
+    eliteTemplateId: 'frost-wolf-alpha',
+    eliteTitle: '霜狼王',
+    spawnInterval: 5,
+    isDetectorElite: true,
+    basicKillGold: 4,
+    eliteKillGold: 22,
+  },
+};
+
+export const WILD_NEST_MIN_CASTLE_DIST = 5;
+export const WILD_NEST_PREFERRED_CASTLE_DIST = 6;
+export const WILD_NEST_MIN_NEST_DIST = 4;
+export const WILD_NEST_EARLY_GUARD_TURNS = 6;
+export const WILD_NEST_UPGRADE_INTERVAL = 7;
+export const WILD_NEST_MAX_LEVEL = 3;
+export const WILD_NEST_PATROL_CAPS: Readonly<Record<1 | 2 | 3, number>> = {
+  1: 2,
+  2: 3,
+  3: 4,
+};
+export const WILD_NEST_WANDERING_CAP_PER_NEST = 2;
+export const WILD_NEST_CLEAR_BOUNTY: Readonly<Record<1 | 2 | 3, number>> = {
+  1: 40,
+  2: 70,
+  3: 110,
+};
+export const WILD_NEST_OLD_PROMOTION_DELAY = 6;
+export const WILD_NEST_MIGRATED_PROMOTION_DELAY = 4;
+export const WILD_PATROL_TERRITORY_HEAL = 2;
+export const WILD_ELITE_PROMOTION_HP_MULT = 1.35;
+export const WILD_ELITE_PROMOTION_DMG_MULT = 1.25;
 
 export type LairSpeciesId =
   | 'gnoll'
@@ -2216,16 +2481,23 @@ export function hireMercenary(
       ? preferredSpawn
       : spawnHexes[0];
 
+  const canActImmediately = state.turn === 1;
   const mercUnit = createGameUnit(
     `${faction === 'player' ? 'p' : faction === 'enemy' ? 'e' : faction}-merc-${state.nextUnitSeq}`,
     templateId,
     faction,
     chosenSpawn,
-    {
-      movesLeft: 0,
-      hasMoved: true,
-      hasAttacked: true,
-    },
+    canActImmediately
+      ? {
+          movesLeft: tpl.maxMoves,
+          hasMoved: false,
+          hasAttacked: false,
+        }
+      : {
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        },
   );
 
   const nextGold = currentGold - effectiveCost;
@@ -2302,6 +2574,14 @@ export function createGameUnit(
       | 'slowed'
       | 'homeLair'
       | 'homeMercCamp'
+      | 'nestId'
+      | 'wildRole'
+      | 'isElite'
+      | 'isDetectorElite'
+      | 'isRaidAlly'
+      | 'migrationGroupId'
+      | 'stealth'
+      | 'isEnvoy'
       | 'summonerId'
       | 'companionKey'
       | 'companionCooldowns'
@@ -2353,6 +2633,20 @@ export function createGameUnit(
     resistances: tpl.resistances,
     ...(overrides.homeLair ? { homeLair: overrides.homeLair } : {}),
     ...(overrides.homeMercCamp ? { homeMercCamp: overrides.homeMercCamp } : {}),
+    ...(overrides.nestId !== undefined ? { nestId: overrides.nestId } : {}),
+    ...(overrides.wildRole !== undefined ? { wildRole: overrides.wildRole } : {}),
+    ...(overrides.isElite !== undefined ? { isElite: overrides.isElite } : {}),
+    ...(overrides.isDetectorElite !== undefined
+      ? { isDetectorElite: overrides.isDetectorElite }
+      : {}),
+    ...(overrides.isRaidAlly !== undefined
+      ? { isRaidAlly: overrides.isRaidAlly }
+      : {}),
+    ...(overrides.migrationGroupId !== undefined
+      ? { migrationGroupId: overrides.migrationGroupId }
+      : {}),
+    ...(overrides.stealth !== undefined ? { stealth: overrides.stealth } : {}),
+    ...(overrides.isEnvoy !== undefined ? { isEnvoy: overrides.isEnvoy } : {}),
     ...(overrides.summonerId ? { summonerId: overrides.summonerId } : {}),
     ...(overrides.companionKey ? { companionKey: overrides.companionKey } : {}),
     ...(overrides.companionCooldowns
@@ -2360,18 +2654,6 @@ export function createGameUnit(
       : {}),
   };
 }
-
-const WEST_STARTER_POSITIONS: readonly OffsetCoord[] = [
-  { col: 1, row: 2 },
-  { col: 1, row: 3 },
-  { col: 2, row: 2 },
-];
-
-const EAST_STARTER_POSITIONS: readonly OffsetCoord[] = [
-  { col: 10, row: 7 },
-  { col: 10, row: 6 },
-  { col: 9, row: 7 },
-];
 
 /**
  * Create a 2-to-4 player skirmish state using chosen WoW factions & races on a selected map preset.
@@ -2427,6 +2709,729 @@ export function getLairSpecies(
   const idx = getLairCoords(state.map).findIndex((c) => hexEquals(c, lairCoord));
   const id = LAIR_SPECIES_IDS[Math.max(0, idx) % LAIR_SPECIES_IDS.length];
   return LAIR_SPECIES_DEFS[id];
+}
+
+/**
+ * 即時計算動態野怪巢穴的領土格（不存入 JSON）。
+ * 半徑依等級：Lv1 = 1、Lv2 = 2、Lv3 = 3；排除玩家或 AI 已佔領之建築與所有主堡格。
+ */
+export function getNestTerritory(
+  state: GameState,
+  nest: WildNest,
+): OffsetCoord[] {
+  if (!nest.alive) {
+    return [];
+  }
+  const radius = nest.level;
+  const result: OffsetCoord[] = [];
+  const minRow = Math.max(0, nest.center.row - radius);
+  const maxRow = Math.min(state.map.rows - 1, nest.center.row + radius);
+  const minCol = Math.max(0, nest.center.col - radius);
+  const maxCol = Math.min(state.map.cols - 1, nest.center.col + radius);
+
+  for (let row = minRow; row <= maxRow; row++) {
+    for (let col = minCol; col <= maxCol; col++) {
+      const coord = { col, row };
+      if (hexDistance(coord, nest.center) > radius) continue;
+      const k = hexKey(coord);
+      const tid = getTerrainAt(state.map, coord)?.id;
+      if (!tid || tid === 'castle') continue;
+      if (
+        state.castleOwners[k] !== undefined ||
+        state.villageOwners[k] !== undefined ||
+        state.mercCampOwners?.[k] !== undefined
+      ) {
+        continue;
+      }
+      result.push(coord);
+    }
+  }
+  return result;
+}
+
+/** 全圖動態野怪總上限（排除靜態副本巢穴）：Math.max(12, aliveWildNests * 5) */
+export function getGlobalWildCap(nests: readonly WildNest[]): number {
+  const aliveNests = nests.filter((n) => n.alive && n.nestKind !== 'raid').length;
+  return Math.max(12, aliveNests * 5);
+}
+
+function isWalkableNeutralOpenHex(
+  map: GameMap,
+  coord: OffsetCoord,
+  castleOwners: Readonly<Record<string, PlayableFactionId>>,
+  villageOwners: Readonly<Record<string, PlayableFactionId>>,
+  mercCampOwners?: Readonly<Record<string, PlayableFactionId>>,
+  nests?: readonly WildNest[],
+): boolean {
+  const tid = getTerrainAt(map, coord)?.id;
+  if (
+    !tid ||
+    tid === 'river' ||
+    tid === 'mountain' ||
+    tid === 'bridge' ||
+    tid === 'castle' ||
+    tid === 'town' ||
+    tid === 'village' ||
+    tid === 'merc-camp' ||
+    tid === 'lair' ||
+    tid === 'shrine'
+  ) {
+    return false;
+  }
+  const k = hexKey(coord);
+  if (
+    castleOwners[k] !== undefined ||
+    villageOwners[k] !== undefined ||
+    mercCampOwners?.[k] !== undefined
+  ) {
+    return false;
+  }
+  if (nests?.some((n) => n.alive && hexEquals(n.center, coord))) {
+    return false;
+  }
+  return true;
+}
+
+function getActiveCastleCoords(
+  castleOwners: Readonly<Record<string, PlayableFactionId>>,
+  activeSides?: readonly PlayableFactionId[],
+): OffsetCoord[] {
+  const coords: OffsetCoord[] = [];
+  for (const [k, owner] of Object.entries(castleOwners)) {
+    if (activeSides && !activeSides.includes(owner)) continue;
+    const [cStr, rStr] = k.split(',');
+    const col = Number(cStr);
+    const row = Number(rStr);
+    if (Number.isFinite(col) && Number.isFinite(row)) {
+      coords.push({ col, row });
+    }
+  }
+  return coords;
+}
+
+function isValidWildNestSite(
+  map: GameMap,
+  coord: OffsetCoord,
+  castleCoords: readonly OffsetCoord[],
+  existingNestCenters: readonly OffsetCoord[],
+  minCastleDist: number,
+  castleOwners: Readonly<Record<string, PlayableFactionId>>,
+  villageOwners: Readonly<Record<string, PlayableFactionId>>,
+  mercCampOwners?: Readonly<Record<string, PlayableFactionId>>,
+  occupiedKeys?: ReadonlySet<string>,
+  minNestDist: number = WILD_NEST_MIN_NEST_DIST,
+): boolean {
+  if (occupiedKeys?.has(hexKey(coord))) return false;
+  if (!isWalkableNeutralOpenHex(map, coord, castleOwners, villageOwners, mercCampOwners)) {
+    return false;
+  }
+  for (const c of castleCoords) {
+    if (hexDistance(coord, c) < minCastleDist) return false;
+  }
+  for (const nc of existingNestCenters) {
+    if (hexDistance(coord, nc) < minNestDist) return false;
+  }
+  return true;
+}
+
+/**
+ * 依地圖實際地形分布與 seed 決定最適合的五色巨龍迷你巢穴顏色。
+ */
+function pickDragonColorForMap(map: GameMap, seed: number): DragonFlightColor {
+  const counts: Record<string, number> = {};
+  for (let r = 0; r < map.rows; r++) {
+    for (let c = 0; c < map.cols; c++) {
+      const tid = map.tiles[r][c];
+      counts[tid] = (counts[tid] ?? 0) + 1;
+    }
+  }
+  const scored = DRAGON_FLIGHT_COLORS.map((color, idx) => {
+    const def = DRAGON_FLIGHT_DEFS[color];
+    let score = 0;
+    if (color === 'blue' && (counts.snow ?? 0) > map.cols * map.rows * 0.25) score += 120;
+    if (color === 'bronze' && (counts.desert ?? 0) > map.cols * map.rows * 0.2) score += 120;
+    if (color === 'green' && (counts.forest ?? 0) > map.cols * map.rows * 0.2) score += 80;
+    if (color === 'black' && (counts.hills ?? 0) > map.cols * map.rows * 0.15) score += 60;
+    for (let i = 0; i < def.terrainPreference.length; i++) {
+      score += (counts[def.terrainPreference[i]] ?? 0) * (3 - i) * 0.02;
+    }
+    score += (((seed + idx * 37) >>> 0) % 19) * 0.5;
+    return { color, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0].color;
+}
+
+/**
+ * 開局生成動態野怪巢穴（最多 5 座對應 5 族群）與靜態龍族副本巢穴（大型圖 major 奧妮克希亞／中型圖 mini 五色巨龍）。
+ * 距所有參戰主堡 >= 5 格（空間充足時優先 >= 6 格）、距其他巢穴 >= 4 格（迷你副本放寬後備 >= 3 格）。
+ */
+export function buildInitialWildNests(
+  map: GameMap,
+  castleOwners: Readonly<Record<string, PlayableFactionId>>,
+  activeSides: readonly PlayableFactionId[],
+  occupiedKeys: Set<string>,
+  startUnitSeq: number,
+  seed = 0,
+): {
+  readonly nests: WildNest[];
+  readonly guardians: GameUnit[];
+  readonly nextUnitSeq: number;
+} {
+  const castleCoords = getActiveCastleCoords(castleOwners, activeSides);
+  const nests: WildNest[] = [];
+  const guardians: GameUnit[] = [];
+  const placedCenters: OffsetCoord[] = [];
+  let seq = startUnitSeq;
+
+  const targetCount = ACTIVE_WILD_FAMILY_IDS.length;
+  for (let i = 0; i < targetCount; i++) {
+    const familyId = ACTIVE_WILD_FAMILY_IDS[i];
+    const fam = WILD_FAMILY_DEFS[familyId];
+
+    let chosen: OffsetCoord | null = null;
+    for (const minDist of [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST]) {
+      let bestScore = Number.NEGATIVE_INFINITY;
+      let bestCoord: OffsetCoord | null = null;
+      for (let row = 1; row < map.rows - 1; row++) {
+        for (let col = 1; col < map.cols - 1; col++) {
+          const coord = { col, row };
+          if (
+            !isValidWildNestSite(
+              map,
+              coord,
+              castleCoords,
+              placedCenters,
+              minDist,
+              castleOwners,
+              {},
+              undefined,
+              occupiedKeys,
+            )
+          ) {
+            continue;
+          }
+          const tid = getTerrainAt(map, coord)?.id;
+          if (
+            fam.requiredTerrain &&
+            fam.requiredTerrain.length > 0 &&
+            (!tid || !fam.requiredTerrain.includes(tid))
+          ) {
+            continue;
+          }
+          let score = 0;
+          if (tid && fam.terrainPreference.includes(tid)) {
+            score += 20;
+          }
+          if (
+            fam.preferAdjacentTerrain &&
+            getNeighbors(coord, map).some(
+              (nb) => getTerrainAt(map, nb)?.id === fam.preferAdjacentTerrain,
+            )
+          ) {
+            score += 25;
+          }
+          const minCastle = castleCoords.reduce(
+            (m, c) => Math.min(m, hexDistance(coord, c)),
+            Number.POSITIVE_INFINITY,
+          );
+          score += Math.min(12, minCastle) * 2;
+          score += (((col * 17 + row * 31 + i * 13) % 11) - 5) * 0.1;
+          if (score > bestScore) {
+            bestScore = score;
+            bestCoord = coord;
+          }
+        }
+      }
+      if (bestCoord) {
+        chosen = bestCoord;
+        break;
+      }
+    }
+
+    if (!chosen) continue;
+
+    const nestId = `nest-${familyId}-${i + 1}`;
+    const guardianId = `wild-guardian-${seq++}`;
+    occupiedKeys.add(hexKey(chosen));
+    placedCenters.push(chosen);
+
+    const guardian = createGameUnit(
+      guardianId,
+      fam.eliteTemplateId,
+      'creep',
+      chosen,
+      {
+        name: fam.eliteTitle,
+        race: 'creep',
+        nestId,
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: fam.isDetectorElite,
+      },
+    );
+    guardians.push(guardian);
+    nests.push({
+      id: nestId,
+      family: familyId,
+      center: chosen,
+      level: 1,
+      guardianUnitId: guardianId,
+      nextUpgradeTurn: 1 + WILD_NEST_UPGRADE_INTERVAL,
+      nextSpawnTurn: 1 + fam.spawnInterval,
+      alive: true,
+      nestKind: 'wild',
+    });
+  }
+
+  // 靜態龍族副本巢穴：大型圖生成 1 座 major（奧妮克希亞）；中型圖生成 1 座 mini（五色巨龍迷你巢穴）
+  const raidTier: 'major' | 'mini' | null = isMajorRaidEligibleMap(map)
+    ? 'major'
+    : isMiniRaidEligibleMap(map)
+      ? 'mini'
+      : null;
+
+  if (raidTier) {
+    const dragonColor: DragonFlightColor =
+      raidTier === 'major' ? 'black' : pickDragonColorForMap(map, seed);
+    const flightDef = DRAGON_FLIGHT_DEFS[dragonColor];
+    let raidCenter: OffsetCoord | null = null;
+    const distPairs: Array<[number, number]> = [
+      [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_NEST_DIST],
+      [WILD_NEST_MIN_CASTLE_DIST, WILD_NEST_MIN_NEST_DIST],
+      [WILD_NEST_MIN_CASTLE_DIST, 3],
+    ];
+    for (const [minCastle, minNest] of distPairs) {
+      let bestScore = Number.NEGATIVE_INFINITY;
+      let bestCoord: OffsetCoord | null = null;
+      for (let row = 2; row < map.rows - 2; row++) {
+        for (let col = 2; col < map.cols - 2; col++) {
+          const coord = { col, row };
+          if (
+            !isValidWildNestSite(
+              map,
+              coord,
+              castleCoords,
+              placedCenters,
+              minCastle,
+              castleOwners,
+              {},
+              undefined,
+              occupiedKeys,
+              minNest,
+            )
+          ) {
+            continue;
+          }
+          // 須至少有 2 個可放幼龍的相鄰空地
+          const freeNbs = getNeighbors(coord, map).filter((nb) => {
+            if (occupiedKeys.has(hexKey(nb))) return false;
+            const tid = getTerrainAt(map, nb)?.id;
+            return Boolean(tid && tid !== 'lair' && tid !== 'castle' && tid !== 'merc-camp');
+          });
+          if (freeNbs.length < 2) continue;
+
+          const tid = getTerrainAt(map, coord)?.id;
+          let score = 0;
+          if (tid && flightDef.terrainPreference.includes(tid)) score += 25;
+          const distFromCenter =
+            Math.abs(col - map.cols / 2) + Math.abs(row - map.rows / 2);
+          score -= distFromCenter * 0.4;
+          if (score > bestScore) {
+            bestScore = score;
+            bestCoord = coord;
+          }
+        }
+      }
+      if (bestCoord) {
+        raidCenter = bestCoord;
+        break;
+      }
+    }
+
+    if (raidCenter) {
+      const raidNestId = `raid-${raidTier}-${dragonColor}-${seq++}`;
+      const bossId = `raid-boss-${seq++}`;
+      const bossTplId =
+        raidTier === 'major' ? CREEP_DRAGON_HERO_TEMPLATE_ID : flightDef.adultTemplateId;
+      occupiedKeys.add(hexKey(raidCenter));
+      placedCenters.push(raidCenter);
+
+      const bossUnit = createGameUnit(bossId, bossTplId, 'creep', raidCenter, {
+        race: 'creep',
+        nestId: raidNestId,
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      guardians.push(bossUnit);
+
+      const whelpPositions = getNeighbors(raidCenter, map)
+        .filter((nb) => {
+          if (occupiedKeys.has(hexKey(nb))) return false;
+          const tid = getTerrainAt(map, nb)?.id;
+          return Boolean(tid && tid !== 'lair' && tid !== 'castle' && tid !== 'merc-camp');
+        })
+        .slice(0, 2);
+
+      let totalRaidHp = bossUnit.maxHp;
+      for (const wPos of whelpPositions) {
+        occupiedKeys.add(hexKey(wPos));
+        const whelp = createGameUnit(
+          `raid-whelp-${seq++}`,
+          flightDef.whelpTemplateId,
+          'creep',
+          wPos,
+          {
+            race: 'creep',
+            nestId: raidNestId,
+            wildRole: 'patrol',
+            isElite: false,
+            isDetectorElite: false,
+          },
+        );
+        totalRaidHp += whelp.maxHp;
+        guardians.push(whelp);
+      }
+
+      nests.push({
+        id: raidNestId,
+        family: 'lion',
+        center: raidCenter,
+        level: raidTier === 'major' ? 3 : 2,
+        guardianUnitId: bossId,
+        nextUpgradeTurn: 9999,
+        nextSpawnTurn: 9999,
+        alive: true,
+        nestKind: 'raid',
+        raidTier,
+        dragonColor,
+        raidState: 'idle',
+        raidDamageBySide: {},
+        raidTotalHp: totalRaidHp,
+      });
+    }
+  }
+
+  return { nests, guardians, nextUnitSeq: seq };
+}
+
+/**
+ * 結算龍族副本巢穴通關獎勵：
+ * - 標記 nest.alive = false, raidState = 'cleared'
+ * - 清理方獲得：1 隻可控制同色 Lv1 幼龍盟友（isRaidAlly=true，清空野怪欄位，不擋人口上限但入隊計 1 人口，當回合不可行動，不被俘虜）+ 賞金（mini 100G / major 200G）+ 城鎮核心（mini 1 / major 2）
+ * - 其他累計傷害 >= 25% 總血量之勢力獲得參與賞金（mini 25G / major 50G）
+ */
+export function completeRaidNestClear(
+  state: GameState,
+  nestId: string,
+  clearingSide: PlayableFactionId,
+): GameState {
+  const nests = state.nests ?? [];
+  const target = nests.find(
+    (n) => n.id === nestId && n.nestKind === 'raid' && n.alive,
+  );
+  if (!target) return state;
+
+  const hasLivingMembers = state.units.some(
+    (u) => u.faction === 'creep' && u.hp > 0 && u.nestId === nestId,
+  );
+  if (hasLivingMembers) return state;
+
+  const tier = target.raidTier ?? 'mini';
+  const color: DragonFlightColor = target.dragonColor ?? 'black';
+  const flightDef = DRAGON_FLIGHT_DEFS[color];
+  const clearGold = tier === 'major' ? MAJOR_RAID_CLEAR_GOLD : MINI_RAID_CLEAR_GOLD;
+  const partGold =
+    tier === 'major' ? MAJOR_RAID_PARTICIPATION_GOLD : MINI_RAID_PARTICIPATION_GOLD;
+  const coreGain = tier === 'major' ? 2 : 1;
+
+  const nextNests = nests.map((n) =>
+    n.id === nestId
+      ? {
+          ...n,
+          alive: false,
+          raidState: 'cleared' as const,
+          guardianUnitId: undefined,
+        }
+      : n,
+  );
+
+  const nextGoldMutable: Record<PlayableFactionId, number> = {
+    ...state.gold,
+    [clearingSide]: (state.gold[clearingSide] ?? 0) + clearGold,
+  };
+  const nextTownCores: Record<string, number> = {
+    ...(state.townCores ?? {}),
+    [clearingSide]: (state.townCores?.[clearingSide] ?? 0) + coreGain,
+  };
+
+  const partLogs: string[] = [];
+  const totalHp = Math.max(1, target.raidTotalHp ?? 100);
+  const threshold = totalHp * RAID_PARTICIPATION_DAMAGE_RATIO;
+  if (target.raidDamageBySide) {
+    for (const [sideKey, dmg] of Object.entries(target.raidDamageBySide)) {
+      const side = sideKey as PlayableFactionId;
+      if (side === clearingSide) continue;
+      if (typeof dmg === 'number' && dmg >= threshold) {
+        nextGoldMutable[side] = (nextGoldMutable[side] ?? 0) + partGold;
+        partLogs.push(
+          `💰 ${getSideLabel(state, side)} 因對龍巢造成 ≥25% 傷害，獲得參與賞金 +${partGold}G！`,
+        );
+      }
+    }
+  }
+
+  // 尋找幼龍盟友部署格（優先巢穴中心，其次相鄰空格）
+  const candidates = [target.center, ...getNeighbors(target.center, state.map)].filter(
+    (c) => {
+      const tid = getTerrainAt(state.map, c)?.id;
+      if (!tid || tid === 'lair') return false;
+      return !state.units.some((u) => u.hp > 0 && hexEquals(u.position, c));
+    },
+  );
+  const spawnCoord = candidates[0] ?? target.center;
+  const sidePreset = getFactionPreset(state.factions[clearingSide]);
+  const allyWhelp = createGameUnit(
+    `${clearingSide}-raid-ally-${state.nextUnitSeq}`,
+    flightDef.whelpTemplateId,
+    clearingSide,
+    spawnCoord,
+    {
+      race: sidePreset.raceId,
+      alignment: sidePreset.alignment,
+      isRaidAlly: true,
+      movesLeft: 0,
+      hasMoved: true,
+      hasAttacked: true,
+    },
+  );
+
+  const tierTitle =
+    tier === 'major'
+      ? '大型奧妮克希亞龍族副本'
+      : `迷你${flightDef.name}巢穴`;
+
+  return {
+    ...state,
+    nests: nextNests,
+    units: [...state.units, allyWhelp],
+    gold: nextGoldMutable,
+    townCores: nextTownCores as Readonly<Partial<Record<PlayableFactionId, number>>>,
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `🐉 ${getSideLabel(state, clearingSide)} 通關「${flightDef.icon} ${tierTitle}」！收編可控制盟友「${allyWhelp.name}」（Lv1），並獲得 +${clearGold}G 與 🏛️ 城鎮核心 ×${coreGain}！`,
+      ...partLogs,
+    ),
+  };
+}
+
+/**
+ * 計算擊殺動態野怪（屬於 WildNest）的 XP 與金幣獎勵（獎勵倒置原則）：
+ * - 一般巡邏／外溢／遷徙野怪：擊殺 XP 約為一般敵軍 60%（英雄高於目標 >= 3 級再減半）、低額金幣
+ * - 精英守巢首領：完整擊殺 XP + 高額精英金幣賞金
+ */
+export function calcWildKillReward(
+  killer: Pick<GameUnit, 'level' | 'isHero'>,
+  victim: Pick<GameUnit, 'level' | 'faction' | 'nestId' | 'isElite' | 'typeId'>,
+  nests?: readonly WildNest[],
+): { readonly xp: number; readonly gold: number } | null {
+  if (victim.faction !== 'creep' || !victim.nestId) {
+    return null;
+  }
+  const baseXp = Math.max(4, victim.level * 8);
+  const nest = nests?.find((n) => n.id === victim.nestId);
+  const fam = nest ? WILD_FAMILY_DEFS[nest.family] : WILD_FAMILY_DEFS.gnoll;
+
+  if (victim.isElite) {
+    return {
+      xp: baseXp,
+      gold: fam.eliteKillGold,
+    };
+  }
+
+  let xp = Math.max(2, Math.round(baseXp * 0.6));
+  if (killer.isHero && killer.level >= victim.level + 3) {
+    xp = Math.max(1, Math.floor(xp / 2));
+  }
+  return {
+    xp,
+    gold: fam.basicKillGold,
+  };
+}
+
+/**
+ * 清理無守護者的存活野怪巢穴：
+ * - 標記 nest.alive = false
+ * - 給予清理方 townCores[side] += 1 與一次性賞金（Lv1: 40 / Lv2: 70 / Lv3: 110）
+ * - 原巢存活巡邏怪轉為 migrating（同組共享 migrationGroupId）
+ */
+export function clearWildNest(
+  state: GameState,
+  nestId: string,
+  clearingSide: PlayableFactionId,
+): GameState {
+  const nests = state.nests ?? [];
+  const targetNest = nests.find((n) => n.id === nestId && n.alive);
+  if (!targetNest) {
+    return state;
+  }
+
+  const hasLivingGuardian = Boolean(
+    targetNest.guardianUnitId &&
+      state.units.some((u) => u.id === targetNest.guardianUnitId && u.hp > 0),
+  );
+  if (hasLivingGuardian) {
+    return state;
+  }
+
+  const fam = WILD_FAMILY_DEFS[targetNest.family];
+  const bounty = WILD_NEST_CLEAR_BOUNTY[targetNest.level];
+  const migrationGroupId = `mig-${targetNest.id}-t${state.turn}`;
+
+  const nextNests = nests.map((n) =>
+    n.id === nestId
+      ? {
+          ...n,
+          alive: false,
+          guardianUnitId: undefined,
+          promotionTurn: undefined,
+        }
+      : n,
+  );
+
+  let migratedCount = 0;
+  const nextUnits = state.units.map((u) => {
+    if (
+      u.faction === 'creep' &&
+      u.hp > 0 &&
+      u.nestId === nestId &&
+      u.wildRole === 'patrol'
+    ) {
+      migratedCount++;
+      return {
+        ...u,
+        wildRole: 'migrating' as const,
+        migrationGroupId,
+      };
+    }
+    return u;
+  });
+
+  const nextTownCores: Record<string, number> = {
+    ...(state.townCores ?? {}),
+    [clearingSide]: (state.townCores?.[clearingSide] ?? 0) + 1,
+  };
+
+  const nextGold = {
+    ...state.gold,
+    [clearingSide]: (state.gold[clearingSide] ?? 0) + bounty,
+  };
+
+  const migNote =
+    migratedCount > 0
+      ? `（剩餘 ${migratedCount} 隻巡邏怪失去領地，開始群體遷徙尋找新巢！）`
+      : '';
+
+  return {
+    ...state,
+    nests: nextNests,
+    units: nextUnits,
+    townCores: nextTownCores as Readonly<Partial<Record<PlayableFactionId, number>>>,
+    gold: nextGold,
+    log: appendLog(
+      state.log,
+      `🏆 ${getSideLabel(state, clearingSide)} 清理了 Lv${targetNest.level}「${fam.icon} ${fam.name}」(${targetNest.center.col},${targetNest.center.row})，獲得「🏛️ 城鎮核心 ×1」與賞金 +${bounty}G${migNote}`,
+    ),
+  };
+}
+
+export interface BuildVillageWithCoreResult {
+  readonly state: GameState;
+  readonly built: boolean;
+  readonly coord?: OffsetCoord;
+  readonly error?: string;
+}
+
+/**
+ * 消耗 1 個「城鎮核心」，由指定非使者單位在目前所在之合法中立空地建造 Lv1 村莊（立即納入人口上限 +2）。
+ */
+export function buildVillageWithTownCore(
+  state: GameState,
+  side: PlayableFactionId,
+  unitId: string,
+): BuildVillageWithCoreResult {
+  if (state.winner !== null) {
+    return { state, built: false, error: '對戰已結束' };
+  }
+  const currentCores = state.townCores?.[side] ?? 0;
+  if (currentCores < 1) {
+    return { state, built: false, error: '城鎮核心不足（清理野怪巢穴可獲得）' };
+  }
+  const unit = state.units.find(
+    (u) => u.id === unitId && u.faction === side && u.hp > 0,
+  );
+  if (!unit) {
+    return { state, built: false, error: '找不到指定的存活己方單位' };
+  }
+  if (unit.isEnvoy || unit.summonerId) {
+    return { state, built: false, error: '使者與召喚夥伴無法使用城鎮核心建村' };
+  }
+
+  const coord = unit.position;
+  if (
+    !isWalkableNeutralOpenHex(
+      state.map,
+      coord,
+      state.castleOwners,
+      state.villageOwners,
+      state.mercCampOwners,
+      state.nests,
+    )
+  ) {
+    return {
+      state,
+      built: false,
+      error: '此格非合法中立空地（須為可步行陸地且無水域、建築或存活巢穴）',
+    };
+  }
+
+  const nextTiles = state.map.tiles.map((rowArr, r) =>
+    r === coord.row
+      ? rowArr.map((tile, c) => (c === coord.col ? ('village' as TerrainId) : tile))
+      : rowArr,
+  );
+  const nextMap: GameMap = {
+    ...state.map,
+    tiles: nextTiles,
+  };
+  const key = hexKey(coord);
+  const nextVillageOwners: Readonly<Record<string, PlayableFactionId>> = {
+    ...state.villageOwners,
+    [key]: side,
+  };
+  const nextTownCores: Readonly<Partial<Record<PlayableFactionId, number>>> = {
+    ...(state.townCores ?? {}),
+    [side]: currentCores - 1,
+  };
+  const nextBuildingHp = state.buildingHp
+    ? { ...state.buildingHp, [key]: getBuildingMaxHp('village', 1) }
+    : state.buildingHp;
+
+  const nextState = refreshFogForState({
+    ...state,
+    map: nextMap,
+    villageOwners: nextVillageOwners,
+    townCores: nextTownCores,
+    ...(nextBuildingHp ? { buildingHp: nextBuildingHp } : {}),
+    log: appendLog(
+      state.log,
+      `🏡 ${getSideLabel(state, side)} 的 ${unit.name} 消耗 1 個城鎮核心，於 (${coord.col},${coord.row}) 建立了新的 Lv1 村莊（人口上限 +2）！`,
+    ),
+  });
+
+  return { state: nextState, built: true, coord };
 }
 
 export function applyRacialCastleTerrain(
@@ -2535,29 +3540,6 @@ export function createInitialSkirmishState(
     activeSides,
   );
 
-  // 僅內建預設地圖使用固定角落初始座標；自訂地圖一律依玩家實際城堡群組自動配置出生點！
-  const cornerStarters: Partial<Record<FactionId, readonly OffsetCoord[]>> = !isPreset
-    ? {}
-    : effectivePlayerCount === 2
-      ? {
-          player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
-          enemy: presetDef?.southEastStarters ?? EAST_STARTER_POSITIONS,
-        }
-      : {
-          player: presetDef?.northWestStarters ?? WEST_STARTER_POSITIONS,
-          enemy: presetDef?.northEastStarters ?? EAST_STARTER_POSITIONS,
-          side3: presetDef?.southWestStarters ?? [
-            { col: 1, row: Math.max(0, map.rows - 2) },
-            { col: 2, row: Math.max(0, map.rows - 2) },
-            { col: 1, row: Math.max(0, map.rows - 3) },
-          ],
-          side4: presetDef?.southEastStarters ?? [
-            { col: Math.max(0, map.cols - 2), row: Math.max(0, map.rows - 2) },
-            { col: Math.max(0, map.cols - 3), row: Math.max(0, map.rows - 2) },
-            { col: Math.max(0, map.cols - 2), row: Math.max(0, map.rows - 3) },
-          ],
-        };
-
   const occupiedKeys = new Set<string>();
   const findClusterStarters = (side: FactionId, count: number): OffsetCoord[] => {
     const ownedCastleCoords: OffsetCoord[] = [];
@@ -2570,7 +3552,7 @@ export function createInitialSkirmishState(
     ownedCastleCoords.sort((a, b) => a.row - b.row || a.col - b.col);
 
     const chosen: OffsetCoord[] = [];
-    // 優先在己方城堡上放最多 2 支單位（保留至少 1 格空城堡供首回合招募），其餘放緊鄰非河流空地
+    // 優先在己方城堡上放最多 1 支主帥英雄（保留其餘空城堡格供首回合招募），若僅 1 格城堡則放緊鄰空地
     const maxOnCastle = Math.max(0, Math.min(count, ownedCastleCoords.length - 1));
     for (const coord of ownedCastleCoords.slice(0, maxOnCastle)) {
       const k = hexKey(coord);
@@ -2580,12 +3562,12 @@ export function createInitialSkirmishState(
       }
     }
 
-    // 在城堡周圍找鄰格空地補齊其餘初始單位
+    // 在城堡周圍找鄰格空地補齊出生點
     const candidatePool: OffsetCoord[] = [];
     for (const c of ownedCastleCoords) {
-      for (const nb of getNeighbors(c, map)) {
+      for (const nb of getNeighbors(c, adaptedMap)) {
         const nk = hexKey(nb);
-        const terr = getTerrainAt(map, nb)?.id;
+        const terr = getTerrainAt(adaptedMap, nb)?.id;
         if (
           !occupiedKeys.has(nk) &&
           terr &&
@@ -2606,13 +3588,13 @@ export function createInitialSkirmishState(
       occupiedKeys.add(hexKey(nb));
     }
 
-    // 若地圖城堡數少於玩家數（例如於 4 城小地圖開 5+ 人），掃描全域非河流空地作為後備出生點
+    // 若地圖城堡數少於玩家數，掃描全域非河流空地作為後備出生點
     if (chosen.length < count) {
-      for (let row = 1; row < map.rows - 1 && chosen.length < count; row++) {
-        for (let col = 1; col < map.cols - 1 && chosen.length < count; col++) {
+      for (let row = 1; row < adaptedMap.rows - 1 && chosen.length < count; row++) {
+        for (let col = 1; col < adaptedMap.cols - 1 && chosen.length < count; col++) {
           const coord = { col, row };
           const k = hexKey(coord);
-          const terr = getTerrainAt(map, coord)?.id;
+          const terr = getTerrainAt(adaptedMap, coord)?.id;
           if (!occupiedKeys.has(k) && terr && terr !== 'river') {
             chosen.push(coord);
             occupiedKeys.add(k);
@@ -2624,35 +3606,26 @@ export function createInitialSkirmishState(
     return chosen;
   };
 
+  // 開局規則：移除所有預設一般兵種與傭兵，各參戰勢力僅保留主帥英雄駐守主堡（固定金幣由玩家自行招募）
   const units: GameUnit[] = [];
   for (const side of activeSides) {
     const preset = getFactionPreset(fullFactions[side]);
-    const presetCoords = cornerStarters[side];
-    let positions: readonly OffsetCoord[];
-    if (presetCoords && presetCoords.length >= preset.starterIds.length) {
-      positions = presetCoords;
-      for (const pos of presetCoords.slice(0, preset.starterIds.length)) {
-        occupiedKeys.add(hexKey(pos));
-      }
-    } else {
-      positions = findClusterStarters(side, preset.starterIds.length);
-    }
-
+    const heroTemplateId = preset.heroId ?? preset.starterIds[0];
+    if (!heroTemplateId) continue;
+    const heroPos = findClusterStarters(side, 1)[0] ?? { col: 1, row: 1 };
     const prefix = side === 'player' ? 'p' : side === 'enemy' ? 'e' : side;
-    preset.starterIds.forEach((tplId, idx) => {
-      units.push(
-        createGameUnit(
-          `${prefix}-${tplId}-${idx}`,
-          tplId,
-          side,
-          positions[idx] ?? { col: 1, row: 1 },
-          {
-            race: preset.raceId,
-            alignment: preset.alignment,
-          },
-        ),
-      );
-    });
+    units.push(
+      createGameUnit(
+        `${prefix}-${heroTemplateId}-0`,
+        heroTemplateId,
+        side,
+        heroPos,
+        {
+          race: preset.raceId,
+          alignment: preset.alignment,
+        },
+      ),
+    );
   }
 
   const sideSummary =
@@ -2728,6 +3701,18 @@ export function createInitialSkirmishState(
     );
   }
 
+  // 生成動態野怪生態系統巢穴（距所有參戰主堡 >= 5 格，每巢 1 隻初始守巢精英怪）＋ 中／大型圖龍族副本巢穴
+  const wildInit = buildInitialWildNests(
+    adaptedMap,
+    castleOwners,
+    activeSides,
+    occupiedKeys,
+    initialUnitSeq,
+    initialSeed,
+  );
+  units.push(...wildInit.guardians);
+  initialUnitSeq = wildInit.nextUnitSeq;
+
   const baseState: GameState = {
     map: adaptedMap,
     ...(mapId ? { mapId } : {}),
@@ -2749,13 +3734,15 @@ export function createInitialSkirmishState(
     buildingHp: buildInitialBuildingHp(adaptedMap),
     ...(Object.keys(lairTerritories).length > 0 ? { lairTerritories } : {}),
     ...(Object.keys(lairSpecies).length > 0 ? { lairSpecies } : {}),
+    nests: wildInit.nests,
+    townCores: {},
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
     nextUnitSeq: initialUnitSeq,
     winner: null,
     rngSeed: initialSeed >>> 0,
     log: [
-      `第 1 回合（黎明）${mapTag}${fogOfWar ? '（🌫️ 戰爭迷霧）' : ''}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G。`,
+      `第 1 回合（黎明）${mapTag}${fogOfWar ? '（🌫️ 戰爭迷霧）' : ''}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G，首回合招募後可立即行動。`,
     ],
   };
 
@@ -3139,24 +4126,31 @@ export function recruitUnit(
     return { state, recruitedUnit: null, error: '該城堡格已有單位駐守' };
   }
 
+  const canActImmediately = state.turn === 1;
+  const actionOverrides = canActImmediately
+    ? {
+        movesLeft: tpl.maxMoves,
+        hasMoved: false,
+        hasAttacked: false,
+      }
+    : {
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      };
+
   const newUnit = createGameUnit(
     `${faction === 'player' ? 'p' : 'e'}-recruit-${state.nextUnitSeq}`,
     templateId,
     faction,
     castleCoord,
     tpl.isHybridHero || tpl.typeId === GOBROU_HERO_TEMPLATE_ID
-      ? {
-          movesLeft: 0,
-          hasMoved: true,
-          hasAttacked: true,
-        }
+      ? actionOverrides
       : {
           ...(tpl.isEnvoy ? { name: `${RACES[factionPreset.raceId].name}使者` } : {}),
           race: factionPreset.raceId,
           alignment: factionPreset.alignment,
-          movesLeft: 0,
-          hasMoved: true,
-          hasAttacked: true,
+          ...actionOverrides,
         },
   );
 
@@ -4744,6 +5738,8 @@ export function recruitCaravanAtGoblinCastle(
       ? preferredSpawn
       : option.spawnHexes[0];
 
+  const canActImmediately = state.turn === 1;
+  const caravanTpl = UNIT_TEMPLATES['kodo-caravan'];
   const caravanUnit: GameUnit = {
     ...createGameUnit(
       `${faction === 'player' ? 'p' : faction === 'enemy' ? 'e' : faction}-caravan-${state.nextUnitSeq}`,
@@ -4753,9 +5749,17 @@ export function recruitCaravanAtGoblinCastle(
       {
         race: factionPreset.raceId,
         alignment: factionPreset.alignment,
-        movesLeft: 0,
-        hasMoved: true,
-        hasAttacked: true,
+        ...(canActImmediately && caravanTpl
+          ? {
+              movesLeft: caravanTpl.maxMoves,
+              hasMoved: false,
+              hasAttacked: false,
+            }
+          : {
+              movesLeft: 0,
+              hasMoved: true,
+              hasAttacked: true,
+            }),
       },
     ),
     caravanOrigin: option.castleCoord,
@@ -5189,7 +6193,7 @@ export function moveUnit(
     );
   }
 
-  const movedState = recalculateStealthDetection(
+  let movedState = recalculateStealthDetection(
     refreshFogForState({
       ...state,
       units: nextUnits,
@@ -5201,6 +6205,19 @@ export function moveUnit(
       log: newEntries.length > 0 ? appendLog(state.log, ...newEntries) : state.log,
     }),
   );
+
+  // 若非夥伴單位踏入無守護者之存活野怪／副本巢穴核心，立即清理巢穴並領取城鎮核心與賞金
+  if (!isCompanion && movedState.nests && movedState.nests.length > 0) {
+    const steppedNest = movedState.nests.find(
+      (n) => n.alive && hexEquals(n.center, target),
+    );
+    if (steppedNest) {
+      movedState =
+        steppedNest.nestKind === 'raid'
+          ? completeRaidNestClear(movedState, steppedNest.id, unit.faction)
+          : clearWildNest(movedState, steppedNest.id, unit.faction);
+    }
+  }
 
   return {
     state: autoMergeOutOfCombatRexxarPacks(movedState),
@@ -5327,8 +6344,11 @@ export function attackUnit(
     .map((s) => `${s.actorName}${s.hit ? `-${s.damage}` : '未中'}`)
     .join(' → ');
 
+  const wildKillReward = resolution.defenderKilled
+    ? calcWildKillReward(attacker, defender, state.nests)
+    : null;
   const attackerXpGain = resolution.defenderKilled
-    ? Math.max(4, defender.level * 8)
+    ? (wildKillReward ? wildKillReward.xp : Math.max(4, defender.level * 8))
     : Math.max(1, defender.level);
   const defenderXpGain = resolution.attackerKilled
     ? Math.max(4, attacker.level * 8)
@@ -5840,6 +6860,102 @@ export function attackUnit(
     }
   }
 
+  // 動態野怪擊殺金幣賞金（獎勵倒置）、守巢首領陣亡倒數晉升，以及副本巢穴聯動拉怪／傷害累計／清空通關
+  let nextNests = state.nests;
+  let clearedRaidNestId: string | null = null;
+  if (defender.faction === 'creep' && defender.nestId && nextNests) {
+    const defNest = nextNests.find((n) => n.id === defender.nestId && n.alive);
+    if (defNest?.nestKind === 'raid') {
+      const attackerSide: PlayableFactionId = attacker.faction;
+      const dealt = Math.max(0, defender.hp - resolution.defenderHpAfter);
+      const shouldTriggerMajorPhase2 =
+        defNest.raidTier === 'major' &&
+        !defNest.phaseTriggered &&
+        defNest.guardianUnitId === defender.id &&
+        !resolution.defenderKilled &&
+        resolution.defenderHpAfter <= Math.floor(defender.maxHp / 2);
+
+      if (shouldTriggerMajorPhase2) {
+        const phaseWhelpHexes = getNeighbors(defNest.center, state.map)
+          .filter((nb) => {
+            const tid = getTerrainAt(state.map, nb)?.id;
+            if (!tid || tid === 'lair' || tid === 'castle' || tid === 'merc-camp') {
+              return false;
+            }
+            return !finalUnits.some((u) => u.hp > 0 && hexEquals(u.position, nb));
+          })
+          .slice(0, 2);
+
+        const spawnedWhelps: GameUnit[] = [];
+        for (const wPos of phaseWhelpHexes) {
+          spawnedWhelps.push(
+            createGameUnit(
+              `raid-phase2-whelp-${nextUnitSeq++}`,
+              DRAGON_FLIGHT_DEFS.black.whelpTemplateId,
+              'creep',
+              wPos,
+              {
+                race: 'creep',
+                nestId: defNest.id,
+                wildRole: 'patrol',
+                isElite: false,
+                isDetectorElite: false,
+              },
+            ),
+          );
+        }
+        if (spawnedWhelps.length > 0) {
+          finalUnits = [...finalUnits, ...spawnedWhelps];
+        }
+        newLogs.push(
+          `🐉🔥 警報！奧妮克希亞血量降至 50% 以下，觸發二階段喚雛，於龍巢周圍召喚了 ${spawnedWhelps.length} 隻「黑龍幼龍」增援！`,
+        );
+      }
+
+      nextNests = nextNests.map((n) => {
+        if (n.id !== defNest.id) return n;
+        const prevDmg = n.raidDamageBySide?.[attackerSide] ?? 0;
+        return {
+          ...n,
+          raidState: 'engaged' as const,
+          ...(shouldTriggerMajorPhase2 ? { phaseTriggered: true } : {}),
+          raidDamageBySide: {
+            ...(n.raidDamageBySide ?? {}),
+            [attackerSide]: prevDmg + dealt,
+          },
+          ...(resolution.defenderKilled && n.guardianUnitId === defender.id
+            ? { guardianUnitId: undefined }
+            : {}),
+        };
+      });
+      if (
+        resolution.defenderKilled &&
+        !finalUnits.some((u) => u.faction === 'creep' && u.hp > 0 && u.nestId === defNest.id)
+      ) {
+        clearedRaidNestId = defNest.id;
+      }
+    } else if (resolution.defenderKilled) {
+      if (wildKillReward && wildKillReward.gold > 0) {
+        nextGold = {
+          ...nextGold,
+          [attacker.faction]: (nextGold[attacker.faction] ?? 0) + wildKillReward.gold,
+        };
+        newLogs.push(
+          `💰 擊殺${defender.isElite ? '精英守巢首領' : '荒越野怪'}「${defender.name}」獲得賞金 +${wildKillReward.gold}G！`,
+        );
+      }
+      nextNests = nextNests.map((n) =>
+        n.id === defender.nestId && n.alive && n.guardianUnitId === defender.id
+          ? {
+              ...n,
+              guardianUnitId: undefined,
+              promotionTurn: state.turn + WILD_NEST_OLD_PROMOTION_DELAY,
+            }
+          : n,
+      );
+    }
+  }
+
   const winner = checkWinner(finalUnits);
   if (winner) {
     newLogs.unshift(`🏆 ${getSideLabel(state, winner)} 殲滅所有敵軍，獲得勝利！`);
@@ -5898,11 +7014,20 @@ export function attackUnit(
     ...(retaliation.treaties !== undefined ? { treaties: retaliation.treaties } : {}),
     ...(nextMercTreaties !== undefined ? { mercTreaties: nextMercTreaties } : {}),
     ...(nextMediationPacts !== undefined ? { mediationPacts: nextMediationPacts } : {}),
+    ...(nextNests !== undefined ? { nests: nextNests } : {}),
     pendingAdvancement,
     winner,
     rngSeed: (state.rngSeed + 1) >>> 0,
     log: appendLog(state.log, ...newLogs),
   };
+
+  if (clearedRaidNestId) {
+    nextAttackState = completeRaidNestClear(
+      nextAttackState,
+      clearedRaidNestId,
+      attacker.faction,
+    );
+  }
 
   if (winner === null) {
     nextAttackState = autoMergeOutOfCombatRexxarPacks(nextAttackState);
@@ -6252,8 +7377,9 @@ export function runCreepPhase(state: GameState): GameState {
 
   const lairCoords = getLairCoords(state.map);
   const mercCampCoords = getMercCampCoords(state.map);
+  const hasNests = (state.nests?.length ?? 0) > 0;
   const hasCreeps = state.units.some((u) => u.faction === 'creep' && u.hp > 0);
-  if (lairCoords.length === 0 && mercCampCoords.length === 0 && !hasCreeps) {
+  if (lairCoords.length === 0 && mercCampCoords.length === 0 && !hasNests && !hasCreeps) {
     return state;
   }
 
@@ -6261,20 +7387,50 @@ export function runCreepPhase(state: GameState): GameState {
   const nextTerritories: Record<string, number> = {
     ...(state.lairTerritories ?? buildInitialLairTerritories(state.map)),
   };
+  let nextNests: WildNest[] = [...(state.nests ?? [])];
+  const nestTerritoryKeySets = new Map<string, Set<string>>();
+  for (const nest of nextNests) {
+    if (nest.alive) {
+      nestTerritoryKeySets.set(
+        nest.id,
+        new Set(getNestTerritory(state, nest).map((c) => hexKey(c))),
+      );
+    }
+  }
+
   let nextUnits: GameUnit[] = state.units.map((u) => {
     if (u.faction !== 'creep') {
       return u;
     }
-    // 巢穴／傭兵營地旁守軍於回合初回復 +4 HP 並解除中毒
+    // 巢穴／傭兵營地旁守軍於回合初回復 +4 HP 並解除中毒；動態巢穴巡邏怪於領土內回復 +2 HP；魚人於水域旁額外回復
     let hp = u.hp;
     let poisoned = Boolean(u.poisoned);
     const homeAnchor = u.homeMercCamp ?? u.homeLair;
     const nearHome = homeAnchor ? hexDistance(u.position, homeAnchor) <= 1 : false;
+    const inWildTerritory =
+      u.nestId !== undefined &&
+      u.wildRole === 'patrol' &&
+      Boolean(nestTerritoryKeySets.get(u.nestId)?.has(hexKey(u.position)));
+    const nestObj = u.nestId ? nextNests.find((n) => n.id === u.nestId) : undefined;
+    const fam = nestObj ? WILD_FAMILY_DEFS[nestObj.family] : undefined;
+    const nearWater =
+      fam?.waterHealAmount !== undefined &&
+      (getTerrainAt(state.map, u.position)?.id === 'river' ||
+        getNeighbors(u.position, state.map).some(
+          (nb) => getTerrainAt(state.map, nb)?.id === 'river',
+        ));
+
     if (nearHome) {
       poisoned = false;
       hp = Math.min(u.maxHp, hp + 4);
+    } else if (inWildTerritory) {
+      poisoned = false;
+      hp = Math.min(u.maxHp, hp + WILD_PATROL_TERRITORY_HEAL);
     } else if (poisoned) {
       hp = Math.max(1, hp - POISON_TICK_DAMAGE);
+    }
+    if (nearWater && fam?.waterHealAmount) {
+      hp = Math.min(u.maxHp, hp + fam.waterHealAmount);
     }
     const movesLeft = u.slowed ? Math.max(1, Math.floor(u.maxMoves / 2)) : u.maxMoves;
     return {
@@ -6444,7 +7600,209 @@ export function runCreepPhase(state: GameState): GameState {
     }
   }
 
+  // 1.8 動態野怪生態系統：巢穴升級、晉升新首領、三層上限生成與外溢（靜態副本 nestKind === 'raid' 不升級／不生怪／不晉升，僅檢查脫戰）
+  if (nextNests.length > 0) {
+    nextNests = nextNests.map((nest) => {
+      if (!nest.alive) return nest;
+      if (nest.nestKind === 'raid') {
+        if (nest.raidState === 'engaged') {
+          const engageRadius = nest.level + 2;
+          const anyEnemyNearby = nextUnits.some(
+            (u) =>
+              u.faction !== 'creep' &&
+              u.hp > 0 &&
+              hexDistance(u.position, nest.center) <= engageRadius,
+          );
+          if (!anyEnemyNearby) {
+            return { ...nest, raidState: 'idle' as const };
+          }
+        }
+        return nest;
+      }
+      const fam = WILD_FAMILY_DEFS[nest.family];
+      let updatedNest: WildNest = nest;
+
+      const hasLivingGuardian = Boolean(
+        updatedNest.guardianUnitId &&
+          nextUnits.some(
+            (u) => u.id === updatedNest.guardianUnitId && u.hp > 0,
+          ),
+      );
+
+      // (a) 首領已死：暫停升級，啟動或結算晉升新首領倒數
+      if (!hasLivingGuardian) {
+        if (updatedNest.guardianUnitId !== undefined) {
+          updatedNest = {
+            ...updatedNest,
+            guardianUnitId: undefined,
+            promotionTurn:
+              updatedNest.promotionTurn ??
+              state.turn + WILD_NEST_OLD_PROMOTION_DELAY,
+          };
+        } else if (updatedNest.promotionTurn === undefined) {
+          updatedNest = {
+            ...updatedNest,
+            promotionTurn: state.turn + WILD_NEST_OLD_PROMOTION_DELAY,
+          };
+        }
+
+        if (
+          updatedNest.promotionTurn !== undefined &&
+          state.turn >= updatedNest.promotionTurn
+        ) {
+          const patrolCandidates = nextUnits
+            .filter(
+              (u) =>
+                u.faction === 'creep' &&
+                u.hp > 0 &&
+                u.nestId === updatedNest.id &&
+                u.wildRole === 'patrol',
+            )
+            .sort((a, b) => b.xp - a.xp || b.hp - a.hp);
+
+          if (patrolCandidates.length > 0) {
+            const chosen = patrolCandidates[0];
+            const eliteTpl = UNIT_TEMPLATES[fam.eliteTemplateId];
+            const newMaxHp = Math.round(chosen.maxHp * WILD_ELITE_PROMOTION_HP_MULT);
+            const mergedAbilities = Array.from(
+              new Set([
+                ...(chosen.abilities ?? []),
+                ...(eliteTpl?.abilities ?? []),
+              ]),
+            );
+            const promotedUnit: GameUnit = {
+              ...chosen,
+              name: fam.eliteTitle,
+              wildRole: 'guardian',
+              isElite: true,
+              isDetectorElite: fam.isDetectorElite,
+              maxHp: newMaxHp,
+              hp: newMaxHp,
+              weapons: chosen.weapons.map((w) => ({
+                ...w,
+                damage: Math.max(
+                  w.damage + 1,
+                  Math.round(w.damage * WILD_ELITE_PROMOTION_DMG_MULT),
+                ),
+              })),
+              ...(mergedAbilities.length > 0 ? { abilities: mergedAbilities } : {}),
+            };
+            nextUnits = nextUnits.map((u) =>
+              u.id === chosen.id ? promotedUnit : u,
+            );
+            updatedNest = {
+              ...updatedNest,
+              guardianUnitId: promotedUnit.id,
+              promotionTurn: undefined,
+              nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
+            };
+            creepLogs.push(
+              `👑 「${chosen.name}」於 ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 晉升為新「${fam.eliteTitle}」！`,
+            );
+          }
+        }
+      } else if (
+        updatedNest.level < WILD_NEST_MAX_LEVEL &&
+        state.turn >= updatedNest.nextUpgradeTurn
+      ) {
+        // (b) 首領存活：每 7 回合升 1 級（Lv1 -> Lv2 -> Lv3）
+        const nextLevel = (updatedNest.level + 1) as 1 | 2 | 3;
+        updatedNest = {
+          ...updatedNest,
+          level: nextLevel,
+          nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
+        };
+        creepLogs.push(
+          `🕳️ ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 擴張升級至 Lv${nextLevel}（領土半徑 ${nextLevel}）！`,
+        );
+      }
+
+      // (c) 定時生怪與外溢（遵守單巢巡邏、單巢外溢 2、全圖 Math.max(12, aliveNests*5) 三層上限）
+      if (state.turn >= updatedNest.nextSpawnTurn) {
+        updatedNest = {
+          ...updatedNest,
+          nextSpawnTurn: state.turn + fam.spawnInterval,
+        };
+        const globalCap = getGlobalWildCap(nextNests);
+        const raidNestIds = new Set(
+          nextNests.filter((n) => n.nestKind === 'raid').map((n) => n.id),
+        );
+        const globalWildCount = nextUnits.filter(
+          (u) =>
+            u.faction === 'creep' &&
+            u.hp > 0 &&
+            u.nestId !== undefined &&
+            !raidNestIds.has(u.nestId),
+        ).length;
+
+        if (globalWildCount < globalCap) {
+          const patrolCount = nextUnits.filter(
+            (u) =>
+              u.faction === 'creep' &&
+              u.hp > 0 &&
+              u.nestId === updatedNest.id &&
+              u.wildRole === 'patrol',
+          ).length;
+          const wanderingCount = nextUnits.filter(
+            (u) =>
+              u.faction === 'creep' &&
+              u.hp > 0 &&
+              u.nestId === updatedNest.id &&
+              u.wildRole === 'wandering',
+          ).length;
+          const patrolCap = WILD_NEST_PATROL_CAPS[updatedNest.level];
+          const spawnRole: 'patrol' | 'wandering' | null =
+            patrolCount < patrolCap
+              ? 'patrol'
+              : wanderingCount < WILD_NEST_WANDERING_CAP_PER_NEST
+                ? 'wandering'
+                : null;
+
+          if (spawnRole) {
+            const spawnCandidates = [
+              updatedNest.center,
+              ...getNeighbors(updatedNest.center, state.map),
+            ].filter((c) => {
+              const t = getTerrainAt(state.map, c)?.id;
+              if (!t || t === 'river' || t === 'mountain' || t === 'lair' || t === 'castle') {
+                return false;
+              }
+              return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, c));
+            });
+
+            if (spawnCandidates.length > 0) {
+              const spawnPos =
+                spawnCandidates[Math.floor(rng.next() * spawnCandidates.length)];
+              const spawned = createGameUnit(
+                `wild-${updatedNest.family}-${nextUnitSeq++}`,
+                fam.basicTemplateId,
+                'creep',
+                spawnPos,
+                {
+                  race: 'creep',
+                  nestId: updatedNest.id,
+                  wildRole: spawnRole,
+                  isElite: false,
+                  isDetectorElite: false,
+                },
+              );
+              nextUnits.push(spawned);
+              creepLogs.push(
+                spawnRole === 'wandering'
+                  ? `🐾 ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 族群飽和，「${spawned.name}」外溢成為遊蕩野怪！`
+                  : `🐾 ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 誕生了巡邏野怪「${spawned.name}」！`,
+              );
+            }
+          }
+        }
+      }
+
+      return updatedNest;
+    });
+  }
+
   // 2. 野怪與營地駐守傭兵行動：鎖定踏入所屬領域／警戒半徑內的入侵者，否則於外圍巡邏
+  const activeCastleCoords = getActiveCastleCoords(state.castleOwners, state.activeSides);
   const creepIds = nextUnits
     .filter((u) => u.faction === 'creep' && u.hp > 0)
     .map((u) => u.id);
@@ -6453,15 +7811,153 @@ export function runCreepPhase(state: GameState): GameState {
     const creep = nextUnits.find((u) => u.id === creepId && u.hp > 0);
     if (!creep) continue;
 
+    // 2a. 遷徙殘部：朝最近合法無主空地移動；同組首位抵達者重建 1 座新 Lv1 巢穴（防裂變）
+    if (creep.wildRole === 'migrating' && creep.migrationGroupId) {
+      const aliveNestCenters = nextNests.filter((n) => n.alive).map((n) => n.center);
+      const occupiedSet = new Set(
+        nextUnits.filter((u) => u.hp > 0 && u.id !== creep.id).map((u) => hexKey(u.position)),
+      );
+      let bestSite: OffsetCoord | null = null;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let row = 1; row < state.map.rows - 1; row++) {
+        for (let col = 1; col < state.map.cols - 1; col++) {
+          const coord = { col, row };
+          if (
+            !isValidWildNestSite(
+              state.map,
+              coord,
+              activeCastleCoords,
+              aliveNestCenters,
+              WILD_NEST_MIN_CASTLE_DIST,
+              state.castleOwners,
+              state.villageOwners,
+              state.mercCampOwners,
+              occupiedSet,
+            )
+          ) {
+            continue;
+          }
+          const d = hexDistance(creep.position, coord);
+          if (d < bestDist) {
+            bestDist = d;
+            bestSite = coord;
+          }
+        }
+      }
+
+      if (!bestSite) {
+        // 地圖無合法重建空地 -> 同組全部降級為遊蕩野怪
+        const grp = creep.migrationGroupId;
+        nextUnits = nextUnits.map((u) =>
+          u.migrationGroupId === grp
+            ? { ...u, wildRole: 'wandering' as const, migrationGroupId: undefined }
+            : u,
+        );
+        continue;
+      }
+
+      const workingState: GameState = {
+        ...state,
+        units: nextUnits,
+        nests: nextNests,
+        lairTerritories: nextTerritories,
+      };
+      const reach = computeReachableForUnit(workingState, creep);
+      let movePos = creep.position;
+      let minDistToSite = hexDistance(creep.position, bestSite);
+      for (const node of reach.reachable.values()) {
+        const d = hexDistance(node.coord, bestSite);
+        if (d < minDistToSite) {
+          minDistToSite = d;
+          movePos = node.coord;
+        }
+      }
+
+      if (!hexEquals(movePos, creep.position)) {
+        nextUnits = nextUnits.map((u) =>
+          u.id === creep.id
+            ? { ...u, position: movePos, movesLeft: 0, hasMoved: true }
+            : u,
+        );
+      }
+
+      // 抵達合法空地即立新巢（同組僅允許重建 1 座，其餘同組單位全數改掛新 nestId 並轉回 patrol）
+      if (
+        isValidWildNestSite(
+          state.map,
+          movePos,
+          activeCastleCoords,
+          aliveNestCenters,
+          WILD_NEST_MIN_CASTLE_DIST,
+          state.castleOwners,
+          state.villageOwners,
+          state.mercCampOwners,
+        )
+      ) {
+        const oldNest = nextNests.find((n) => n.id === creep.nestId);
+        const familyId: ActiveWildFamilyId = oldNest?.family ?? 'gnoll';
+        const fam = WILD_FAMILY_DEFS[familyId];
+        const newNestId = `nest-migrated-${nextUnitSeq++}`;
+        const newNest: WildNest = {
+          id: newNestId,
+          family: familyId,
+          center: movePos,
+          level: 1,
+          guardianUnitId: undefined,
+          nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
+          nextSpawnTurn: state.turn + fam.spawnInterval,
+          promotionTurn: state.turn + WILD_NEST_MIGRATED_PROMOTION_DELAY,
+          alive: true,
+        };
+        nextNests = [...nextNests, newNest];
+        const grp = creep.migrationGroupId;
+        nextUnits = nextUnits.map((u) =>
+          u.migrationGroupId === grp
+            ? {
+                ...u,
+                nestId: newNestId,
+                wildRole: 'patrol' as const,
+                migrationGroupId: undefined,
+              }
+            : u,
+        );
+        creepLogs.push(
+          `🐾 ${fam.icon} 遷徙殘部於 (${movePos.col},${movePos.row}) 重建了新的 Lv1「${fam.name}」（將於 ${WILD_NEST_MIGRATED_PROMOTION_DELAY} 回合後晉升新首領）！`,
+        );
+      }
+      continue;
+    }
+
     const isMercGuard = Boolean(creep.homeMercCamp);
-    const homeAnchor = creep.homeMercCamp ?? creep.homeLair ?? creep.position;
+    const wildNest = creep.nestId
+      ? nextNests.find((n) => n.id === creep.nestId && n.alive)
+      : undefined;
+    const isWandering = creep.wildRole === 'wandering';
+    const isGuardian = creep.wildRole === 'guardian';
+    const homeAnchor =
+      creep.homeMercCamp ?? wildNest?.center ?? creep.homeLair ?? creep.position;
+    const isRaidUnit = wildNest?.nestKind === 'raid';
+    const isRaidEngaged = Boolean(isRaidUnit && wildNest?.raidState === 'engaged');
     const radius = isMercGuard
       ? getMercCampPatrolRadius(state.turn)
-      : (nextTerritories[hexKey(homeAnchor)] ?? LAIR_INITIAL_TERRITORY_RADIUS);
+      : wildNest
+        ? isRaidUnit
+          ? isRaidEngaged
+            ? wildNest.level + 2
+            : state.turn <= WILD_NEST_EARLY_GUARD_TURNS
+              ? Math.min(2, Math.max(1, wildNest.level))
+              : wildNest.level
+          : isGuardian && state.turn <= WILD_NEST_EARLY_GUARD_TURNS
+            ? Math.min(2, Math.max(1, wildNest.level))
+            : isWandering
+              ? Math.max(state.map.cols, state.map.rows)
+              : wildNest.level
+        : (nextTerritories[hexKey(homeAnchor)] ?? LAIR_INITIAL_TERRITORY_RADIUS);
 
     const workingState: GameState = {
       ...state,
       units: nextUnits,
+      nests: nextNests,
       lairTerritories: nextTerritories,
     };
     const reach = computeReachableForUnit(workingState, creep);
@@ -6474,6 +7970,16 @@ export function runCreepPhase(state: GameState): GameState {
           const tid = getTerrainAt(state.map, coord)?.id;
           if (tid === 'lair') return false;
           if (isMercGuard && (tid === 'merc-camp' || dist < 1)) return false;
+          if (isWandering) return true;
+          // 前 6 回合保護：初始精英怪嚴守巢穴 1~2 格內，不主動追向主堡
+          if (isGuardian && state.turn <= WILD_NEST_EARLY_GUARD_TURNS) {
+            return dist <= radius;
+          }
+          // 巡邏怪若因故偏離領土，允許往巢穴折返
+          const curDist = hexDistance(creep.position, homeAnchor);
+          if (curDist > radius) {
+            return dist < curDist;
+          }
           return dist <= radius;
         }),
     ];
@@ -6730,18 +8236,19 @@ export function runCreepPhase(state: GameState): GameState {
   const pendingAdvancement =
     winner === null ? findNextPendingAdvancement() : null;
 
-  return {
+  return recalculateStealthDetection({
     ...state,
     units: nextUnits,
     fallenUnits,
     ...(fallenHeroes !== undefined ? { fallenHeroes } : {}),
     lairTerritories: nextTerritories,
+    ...(nextNests.length > 0 || state.nests !== undefined ? { nests: nextNests } : {}),
     nextUnitSeq,
     pendingAdvancement,
     winner,
     rngSeed: (state.rngSeed + 17) >>> 0,
     log: creepLogs.length > 0 ? appendLog(state.log, ...creepLogs) : state.log,
-  };
+  });
 }
 
 // ============================================================================
@@ -6877,10 +8384,21 @@ export function canRecruitUnitByPopulation(
  * 偵查判定純函式：具備 scout / detector 能力，或屬偵查／斥候系且 maxMoves >= 7。
  */
 export function isDetectorUnit(
-  unit: Pick<GameUnit, 'typeId' | 'name' | 'maxMoves' | 'abilities' | 'isEnvoy' | 'isCaravan'>,
+  unit: Pick<
+    GameUnit,
+    'typeId' | 'name' | 'maxMoves' | 'abilities' | 'isEnvoy' | 'isCaravan'
+  > & {
+    readonly faction?: FactionId;
+    readonly isElite?: boolean;
+    readonly isDetectorElite?: boolean;
+  },
 ): boolean {
   if (unit.isEnvoy || unit.isCaravan) {
     return false;
+  }
+  // 潛行反隱隔離：一般野怪（非精英或非偵查型精英）絕不識破潛行使者
+  if (unit.faction === 'creep') {
+    return Boolean(unit.isElite && unit.isDetectorElite);
   }
   const abs = unit.abilities as readonly string[] | undefined;
   if (abs?.includes('scout') || abs?.includes('detector')) {
@@ -6956,6 +8474,14 @@ export function recalculateStealthDetection(
   const detectors = state.units.filter(
     (u) => u.hp > 0 && u.faction !== 'creep' && isDetectorUnit(u),
   );
+  const creepDetectors = state.units.filter(
+    (u) => u.hp > 0 && u.faction === 'creep' && isDetectorUnit(u),
+  );
+  const aliveNests = (state.nests ?? []).filter((n) => n.alive);
+  const allPlayableSides: readonly PlayableFactionId[] =
+    state.activeSides && state.activeSides.length > 0
+      ? state.activeSides
+      : ['player', 'enemy'];
   const ownedCastles: Array<{ coord: OffsetCoord; owner: PlayableFactionId }> = [];
   for (const [k, owner] of Object.entries(state.castleOwners)) {
     const [colStr, rowStr] = k.split(',');
@@ -6977,6 +8503,17 @@ export function recalculateStealthDetection(
       if (det.faction === 'creep' || det.faction === u.faction) continue;
       if (hexDistance(u.position, det.position) <= 2) {
         detectedNow.add(det.faction);
+      }
+    }
+    // 僅偵查型野怪精英（2 格內）與存活巢穴核心（1 格內）可揭露潛行使者
+    const revealedByWild =
+      creepDetectors.some((det) => hexDistance(u.position, det.position) <= 2) ||
+      aliveNests.some((nest) => hexDistance(u.position, nest.center) <= 1);
+    if (revealedByWild) {
+      for (const side of allPlayableSides) {
+        if (side !== u.faction) {
+          detectedNow.add(side);
+        }
       }
     }
     for (const castle of ownedCastles) {
@@ -7226,10 +8763,11 @@ function resolvePostCombatPrisonersAndEnvoys(
       continue;
     }
 
-    // 一般兵種／傭兵被擊殺時 25% 機率轉為戰俘（排除召喚物、英雄、野怪）
+    // 一般兵種／傭兵被擊殺時 25% 機率轉為戰俘（排除召喚物、英雄、副本幼龍盟友、野怪）
     if (
       !victim.summonerId &&
       !victim.isHero &&
+      !victim.isRaidAlly &&
       victim.faction !== 'creep' &&
       killerSide !== 'creep' &&
       victim.faction !== killerSide

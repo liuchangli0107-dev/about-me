@@ -30,6 +30,7 @@ import {
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_ELITE_TEMPLATE_ID,
   CREEP_OGRE_ELITE_TEMPLATE_ID,
+  DRAGON_FLIGHT_DEFS,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
   GOLD_PER_CASTLE_LEVEL,
   GOLD_PER_TOWN,
@@ -38,14 +39,23 @@ import {
   LAIR_INITIAL_TERRITORY_RADIUS,
   LAIR_MAX_TERRITORY_RADIUS,
   LAIR_SPAWN_INTERVAL,
+  MAJOR_RAID_CLEAR_GOLD,
+  MAJOR_RAID_PARTICIPATION_GOLD,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
   MERCENARY_BRANCHES,
   MERC_CAMP_SPAWN_INTERVAL,
+  MINI_RAID_CLEAR_GOLD,
+  MINI_RAID_PARTICIPATION_GOLD,
   REXXAR_COMPANIONS,
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
+  WILD_FAMILY_DEFS,
+  WILD_NEST_CLEAR_BOUNTY,
+  WILD_NEST_PATROL_CAPS,
+  WILD_NEST_WANDERING_CAP_PER_NEST,
+  calcWildKillReward,
   getBuildingHp,
   getBuildingMaxHpAt,
   getBuildingRegenAt,
@@ -62,6 +72,7 @@ import {
   getMercHatred,
   getMercHatredStatusLabel,
   getMercenaryUnitCombatHatredBonus,
+  getNestTerritory,
   getPromotionCost,
   getShrineBonus,
   getSideLabel,
@@ -174,6 +185,24 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     const mercPatrolRadius = getMercCampPatrolRadius(state.turn);
     const creepKillXp = Math.max(4, unit.level * 8);
     const creepCombatXp = Math.max(1, unit.level);
+    const wildKillReward =
+      isCreep && !isMercGuard && unit.nestId
+        ? calcWildKillReward({ level: 1, isHero: false }, unit, state.nests)
+        : null;
+    const wildRoleBadge =
+      isCreep && !isMercGuard
+        ? unit.isElite || unit.wildRole === 'guardian'
+          ? '👑 精英首領'
+          : unit.wildRole === 'wandering'
+            ? '🌪️ 遊蕩'
+            : unit.wildRole === 'migrating'
+              ? '🧭 遷徙中'
+              : unit.wildRole === 'patrol'
+                ? '🐾 巡邏'
+                : null
+        : null;
+    const isFrostWolfUnit =
+      unit.typeId === 'frost-wolf' || unit.typeId === 'frost-wolf-alpha';
     const creepTemplateSummary = UNIT_TEMPLATES[unit.typeId]?.specialSummary;
     const isDragonCreep = unit.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID;
     const guardBranch =
@@ -282,9 +311,34 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   🐪 商隊
                 </span>
               )}
+              {unit.isRaidAlly && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/55">
+                  🐉 ★ 龍族盟友（免疫俘虜）
+                </span>
+              )}
               {unit.flying && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
                   🦅 飛行
+                </span>
+              )}
+              {isFrostWolfUnit && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-200 border border-sky-400/50">
+                  ❄️ 冰原狼族
+                </span>
+              )}
+              {wildRoleBadge && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                    unit.isElite || unit.wildRole === 'guardian'
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                      : unit.wildRole === 'wandering'
+                        ? 'bg-orange-500/20 text-orange-200 border-orange-400/45'
+                        : unit.wildRole === 'migrating'
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-purple-500/20 text-purple-200 border-purple-400/45'
+                  }`}
+                >
+                  {wildRoleBadge}
                 </span>
               )}
               {isDetectorUnit(unit) && (
@@ -501,9 +555,13 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
           {isCreep && !isMercGuard && (
             <div className="px-2.5 py-2 rounded-lg bg-purple-950/55 border border-purple-400/45 text-[11px] text-purple-100 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-1">
-                <span className="font-bold text-purple-200">🐾 野怪情報</span>
+                <span className="font-bold text-purple-200">
+                  {isFrostWolfUnit ? '❄️' : '🐾'} 野怪情報
+                </span>
                 <span className="font-mono text-amber-300 font-semibold">
-                  0G · 擊殺 +{creepKillXp} XP（交戰 +{creepCombatXp} XP）
+                  {wildKillReward
+                    ? `+${wildKillReward.gold}G · 擊殺 +${wildKillReward.xp} XP${!unit.isElite ? '（英雄高≥3級減半）' : ''}`
+                    : `0G · 擊殺 +${creepKillXp} XP（交戰 +${creepCombatXp} XP）`}
                 </span>
               </div>
               {creepTemplateSummary && (
@@ -511,13 +569,19 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               )}
               <div className="text-purple-200/90">
                 🎯 <strong>行為傾向：</strong>
-                {unit.homeLair
-                  ? `歸屬巢穴 (${unit.homeLair.col},${unit.homeLair.row})，僅主動追擊踏入半徑 R${homeLairRadius} 領地之敵人，否則向外緣巡邏。`
-                  : '領域型荒野野怪，主動攻擊警戒範圍內之勢力單位。'}
+                {unit.wildRole === 'migrating'
+                  ? '巢穴已毀，正與同組殘部遷徙尋找合法空地重建唯一 1 座新 Lv1 巢穴。'
+                  : unit.wildRole === 'wandering'
+                    ? '巢穴飽和外溢之遊蕩個體，主動離開領土向外騷擾中立空地與弱小目標。'
+                    : unit.nestId
+                      ? `歸屬動態巢穴（${unit.isElite ? '前 6 回合嚴守 R1～2，擊殺後觸發新首領倒數' : '領土內每回合 +2 HP 回血，偏離時折返'}）。`
+                      : unit.homeLair
+                        ? `歸屬巢穴 (${unit.homeLair.col},${unit.homeLair.row})，僅主動追擊踏入半徑 R${homeLairRadius} 領地之敵人，否則向外緣巡邏。`
+                        : '領域型荒野野怪，主動攻擊警戒範圍內之勢力單位。'}
                 {isDragonCreep && ' 絕不主動攻擊半龍人。'}
               </div>
               <div className="text-[10px] text-slate-300">
-                規則：無金幣／道具掉落・不可城堡招募・不會成為戰俘・
+                規則：不可城堡招募・不會成為戰俘・不佔玩家人口・
                 {isDetectorUnit(unit) ? '🔍 具備偵查反潛行（2 格）' : '無偵查能力（無法揭露潛行使者）'}
               </div>
             </div>
@@ -689,15 +753,29 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     );
   }
 
-  // Building / Landmark inspection
+  // Building / Landmark / Dynamic WildNest inspection
   const { coord } = target;
   const terrain = getTerrainAt(state.map, coord);
-  if (!terrain || !isInspectableBuildingTerrain(terrain.id)) {
+  const key = hexKey(coord);
+  const wildNest = (state.nests ?? []).find(
+    (n) => n.alive && hexKey(n.center) === key,
+  );
+  if (!terrain || (!isInspectableBuildingTerrain(terrain.id) && !wildNest)) {
     return null;
   }
 
-  const key = hexKey(coord);
-  const icon = BUILDING_ICONS[terrain.id] ?? '🏗️';
+  const wildNestFam = wildNest ? WILD_FAMILY_DEFS[wildNest.family] : null;
+  const raidFlight =
+    wildNest?.nestKind === 'raid' && wildNest.dragonColor
+      ? DRAGON_FLIGHT_DEFS[wildNest.dragonColor]
+      : null;
+  const icon = wildNest
+    ? raidFlight
+      ? raidFlight.icon
+      : wildNest.family === 'frost-wolf'
+        ? '❄️'
+        : (wildNestFam?.icon ?? '🐾')
+    : (BUILDING_ICONS[terrain.id] ?? '🏗️');
   const maxHp = getBuildingMaxHpAt(state, coord);
   const currentHp = maxHp > 0 ? getBuildingHp(state, coord) : 0;
   const regenPerTurn = maxHp > 0 ? getBuildingRegenAt(state, coord) : 0;
@@ -789,10 +867,19 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     incomeLabel = `+${SHRINE_COMBAT_BONUS}% 戰鬥傷害`;
   } else if (terrain.id === 'lair') {
     incomeLabel = `每 ${LAIR_SPAWN_INTERVAL} 回合產怪`;
+  } else if (wildNest) {
+    incomeLabel =
+      wildNest.nestKind === 'raid'
+        ? wildNest.raidTier === 'major'
+          ? `通關 +${MAJOR_RAID_CLEAR_GOLD}G + 2 核心 + 幼龍`
+          : `通關 +${MINI_RAID_CLEAR_GOLD}G + 1 核心 + 幼龍`
+        : `清理 +${WILD_NEST_CLEAR_BOUNTY[wildNest.level]}G + 1 核心`;
   }
 
   const borderTone =
-    terrain.id === 'lair'
+    wildNest
+      ? 'border-amber-400/65'
+      : terrain.id === 'lair'
       ? 'border-purple-400/60'
       : terrain.id === 'shrine'
         ? 'border-violet-400/60'
@@ -826,6 +913,14 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               >
                 {getSideLabel(state, owner)}
                 {ownerCamp ? ` · ${ownerCamp}` : ''}
+              </span>
+            ) : wildNest && wildNestFam ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                {wildNest.nestKind === 'raid'
+                  ? wildNest.raidTier === 'major'
+                    ? '🐉 大型奧妮克希亞副本'
+                    : `${raidFlight?.icon ?? '🐉'} 迷你五色龍巢 · ${raidFlight?.name ?? ''}`
+                  : `${wildNest.family === 'frost-wolf' ? '❄️' : wildNestFam.icon} 動態野怪巢穴 · Lv${wildNest.level}`}
               </span>
             ) : terrain.id === 'lair' ? (
               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
@@ -1021,6 +1116,92 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
             )}
           </div>
         )}
+
+        {wildNest && wildNest.nestKind === 'raid' && (() => {
+          const isMajor = wildNest.raidTier === 'major';
+          const clearGold = isMajor ? MAJOR_RAID_CLEAR_GOLD : MINI_RAID_CLEAR_GOLD;
+          const partGold = isMajor ? MAJOR_RAID_PARTICIPATION_GOLD : MINI_RAID_PARTICIPATION_GOLD;
+          const coreGain = isMajor ? 2 : 1;
+          const livingRaidCount = state.units.filter(
+            (u) => u.faction === 'creep' && u.hp > 0 && u.nestId === wildNest.id,
+          ).length;
+          const territoryTiles = getNestTerritory(state, wildNest).length;
+          return (
+            <div className="px-2.5 py-2 rounded-lg bg-rose-950/45 border border-rose-400/50 text-[11px] text-rose-100 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-bold">
+                  {isMajor
+                    ? '🐉 大型奧妮克希亞龍族副本'
+                    : `${raidFlight?.icon ?? '🐉'} 迷你${raidFlight?.name ?? '五色龍'}巢穴`}
+                  （R{wildNest.level} / {territoryTiles} 格）
+                </span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${wildNest.raidState === 'engaged' ? 'bg-rose-500/30 text-rose-200' : 'bg-slate-800 text-amber-200'}`}>
+                  {wildNest.raidState === 'engaged' ? '⚔️ 聯動交戰中' : '🛡️ 駐守警戒'}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-slate-200">
+                存活守軍：{livingRaidCount} 隻 · 不升級／不生怪／不遷徙 · 成龍具 2 格偵查（幼龍無偵查）
+                {isMajor
+                  ? wildNest.phaseTriggered
+                    ? ' · 🔥 二階段喚雛已觸發'
+                    : ' · 半血觸發二階段喚雛（+2 黑龍幼龍）'
+                  : ' · 無二階段喚雛'}
+              </div>
+              <div className="text-[10px] font-mono text-amber-300">
+                🏆 通關獎勵：+{clearGold}G ＋ 🏛️ 城鎮核心 ×{coreGain} ＋ 可控制同色幼龍盟友（累計傷害 ≥25% 他國獲 +{partGold}G）
+              </div>
+            </div>
+          );
+        })()}
+
+        {wildNest && wildNest.nestKind !== 'raid' && wildNestFam && (() => {
+          const hasGuardian = Boolean(
+            wildNest.guardianUnitId &&
+              state.units.some((u) => u.id === wildNest.guardianUnitId && u.hp > 0),
+          );
+          const territoryTiles = getNestTerritory(state, wildNest).length;
+          const patrolCount = state.units.filter(
+            (u) => u.faction === 'creep' && u.hp > 0 && u.nestId === wildNest.id && u.wildRole === 'patrol',
+          ).length;
+          const wanderingCount = state.units.filter(
+            (u) => u.faction === 'creep' && u.hp > 0 && u.nestId === wildNest.id && u.wildRole === 'wandering',
+          ).length;
+          const upgradeIn = Math.max(0, wildNest.nextUpgradeTurn - state.turn);
+          const spawnIn = Math.max(0, wildNest.nextSpawnTurn - state.turn);
+          const promoIn =
+            wildNest.promotionTurn !== undefined
+              ? Math.max(0, wildNest.promotionTurn - state.turn)
+              : null;
+          return (
+            <div className="px-2.5 py-2 rounded-lg bg-amber-950/45 border border-amber-400/45 text-[11px] text-amber-100 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-bold">
+                  {wildNest.family === 'frost-wolf' ? '❄️' : wildNestFam.icon}{' '}
+                  {wildNestFam.name}（Lv{wildNest.level} · 領土半徑 R{wildNest.level} / {territoryTiles} 格）
+                </span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${hasGuardian ? 'bg-rose-500/20 text-rose-200' : 'bg-emerald-500/20 text-emerald-200'}`}>
+                  {hasGuardian ? '🛡️ 首領守護中' : '⚠️ 無守護・可踏入清理'}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-slate-200">
+                巡邏 {patrolCount}/{WILD_NEST_PATROL_CAPS[wildNest.level]} · 外溢 {wanderingCount}/{WILD_NEST_WANDERING_CAP_PER_NEST} · 下次生怪 {spawnIn} 回合
+                {hasGuardian
+                  ? wildNest.level < 3
+                    ? ` · 下次升級 ${upgradeIn} 回合`
+                    : ' · 已達最高 Lv3'
+                  : promoIn !== null
+                    ? ` · 晉升新首領倒數 ${promoIn} 回合`
+                    : ' · 升級暫停（首領陣亡）'}
+              </div>
+              <div className="text-[10px] font-mono text-amber-300">
+                🏆 清理賞金：+{WILD_NEST_CLEAR_BOUNTY[wildNest.level]}G ＋ 🏛️ 城鎮核心 ×1（可於中立空地建 Lv1 村莊、人口 +2）
+              </div>
+              <div className="text-[10px] text-slate-300">
+                🔍 存活巢穴核心 1 格內可揭露潛行使者；{wildNestFam.isDetectorElite ? `首領「${wildNestFam.eliteTitle}」具 2 格偵查反潛行。` : '本族首領無偵查反潛行能力。'}
+              </div>
+            </div>
+          );
+        })()}
 
         {terrain.id === 'lair' && lairRadius !== null && (
           <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-100 space-y-1">

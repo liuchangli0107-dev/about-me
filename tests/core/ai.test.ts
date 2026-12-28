@@ -148,7 +148,9 @@ describe('Scoring AI decision making', () => {
     const state = makeAiState({
       map,
       units: [aiUnit, playerUnit],
+      turn: 2,
       timeOfDay: 'dawn',
+      gold: createGoldMap({ enemy: 0 }),
       rngSeed: 40,
     });
 
@@ -156,7 +158,7 @@ describe('Scoring AI decision making', () => {
     expect(res.actions).toHaveLength(1);
     expect(res.state.villageOwners[hexKey({ col: 2, row: 0 })]).toBe('enemy');
     expect(res.state.activeFaction).toBe('player');
-    expect(res.state.turn).toBe(2);
+    expect(res.state.turn).toBe(3);
     expect(res.state.timeOfDay).toBe('day');
   });
 
@@ -184,12 +186,12 @@ describe('Scoring AI decision making', () => {
     expect(afterBlueAi.state.activeFaction).toBe('enemy');
     expect(afterBlueAi.state.units.filter((u) => u.faction === 'player').length).toBe(2);
 
-    // Red AI takes turn -> moves/captures, recruits at red castle (7,0), advances to Turn 2
+    // Red AI takes turn -> recruits & moves on Turn 1, advances to Turn 2
     const afterRedAi = runAiTurn(afterBlueAi.state, createFixedRng([0.2]));
     expect(afterRedAi.actions.length).toBeGreaterThan(0);
     expect(afterRedAi.state.activeFaction).toBe('player');
     expect(afterRedAi.state.turn).toBe(2);
-    expect(afterRedAi.state.units.filter((u) => u.faction === 'enemy').length).toBe(2);
+    expect(afterRedAi.state.units.filter((u) => u.faction === 'enemy').length).toBeGreaterThanOrEqual(2);
   });
 
   it('prevents same-camp Alliance and Horde AI races from attacking each other', () => {

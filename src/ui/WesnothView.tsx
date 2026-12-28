@@ -72,6 +72,7 @@ import {
   advanceUnit,
   attackBuilding,
   attackUnit,
+  buildVillageWithTownCore,
   canCompleteEnvoyMission,
   canPromoteUnit,
   canSubjugateCreep,
@@ -439,6 +440,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   }, [isInteractionLocked, gameState]);
 
   const activeGold = gameState.gold[gameState.activeFaction];
+  const activeTownCores = gameState.townCores?.[gameState.activeFaction] ?? 0;
   const activeIncome = useMemo(
     () => getFactionIncome(gameState, gameState.activeFaction),
     [gameState],
@@ -1861,6 +1863,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       castleLevels: gameState.castleLevels,
       buildingHp: gameState.buildingHp,
       lairTerritories: gameState.lairTerritories,
+      nests: gameState.nests,
       siegeableBuildingKeys,
       recruitableCastleKeys,
       goblinCaravanCastleKeys,
@@ -2224,8 +2227,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       return;
     }
 
-    // 6. Clicking any other visible building/landmark (unowned, enemy, merc-camp, lair, shrine) shows info
-    if (isInspectableBuildingTerrain(pickedTerrain?.id)) {
+    // 6. Clicking any other visible building/landmark (unowned, enemy, merc-camp, lair, shrine, or alive WildNest) shows info
+    const isAliveWildNest = (gameState.nests ?? []).some(
+      (n) => n.alive && hexEquals(n.center, picked),
+    );
+    if (isInspectableBuildingTerrain(pickedTerrain?.id) || isAliveWildNest) {
       playSoundEffect('select', soundEnabled);
       setSelectedUnitId(null);
       setSelectedBuildingCoord(null);
@@ -2453,6 +2459,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       }
       setHistory((prev) => commitState(prev, next));
       setSaveNotice('🔄 雷克薩已立即收回所有獸王夥伴合體！');
+    }
+  };
+
+  const handleBuildVillageWithTownCore = (unitId: string) => {
+    const res = buildVillageWithTownCore(gameState, gameState.activeFaction, unitId);
+    if (res.built) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice('🏡 已消耗 1 個城鎮核心建立 Lv1 村莊（人口上限 +2）！');
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -3102,6 +3119,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-3.5 py-1.5 rounded-2xl bg-slate-900/85 hover:bg-slate-800/95 border border-slate-700/90 shadow-xl backdrop-blur-md text-xs font-mono transition-colors"
             >
               <span className="font-bold text-slate-100">第 {gameState.turn} 回合</span>
+              {gameState.turn === 1 && (
+                <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/50 font-sans font-bold text-[11px]">
+                  ⚡ 首回合：招募後可立即行動
+                </span>
+              )}
               <span className="text-amber-300 font-semibold">
                 {TIME_OF_DAY_LABELS[gameState.timeOfDay]}
               </span>
@@ -3162,6 +3184,16 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               >
                 👥 人口：{activePopUsed}/{activePopCap}
               </span>
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-bold ${
+                  activeTownCores > 0
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
+                    : 'hidden sm:inline bg-slate-800/50 text-slate-500 border-slate-700/60 font-normal'
+                }`}
+                title="清理動態野怪巢穴獲得之城鎮核心，可於合法中立空地建立 Lv1 村莊（人口 +2）"
+              >
+                🏛️ 城鎮核心：{activeTownCores}
+              </span>
               {getMercHatred(gameState, gameState.activeFaction) > 0 && (
                 <span
                   className="hidden lg:inline px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-400/40 text-[11px]"
@@ -3172,6 +3204,26 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               )}
               <span className="text-slate-400 text-[11px]">📊</span>
             </button>
+
+            {gameState.turn === 1 &&
+              activePopUsed === 0 &&
+              !isAiTurn &&
+              gameState.winner === null && (
+                <div className="px-3 py-1.5 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-center gap-2 text-[11px] text-sky-100">
+                  <span>
+                    🏰 開局僅配置主帥英雄，請自行招募開局兵種（本回合招募後即可立即行動）
+                  </span>
+                  {availableCastles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRecruitCastle(availableCastles[0])}
+                      className="px-2.5 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-colors"
+                    >
+                      立即招募
+                    </button>
+                  )}
+                </div>
+              )}
 
             {/* Multiplayer Active Room HUD Banner */}
             {activeRoom && (
@@ -3581,6 +3633,42 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   })}
                 </div>
               )}
+
+            {/* Town Core Build Village Floating Pill */}
+            {!isAiTurn &&
+              gameState.winner === null &&
+              selectedUnit &&
+              selectedUnit.faction === gameState.activeFaction &&
+              !selectedUnit.isEnvoy &&
+              !selectedUnit.summonerId &&
+              activeTownCores > 0 &&
+              (() => {
+                const check = buildVillageWithTownCore(
+                  gameState,
+                  gameState.activeFaction,
+                  selectedUnit.id,
+                );
+                return (
+                  <div className="px-3 py-1.5 rounded-xl bg-amber-950/92 border border-amber-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-amber-200 font-bold">
+                      🏛️ 城鎮核心 ×{activeTownCores}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!check.built}
+                      onClick={() => handleBuildVillageWithTownCore(selectedUnit.id)}
+                      className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm transition-colors"
+                    >
+                      🏛️ 建立村莊（消耗 1 核心）
+                    </button>
+                    {!check.built && check.error && (
+                      <span className="text-[11px] text-amber-200/80">
+                        {check.error}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
             {/* Rexxar Beastmaster Split / Immediate Merge Floating Pill */}
             {rexxarPillData && (
@@ -4222,6 +4310,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           faction={gameState.activeFaction}
           factionPresetId={gameState.factions[gameState.activeFaction]}
           gold={activeGold}
+          turn={gameState.turn}
           populationUsed={activePopUsed}
           populationCap={activePopCap}
           hasAliveHero={gameState.units.some(
@@ -4328,6 +4417,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           campOwner={getMercCampOwner(gameState, activeMercCamp)}
           mercHatred={getMercHatred(gameState, gameState.activeFaction)}
           gold={activeGold}
+          turn={gameState.turn}
           income={getFactionIncome(gameState, gameState.activeFaction)}
           populationUsed={activePopUsed}
           populationCap={activePopCap}

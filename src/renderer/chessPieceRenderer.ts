@@ -239,13 +239,27 @@ const TYPE_TO_PROTOTYPE: Readonly<Record<string, PiecePrototypeId>> = {
   'forest-troll-berserker': 'troll',
   'forest-troll-trapper': 'troll',
 
-  // 3 野怪
+  // 5 大野怪族群（沿用既有核心原型＋族群色調與徽章區辨）
+  'savanna-lion': 'rexxar-misha',
+  'savanna-lion-king': 'rexxar-misha',
   'gnoll-raider': 'creep-gnoll',
   'gnoll-warlord': 'creep-gnoll',
   'murloc-tidehunter': 'creep-murloc',
   'murloc-oracle': 'creep-murloc',
   'kobold-geomancer': 'creep-kobold',
   'kobold-taskmaster': 'creep-kobold',
+  'frost-wolf': 'rexxar-misha',
+  'frost-wolf-alpha': 'rexxar-misha',
+  'mini-dragon-red': 'dragon-aspect',
+  'mini-dragon-blue': 'dragon-aspect',
+  'mini-dragon-green': 'dragon-aspect',
+  'mini-dragon-bronze': 'dragon-aspect',
+  'mini-dragon-black': 'dragon-aspect',
+  'whelp-red': 'dragon-skystalker',
+  'whelp-blue': 'dragon-skystalker',
+  'whelp-green': 'dragon-skystalker',
+  'whelp-bronze': 'dragon-skystalker',
+  'whelp-black': 'dragon-skystalker',
   'goblin-peasant': 'creep-kobold',
 
   // 28 位英雄（對應各自代表職業／種族剪影＋疊加王冠與光環）
@@ -330,9 +344,23 @@ const UNIT_SHORT_LABELS: Readonly<Record<string, string>> = {
   'elemental-shaman': '元薩',
   'frost-mage': '冰法',
   'fire-mage': '火法',
+  'savanna-lion': '草獅',
+  'savanna-lion-king': '獅王',
   'gnoll-raider': '豺狼',
   'murloc-tidehunter': '魚人',
   'kobold-geomancer': '狗頭',
+  'frost-wolf': '冰狼',
+  'frost-wolf-alpha': '霜王',
+  'mini-dragon-red': '紅龍',
+  'mini-dragon-blue': '藍龍',
+  'mini-dragon-green': '綠龍',
+  'mini-dragon-bronze': '銅龍',
+  'mini-dragon-black': '黑龍',
+  'whelp-red': '紅幼',
+  'whelp-blue': '藍幼',
+  'whelp-green': '綠幼',
+  'whelp-bronze': '銅幼',
+  'whelp-black': '黑幼',
   'forest-troll-berserker': '林妖',
   'wild-ogre-bruiser': '野魔',
   'dragonkin-vanguard': '龍衛',
@@ -1309,9 +1337,15 @@ export function drawChessPiece25D(
     unit.typeId === 'rexxar-misha' ||
     unit.typeId === 'rexxar-huffer' ||
     unit.typeId === 'rexxar-leokk';
-  const pieceSizeScale = isRexxarCompanion
-    ? PIECE_VISUAL_CONFIG.companionScaleRatio
-    : 1;
+  const isMiniRaidAdult = unit.typeId.startsWith('mini-dragon-');
+  const isWildElite = unit.faction === 'creep' && Boolean(unit.isElite);
+  const pieceSizeScale = isMiniRaidAdult
+    ? 1.24
+    : isWildElite
+      ? 1.18
+      : isRexxarCompanion
+        ? PIECE_VISUAL_CONFIG.companionScaleRatio
+        : 1;
 
   const scaleFactor = hexSize / 44;
   const rx = hexSize * PIECE_VISUAL_CONFIG.baseRadiusRatio * pieceSizeScale;
@@ -1319,9 +1353,42 @@ export function drawChessPiece25D(
   const baseH = hexSize * PIECE_VISUAL_CONFIG.baseHeightRatio * pieceSizeScale;
 
   const isMercGuard = unit.faction === 'creep' && Boolean(unit.homeMercCamp);
+  const dragonColorKey = unit.typeId.startsWith('mini-dragon-')
+    ? unit.typeId.slice('mini-dragon-'.length)
+    : unit.typeId.startsWith('whelp-')
+      ? unit.typeId.slice('whelp-'.length)
+      : null;
+  const dragonTintPalette: ChessPieceSideColor | null =
+    dragonColorKey === 'red'
+      ? { flag: '#f87171', fill: '#b91c1c', stroke: '#fecaca' }
+      : dragonColorKey === 'blue'
+        ? { flag: '#60a5fa', fill: '#1d4ed8', stroke: '#bfdbfe' }
+        : dragonColorKey === 'green'
+          ? { flag: '#4ade80', fill: '#15803d', stroke: '#bbf7d0' }
+          : dragonColorKey === 'bronze'
+            ? { flag: '#fbbf24', fill: '#b45309', stroke: '#fef08a' }
+            : dragonColorKey === 'black'
+              ? { flag: '#a8a29e', fill: '#44403c', stroke: '#fdba74' }
+              : null;
+  const wildFamilySideColor: ChessPieceSideColor | null =
+    dragonTintPalette && (unit.faction === 'creep' || unit.isRaidAlly)
+      ? dragonTintPalette
+      : unit.faction === 'creep' && !isMercGuard
+        ? unit.typeId === 'savanna-lion' || unit.typeId === 'savanna-lion-king'
+          ? { flag: '#fbbf24', fill: '#b45309', stroke: '#fef3c7' } // lion: 金黃／琥珀
+          : unit.typeId === 'gnoll-raider' || unit.typeId === 'gnoll-warlord'
+            ? { flag: '#b45309', fill: '#7c2d12', stroke: '#fca5a5' } // gnoll: 土褐／暗紅戰意
+            : unit.typeId === 'murloc-tidehunter' || unit.typeId === 'murloc-oracle'
+              ? { flag: '#38bdf8', fill: '#0e7490', stroke: '#a5f3fc' } // murloc: 水藍／青綠
+              : unit.typeId === 'kobold-geomancer' || unit.typeId === 'kobold-taskmaster'
+                ? { flag: '#fb923c', fill: '#c2410c', stroke: '#fed7aa' } // kobold: 暖橙／礦黃
+                : unit.typeId === 'frost-wolf' || unit.typeId === 'frost-wolf-alpha'
+                  ? { flag: '#7dd3fc', fill: '#0369a1', stroke: '#e0f2fe' } // frost-wolf: 冰藍／霜白
+                  : null
+        : null;
   const resolvedSideColor: ChessPieceSideColor = isMercGuard
     ? { flag: '#f59e0b', fill: '#92400e', stroke: '#fde68a' }
-    : sideColor;
+    : (wildFamilySideColor ?? sideColor);
   const isTurnOwner = unit.faction === activeFaction;
   const isExhausted = isTurnOwner && unit.hasAttacked;
   const palette = resolvePiecePalette(unit, resolvedSideColor, isExhausted);
@@ -1413,8 +1480,27 @@ export function drawChessPiece25D(
   ctx.fill();
   ctx.restore();
 
-  // 底部地面狀態光環（強化英雄金色／混血青金雙環／野怪緋紅光環，以及營地守衛／選取／可攻擊）
+  // 底部地面狀態光環（強化英雄金色／混血青金雙環／野怪精英金色光環／野怪緋紅光環，以及營地守衛／選取／可攻擊）
   const haloY = pieceBaseY + baseH * 0.58;
+  if (isWildElite && !unit.isHero) {
+    // 動態野怪精英首領／五色迷你成龍：對應龍色或金色雙層腳底光環
+    const eliteRingColor = isMiniRaidAdult && dragonTintPalette
+      ? dragonTintPalette.flag
+      : '#fbbf24';
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 5.2, ry + 3.8, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = isMiniRaidAdult && dragonTintPalette
+      ? dragonTintPalette.stroke
+      : 'rgba(251, 191, 36, 0.45)';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 3, ry + 2.2, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = eliteRingColor;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
   if (unit.isHero) {
     const isCreepHero = unit.faction === 'creep';
     if (isCreepHero) {
@@ -1603,10 +1689,37 @@ export function drawChessPiece25D(
   drawPrototypeSilhouette(ctx, proto, x, figureAnchorY, figureScale, palette);
 
   const figureTopY = figureAnchorY - figureScale * 1.16;
-  if (unit.isHero) {
+  if (unit.isHero || isWildElite) {
     drawHeroCrown(ctx, unit, x, figureTopY + 1, figureScale);
   } else if (advBranch) {
     drawAdvancementCrest(ctx, advBranch, x, figureTopY - 1, figureScale);
+  }
+
+  // 冰原狼／草原獅／副本幼龍盟友專屬外觀區辨徽章
+  if (unit.isRaidAlly) {
+    ctx.save();
+    ctx.font = `700 ${Math.max(10, Math.round(hexSize * 0.25))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('★', x + rx * 0.72, figureTopY + 2);
+    ctx.restore();
+  } else if (unit.typeId === 'frost-wolf' || unit.typeId === 'frost-wolf-alpha') {
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.round(hexSize * 0.24))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('❄️', x + rx * 0.72, figureTopY + 2);
+    ctx.restore();
+  } else if (unit.typeId === 'savanna-lion' || unit.typeId === 'savanna-lion-king') {
+    // 琥珀鬃毛星輝標記
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.round(hexSize * 0.23))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText('✦', x + rx * 0.72, figureTopY + 2);
+    ctx.restore();
   }
 
   // 棋座前緣精簡 2 字兵種標籤

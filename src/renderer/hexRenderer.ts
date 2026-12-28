@@ -16,10 +16,16 @@ import {
 } from '../core/map';
 import type { FactionId, ReachableNode } from '../core/pathfinding';
 import {
+  DRAGON_FLIGHT_DEFS,
   MERCENARY_BRANCHES,
   MERC_BRANCH_SHORT_LABELS,
+  WILD_FAMILY_DEFS,
+  getNestTerritory,
+  type ActiveWildFamilyId,
+  type GameState,
   type GameUnit,
   type MercenaryBranchId,
+  type WildNest,
 } from '../core/state';
 import {
   getAnimatedUnitCenter,
@@ -49,6 +55,7 @@ export interface HexRenderOptions {
   readonly castleLevels?: Readonly<Record<string, number>>;
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
+  readonly nests?: readonly WildNest[];
   readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
   readonly goblinCaravanCastleKeys?: ReadonlySet<string>;
@@ -628,9 +635,13 @@ export function drawUnitToken(
     'elemental-shaman': '元薩',
     'frost-mage': '冰法',
     'fire-mage': '火法',
+    'savanna-lion': '草獅',
+    'savanna-lion-king': '獅王',
     'gnoll-raider': '豺狼',
     'murloc-tidehunter': '魚人',
     'kobold-geomancer': '狗頭',
+    'frost-wolf': '冰狼',
+    'frost-wolf-alpha': '霜王',
     'forest-troll-berserker': '林妖',
     'wild-ogre-bruiser': '野魔',
     'dragonkin-vanguard': '龍衛',
@@ -916,6 +927,7 @@ export function renderHexGrid(
     castleLevels,
     buildingHp,
     lairTerritories,
+    nests,
     siegeableBuildingKeys,
     recruitableCastleKeys,
     goblinCaravanCastleKeys,
@@ -973,6 +985,48 @@ export function renderHexGrid(
       const r = Number(rStr);
       if (Number.isFinite(c) && Number.isFinite(r) && radius > 0) {
         activeLairs.push({ coord: { col: c, row: r }, radius });
+      }
+    }
+  }
+
+  // 動態野怪巢穴領土（即時由 getNestTerritory 計算，排除玩家/AI 已佔領建築與主堡）
+  const WILD_FAMILY_TINTS: Readonly<
+    Record<ActiveWildFamilyId, { readonly fill: string; readonly stroke: string; readonly pillBg: string }>
+  > = {
+    lion: { fill: 'rgba(217, 119, 6, 0.13)', stroke: 'rgba(251, 191, 36, 0.55)', pillBg: 'rgba(120, 53, 15, 0.9)' },
+    gnoll: { fill: 'rgba(153, 27, 27, 0.13)', stroke: 'rgba(248, 113, 113, 0.52)', pillBg: 'rgba(127, 29, 29, 0.9)' },
+    murloc: { fill: 'rgba(14, 116, 144, 0.14)', stroke: 'rgba(56, 189, 248, 0.55)', pillBg: 'rgba(12, 74, 110, 0.9)' },
+    kobold: { fill: 'rgba(194, 65, 12, 0.13)', stroke: 'rgba(251, 146, 60, 0.55)', pillBg: 'rgba(124, 45, 18, 0.9)' },
+    'frost-wolf': { fill: 'rgba(56, 189, 248, 0.14)', stroke: 'rgba(186, 230, 253, 0.62)', pillBg: 'rgba(7, 89, 133, 0.92)' },
+  };
+  const wildTerritoryTintByKey = new Map<
+    string,
+    { readonly fill: string; readonly stroke: string; readonly pillBg: string }
+  >();
+  const wildNestByCenterKey = new Map<string, WildNest>();
+  if (nests && nests.length > 0) {
+    const pseudoState = {
+      map,
+      castleOwners: (castleOwners ?? {}) as Readonly<Record<string, never>>,
+      villageOwners: villageOwners as Readonly<Record<string, never>>,
+      mercCampOwners: mercCampOwners as Readonly<Record<string, never>> | undefined,
+    } as unknown as GameState;
+    for (const nest of nests) {
+      if (!nest.alive) continue;
+      wildNestByCenterKey.set(hexKey(nest.center), nest);
+      const tint =
+        nest.nestKind === 'raid' && nest.dragonColor
+          ? {
+              fill: DRAGON_FLIGHT_DEFS[nest.dragonColor].tintFill,
+              stroke: DRAGON_FLIGHT_DEFS[nest.dragonColor].tintStroke,
+              pillBg: DRAGON_FLIGHT_DEFS[nest.dragonColor].pillBg,
+            }
+          : WILD_FAMILY_TINTS[nest.family];
+      for (const tc of getNestTerritory(pseudoState, nest)) {
+        const tk = hexKey(tc);
+        if (!wildTerritoryTintByKey.has(tk)) {
+          wildTerritoryTintByKey.set(tk, tint);
+        }
       }
     }
   }
@@ -1044,6 +1098,21 @@ export function renderHexGrid(
         ctx.fill();
       }
 
+      // Dynamic WildNest / Raid territory: low-saturation tint fill + dashed hex border
+      const wildTerritoryTint = wildTerritoryTintByKey.get(key);
+      if (wildTerritoryTint) {
+        ctx.fillStyle = wildTerritoryTint.fill;
+        ctx.fill();
+        ctx.save();
+        traceHexPath(ctx, center.x, center.y, hexSize - 1.4);
+        ctx.strokeStyle = wildTerritoryTint.stroke;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
       if (
         selectedUnit &&
         !reachNode &&
@@ -1089,6 +1158,50 @@ export function renderHexGrid(
         ctx.stroke();
         ctx.fillStyle = '#f3e8ff';
         ctx.fillText(`R${lairRadius}`, center.x, pillY + 0.5);
+        ctx.restore();
+      }
+
+      // Dynamic WildNest / Dragon Raid center badge
+      const wildNestHere = wildNestByCenterKey.get(key);
+      if (wildNestHere) {
+        const isRaid = wildNestHere.nestKind === 'raid';
+        const flight = wildNestHere.dragonColor
+          ? DRAGON_FLIGHT_DEFS[wildNestHere.dragonColor]
+          : null;
+        const fam = WILD_FAMILY_DEFS[wildNestHere.family];
+        const tint = isRaid && flight
+          ? { fill: flight.tintFill, stroke: flight.tintStroke, pillBg: flight.pillBg }
+          : WILD_FAMILY_TINTS[wildNestHere.family];
+        const hasGuardian = Boolean(
+          wildNestHere.guardianUnitId &&
+            units.some((u) => u.id === wildNestHere.guardianUnitId && u.hp > 0),
+        );
+        const badgeIcon = isRaid && flight
+          ? flight.icon
+          : wildNestHere.family === 'frost-wolf'
+            ? '❄️'
+            : fam.icon;
+        const badgeText = isRaid
+          ? wildNestHere.raidTier === 'major'
+            ? '🐉奧妮副本'
+            : `${badgeIcon}迷你副本`
+          : `${badgeIcon}Lv${wildNestHere.level}${hasGuardian ? '' : '!'}`;
+        ctx.save();
+        ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const pillW = isRaid ? hexSize * 1.45 : hexSize * 1.15;
+        const pillH = Math.max(11, hexSize * 0.3);
+        const pillY = center.y - hexSize * 0.55;
+        ctx.fillStyle = hasGuardian || isRaid ? tint.pillBg : 'rgba(120, 53, 15, 0.95)';
+        ctx.strokeStyle = hasGuardian || isRaid ? tint.stroke : '#fbbf24';
+        ctx.lineWidth = hasGuardian ? 1.1 : 1.4;
+        ctx.beginPath();
+        ctx.roundRect(center.x - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = hasGuardian || isRaid ? '#f8fafc' : '#fef08a';
+        ctx.fillText(badgeText, center.x, pillY + 0.5);
         ctx.restore();
       }
 

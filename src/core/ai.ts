@@ -863,33 +863,74 @@ export function runAiTurn(
 
   let current = stepAiPromote(state);
   const aiFaction = current.activeFaction;
-  const unitOrder = current.units
-    .filter((u) => u.faction === aiFaction && !u.hasAttacked)
-    .map((u) => u.id);
-
   const actions: AiAction[] = [];
+  const actedUnitIds = new Set<string>();
 
-  for (const unitId of unitOrder) {
-    if (current.winner !== null) {
-      break;
-    }
-    const stillAlive = current.units.some((u) => u.id === unitId);
-    if (!stillAlive) {
-      continue;
-    }
-    const step = stepAiUnit(current, unitId, injectedRng);
-    current = step.state;
-    if (step.action) {
-      actions.push(step.action);
-    }
-  }
+  const actWithReadyUnits = () => {
+    const unitOrder = current.units
+      .filter(
+        (u) =>
+          u.faction === aiFaction &&
+          !u.hasAttacked &&
+          !actedUnitIds.has(u.id),
+      )
+      .map((u) => u.id);
 
-  // Hire at accessible neutral mercenary camps when economy is healthy
-  if (current.winner === null) {
-    const mercStep = stepAiHireMercenary(current);
-    if (mercStep.action) {
-      current = mercStep.state;
-      actions.push(mercStep.action);
+    for (const unitId of unitOrder) {
+      if (current.winner !== null) {
+        break;
+      }
+      const stillAlive = current.units.some((u) => u.id === unitId);
+      if (!stillAlive) {
+        continue;
+      }
+      actedUnitIds.add(unitId);
+      const step = stepAiUnit(current, unitId, injectedRng);
+      current = step.state;
+      if (step.action) {
+        actions.push(step.action);
+      }
+    }
+  };
+
+  const recruitAvailable = () => {
+    while (current.winner === null) {
+      const recruitStep = stepAiRecruit(current);
+      if (!recruitStep.action) {
+        break;
+      }
+      current = recruitStep.state;
+      actions.push(recruitStep.action);
+    }
+  };
+
+  // 第 1 回合特例：AI 優先招募開局兵種，再操作剛募得的新單位與主帥英雄移動、佔點與戰鬥
+  if (current.turn === 1) {
+    for (let wave = 0; wave < 4 && current.winner === null; wave++) {
+      const beforeCount = actions.length;
+      recruitAvailable();
+      if (current.winner === null) {
+        const mercStep = stepAiHireMercenary(current);
+        if (mercStep.action) {
+          current = mercStep.state;
+          actions.push(mercStep.action);
+        }
+      }
+      actWithReadyUnits();
+      if (actions.length === beforeCount) {
+        break;
+      }
+    }
+  } else {
+    actWithReadyUnits();
+
+    // Hire at accessible neutral mercenary camps when economy is healthy
+    if (current.winner === null) {
+      const mercStep = stepAiHireMercenary(current);
+      if (mercStep.action) {
+        current = mercStep.state;
+        actions.push(mercStep.action);
+      }
     }
   }
 
@@ -919,13 +960,8 @@ export function runAiTurn(
   }
 
   // Recruit at empty castles while AI has gold & free slots
-  while (current.winner === null) {
-    const recruitStep = stepAiRecruit(current);
-    if (!recruitStep.action) {
-      break;
-    }
-    current = recruitStep.state;
-    actions.push(recruitStep.action);
+  if (current.turn !== 1) {
+    recruitAvailable();
   }
 
   if (current.winner === null) {

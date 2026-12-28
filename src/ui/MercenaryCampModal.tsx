@@ -27,6 +27,7 @@ interface MercenaryCampModalProps {
   readonly campOwner?: PlayableFactionId;
   readonly mercHatred: number;
   readonly gold: number;
+  readonly turn?: number;
   readonly income: FactionIncomeInfo;
   readonly populationUsed?: number;
   readonly populationCap?: number;
@@ -42,6 +43,7 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
   campOwner,
   mercHatred,
   gold,
+  turn,
   income,
   populationUsed = 0,
   populationCap = 999,
@@ -83,8 +85,13 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-amber-950/70 via-slate-800 to-slate-800 border-b border-amber-500/30 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-bold text-amber-200">
-              {branchInfo.icon} {branchInfo.name}營地 ({campCoord.col},{campCoord.row}) — {FACTION_LABELS[faction]}僱傭
+            <h3 className="text-lg font-bold text-amber-200 flex flex-wrap items-center gap-2">
+              <span>{branchInfo.icon} {branchInfo.name}營地 ({campCoord.col},{campCoord.row}) — {FACTION_LABELS[faction]}僱傭</span>
+              {turn === 1 && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                  ⚡ 首回合：招募後可立即行動
+                </span>
+              )}
             </h3>
             <p className="text-xs text-slate-300 mt-0.5">
               目前金幣 <span className="text-amber-300 font-mono font-bold">{gold}G</span>

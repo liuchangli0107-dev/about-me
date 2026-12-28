@@ -54,7 +54,7 @@ describe('Save/Load serialization and validation', () => {
       expect(parsed.payload.savedAt).toBe('2026-12-18T06:35:00.000Z');
       expect(parsed.payload.state).toEqual(state);
       expect(parsed.payload.summary.turn).toBe(state.turn);
-      expect(parsed.payload.summary.playerUnits).toBe(4);
+      expect(parsed.payload.summary.playerUnits).toBe(2); // 1 starter hero + 1 recruited druid
     }
   });
 

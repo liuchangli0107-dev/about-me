@@ -97,8 +97,8 @@ describe('Custom Hex Map Editor (地圖編輯器) core', () => {
       expect(state.mapId).toBeUndefined();
       expect(state.customMapName).toBe('雙城峽谷');
       expect(state.fogOfWar).toBe(true);
-      expect(state.units.filter((u) => u.faction === 'player').length).toBe(3);
-      expect(state.units.filter((u) => u.faction === 'enemy').length).toBe(3);
+      expect(state.units.filter((u) => u.faction === 'player').length).toBe(1);
+      expect(state.units.filter((u) => u.faction === 'enemy').length).toBe(1);
       expect(state.log[0]).toContain('雙城峽谷');
       expect(state.log[0]).toContain('戰爭迷霧');
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseBestUnitAction } from '../../src/core/ai';
+import { chooseBestUnitAction, runAiTurn } from '../../src/core/ai';
 import {
   HYBRID_AFFINITY_DAMAGE_BONUS,
   SHRINE_COMBAT_BONUS,
@@ -41,6 +41,7 @@ import {
   CARAVAN_MEDIATION_PARTNER_GOLD,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_HERO_TEMPLATE_ID,
+  DRAGON_FLIGHT_DEFS,
   CURE_ABILITY_AMOUNT,
   DEFAULT_FACTION_MATCHUP,
   ENVOY_DISPATCH_COST,
@@ -54,14 +55,19 @@ import {
   HORDE_GOBLIN_CASTLE_CARAVAN_COST,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  INITIAL_GOLD,
   LAIR_INITIAL_TERRITORY_RADIUS,
   LAIR_SPAWN_INTERVAL,
   LEVEL_UP_DAMAGE_BONUS,
   LEVEL_UP_HP_BONUS,
+  MAJOR_RAID_CLEAR_GOLD,
+  MAJOR_RAID_PARTICIPATION_GOLD,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
   MAX_HERO_LEVEL,
   MAX_UNIT_LEVEL,
+  MINI_RAID_CLEAR_GOLD,
+  MINI_RAID_PARTICIPATION_GOLD,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
@@ -73,6 +79,22 @@ import {
   UNIT_TEMPLATES,
   VILLAGE_HEAL_AMOUNT,
   VILLAGE_TO_TOWN_COST,
+  WILD_FAMILY_DEFS,
+  WILD_NEST_CLEAR_BOUNTY,
+  WILD_NEST_EARLY_GUARD_TURNS,
+  WILD_NEST_MIGRATED_PROMOTION_DELAY,
+  WILD_NEST_MIN_CASTLE_DIST,
+  WILD_NEST_MIN_NEST_DIST,
+  WILD_NEST_PATROL_CAPS,
+  WILD_NEST_WANDERING_CAP_PER_NEST,
+  buildVillageWithTownCore,
+  calcWildKillReward,
+  clearWildNest,
+  getGlobalWildCap,
+  getNestTerritory,
+  isMajorRaidEligibleMap,
+  isMiniRaidEligibleMap,
+  type WildNest,
   advanceUnit,
   applyXpAndLevelUp,
   attackBuilding,
@@ -128,6 +150,7 @@ import {
   getMercCampPatrolRadius,
   getMercHatred,
   getOwnedCastleCluster,
+  hireMercenary,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
   getRevivableHeroes,
@@ -175,7 +198,7 @@ function makeTestState(overrides: Partial<GameState> & Pick<GameState, 'map' | '
 }
 
 describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
-  it('spawns 3 units per side (Human Alliance vs Orc Horde) with initial gold and castle ownership', () => {
+  it('spawns 1 racial hero per side (Human Alliance vs Orc Horde) with fixed initial gold and castle ownership', () => {
     const state = createInitialSkirmishState(42);
     expect(state.map.cols).toBe(52);
     expect(state.map.rows).toBe(34);
@@ -184,25 +207,19 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
     expect(state.timeOfDay).toBe('dawn');
     expect(state.winner).toBeNull();
     expect(state.gold).toEqual(createGoldMap());
+    expect(state.gold.player).toBe(INITIAL_GOLD);
+    expect(state.gold.enemy).toBe(INITIAL_GOLD);
     expect(getRecruitableCastleHexes(state, 'player').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state, 'enemy').length).toBeGreaterThan(0);
 
     const playerUnits = state.units.filter((u) => u.faction === 'player');
     const enemyUnits = state.units.filter((u) => u.faction === 'enemy');
-    expect(playerUnits).toHaveLength(3);
-    expect(enemyUnits).toHaveLength(3);
-    expect(playerUnits.every((u) => u.race === 'human' && u.alignment === 'lawful')).toBe(true);
-    expect(enemyUnits.every((u) => u.race === 'orc' && u.alignment === 'chaotic')).toBe(true);
-    expect(playerUnits.map((u) => u.typeId).sort()).toEqual([
-      'hunter',
-      'paladin',
-      'warrior',
-    ]);
-    expect(enemyUnits.map((u) => u.typeId).sort()).toEqual([
-      'hunter',
-      'shaman',
-      'warrior',
-    ]);
+    expect(playerUnits).toHaveLength(1);
+    expect(enemyUnits).toHaveLength(1);
+    expect(playerUnits.every((u) => u.isHero && u.race === 'human' && u.alignment === 'lawful')).toBe(true);
+    expect(enemyUnits.every((u) => u.isHero && u.race === 'orc' && u.alignment === 'chaotic')).toBe(true);
+    expect(playerUnits.map((u) => u.typeId)).toEqual(['hero-human']);
+    expect(enemyUnits.map((u) => u.typeId)).toEqual(['hero-orc']);
   });
 
   it('supports custom WoW faction matchups (Night Elf vs Tauren / Undead) and racial terrain affinity', () => {
@@ -244,18 +261,10 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
 
     const nightElves = state.units.filter((u) => u.faction === 'player');
     const taurens = state.units.filter((u) => u.faction === 'enemy');
-    expect(nightElves.every((u) => u.race === 'night-elf')).toBe(true);
-    expect(taurens.every((u) => u.race === 'tauren')).toBe(true);
-    expect(nightElves.map((u) => u.typeId).sort()).toEqual([
-      'druid',
-      'hunter',
-      'warrior',
-    ]);
-    expect(taurens.map((u) => u.typeId).sort()).toEqual([
-      'druid',
-      'shaman',
-      'warrior',
-    ]);
+    expect(nightElves.every((u) => u.isHero && u.race === 'night-elf')).toBe(true);
+    expect(taurens.every((u) => u.isHero && u.race === 'tauren')).toBe(true);
+    expect(nightElves.map((u) => u.typeId)).toEqual(['hero-night-elf']);
+    expect(taurens.map((u) => u.typeId)).toEqual(['hero-tauren']);
 
     // Racial terrain overrides across Alliance, Horde, and Neutral races
     const terrainMap = createMapFromAscii(['GFHRCV']);
@@ -415,7 +424,8 @@ describe('Castle recruiting and gold deduction', () => {
     const initial = makeTestState({
       map,
       units: [p1, e1],
-      gold: createGoldMap(),
+      turn: 2,
+      gold: createGoldMap({ player: 20, enemy: 20 }),
     });
 
     // Cannot recruit on enemy castle (3,1)
@@ -853,7 +863,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(state.mapId).toBe(mapId);
       expect(state.map.cols).toBe(cols);
       expect(state.map.rows).toBe(rows);
-      expect(state.units.filter((u) => u.faction !== 'creep')).toHaveLength(6);
+      expect(state.units.filter((u) => u.faction !== 'creep')).toHaveLength(2);
       expect(state.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)).length).toBeGreaterThanOrEqual(2);
 
       const occupied = new Set<string>();
@@ -901,7 +911,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       4,
     );
     expect(state4.activeSides).toEqual(['player', 'enemy', 'side3', 'side4']);
-    expect(state4.units.filter((u) => u.faction !== 'creep')).toHaveLength(12); // 3 units * 4 players
+    expect(state4.units.filter((u) => u.faction !== 'creep')).toHaveLength(4); // 1 hero * 4 players
     expect(getRecruitableCastleHexes(state4, 'player').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state4, 'enemy').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state4, 'side3').length).toBeGreaterThan(0);
@@ -929,7 +939,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       3,
     );
     expect(state3.activeSides).toEqual(['player', 'enemy', 'side3']);
-    expect(state3.units.filter((u) => u.faction !== 'creep')).toHaveLength(9);
+    expect(state3.units.filter((u) => u.faction !== 'creep')).toHaveLength(3);
 
     const withoutSide3: GameState = {
       ...state3,
@@ -947,12 +957,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(state21.map.cols).toBe(124);
     expect(state21.map.rows).toBe(82);
     expect(state21.activeSides).toHaveLength(21);
-    const expectedStarterCount = state21.activeSides!.reduce(
-      (sum, side) => sum + FACTION_PRESETS[state21.factions[side]].starterIds.length,
-      0,
-    );
-    expect(expectedStarterCount).toBe(62); // 20 races * 3 starters + Dragonkin * 2 elite starters
-    expect(state21.units.filter((u) => u.faction !== 'creep')).toHaveLength(expectedStarterCount);
+    expect(state21.units.filter((u) => u.faction !== 'creep')).toHaveLength(21); // 1 hero per race
     expect(state21.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp))).toHaveLength(12);
 
     // All 21 playable races are uniquely represented
@@ -1326,10 +1331,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(getFactionIncome(state4p, 'side4').castleCount).toBe(1);
     expect(Object.keys(state4p.castleOwners)).toHaveLength(12);
 
-    // 16P: all 16 players start with 1 distinct castle (48 owned hexes), 48 non-overlapping units, and full 16-player turn cycle
+    // 16P: all 16 players start with 1 distinct castle (48 owned hexes), 16 non-overlapping racial heroes, and full 16-player turn cycle
     const state16p = createInitialSkirmishState(507, 'sixteen-castles', undefined, 16);
     expect(state16p.activeSides).toHaveLength(16);
-    expect(state16p.units.filter((u) => u.faction !== 'creep')).toHaveLength(48);
+    expect(state16p.units.filter((u) => u.faction !== 'creep')).toHaveLength(16);
     expect(Object.keys(state16p.castleOwners)).toHaveLength(48);
 
     const occupied16 = new Set<string>();
@@ -1353,16 +1358,16 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     // Clamping rule: requesting 16 players on a 2-castle map clamps strictly to 2, and on a 4-castle map clamps to 4
     const clamped2 = createInitialSkirmishState(508, 'classic-river', undefined, 16);
     expect(clamped2.activeSides).toHaveLength(2);
-    expect(clamped2.units.filter((u) => u.faction !== 'creep')).toHaveLength(6);
+    expect(clamped2.units.filter((u) => u.faction !== 'creep')).toHaveLength(2);
 
     const clamped4 = createInitialSkirmishState(509, 'twin-castles', undefined, 16);
     expect(clamped4.activeSides).toHaveLength(4);
-    expect(clamped4.units.filter((u) => u.faction !== 'creep')).toHaveLength(12);
+    expect(clamped4.units.filter((u) => u.faction !== 'creep')).toHaveLength(4);
 
     // 6-player and 8-player maps support up to 6 and 8 players respectively (and clamp excess)
     const state6p = createInitialSkirmishState(510, 'six-kingdoms', undefined, 16);
     expect(state6p.activeSides).toHaveLength(6);
-    expect(state6p.units.filter((u) => u.faction !== 'creep')).toHaveLength(18);
+    expect(state6p.units.filter((u) => u.faction !== 'creep')).toHaveLength(6);
     expect(Object.keys(state6p.castleOwners)).toHaveLength(18);
     for (const side of state6p.activeSides!) {
       expect(getFactionIncome(state6p, side).castleCount).toBe(1);
@@ -1371,7 +1376,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
     const state8p = createInitialSkirmishState(511, 'eight-realms', undefined, 16);
     expect(state8p.activeSides).toHaveLength(8);
-    expect(state8p.units.filter((u) => u.faction !== 'creep')).toHaveLength(24);
+    expect(state8p.units.filter((u) => u.faction !== 'creep')).toHaveLength(8);
     expect(Object.keys(state8p.castleOwners)).toHaveLength(24);
     for (const side of state8p.activeSides!) {
       expect(getFactionIncome(state8p, side).castleCount).toBe(1);
@@ -3527,6 +3532,871 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(getSidePopulationCap(lostVillageState, 'player')).toBe(6);
       expect(lostVillageState.units.filter((u) => u.faction === 'player')).toHaveLength(6);
       expect(canRecruitUnitByPopulation(lostVillageState, 'player', { level: 1 })).toBe(false);
+    });
+  });
+
+  describe('Turn-1 Opening Rules (固定開局金幣、無初始一般兵種、首回合招募即行動)', () => {
+    it('(a) gives every participating faction identical fixed gold, zero regular starters, and a living hero with recruitable castle hexes', () => {
+      const state = createInitialSkirmishState(
+        20261228,
+        'twin-castles',
+        { player: 'human', enemy: 'orc', side3: 'dragonkin', side4: 'goblin' },
+        4,
+      );
+      expect(INITIAL_GOLD).toBe(100);
+      expect(state.winner).toBeNull();
+      expect(state.turn).toBe(1);
+
+      for (const side of state.activeSides!) {
+        expect(state.gold[side]).toBe(INITIAL_GOLD);
+        const sideUnits = state.units.filter((u) => u.faction === side);
+        expect(sideUnits).toHaveLength(1);
+        expect(sideUnits[0].isHero).toBe(true);
+        expect(sideUnits[0].typeId).toBe(FACTION_PRESETS[state.factions[side]].heroId);
+        expect(getSidePopulationUsed(state, side)).toBe(0);
+        expect(getRecruitableCastleHexes(state, side).length).toBeGreaterThan(0);
+      }
+
+      // First side can recruit immediately at its castle
+      const castle = getRecruitableCastleHexes(state, 'player')[0];
+      const rec = recruitUnit(state, 'warrior', castle);
+      expect(rec.recruitedUnit).not.toBeNull();
+      expect(rec.state.gold.player).toBe(INITIAL_GOLD - UNIT_TEMPLATES.warrior.cost);
+    });
+
+    it('(b) lets regular units and mercenaries recruited on turn 1 act immediately, while turn >= 2 recruits stay locked', () => {
+      const map = createMapFromAscii([
+        'CGGMG',
+        'GGGGC',
+      ]);
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 2, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 4, row: 1 }, {
+        race: 'orc',
+        alignment: 'chaotic',
+      });
+      const baseTurn1 = makeTestState({
+        map,
+        turn: 1,
+        activeFaction: 'player',
+        units: [pHero, eHero],
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        castleOwners: { '0,0': 'player', '4,1': 'enemy' },
+        mercCampBranches: { '3,0': 'dragonflight' },
+      });
+
+      // Turn 1 regular recruit: full moves & ready to attack/move immediately
+      const recT1 = recruitUnit(baseTurn1, 'warrior', { col: 0, row: 0 });
+      expect(recT1.recruitedUnit).not.toBeNull();
+      expect(recT1.recruitedUnit!.movesLeft).toBe(UNIT_TEMPLATES.warrior.maxMoves);
+      expect(recT1.recruitedUnit!.hasMoved).toBe(false);
+      expect(recT1.recruitedUnit!.hasAttacked).toBe(false);
+      const movedT1 = moveUnit(recT1.state, recT1.recruitedUnit!.id, { col: 1, row: 0 });
+      expect(movedT1.moved).toBe(true);
+
+      // Turn 1 mercenary hire: full moves & ready to act immediately
+      const mercT1 = hireMercenary(baseTurn1, 'merc-dragon-red', { col: 3, row: 0 });
+      expect(mercT1.recruitedUnit).not.toBeNull();
+      expect(mercT1.recruitedUnit!.movesLeft).toBe(UNIT_TEMPLATES['merc-dragon-red'].maxMoves);
+      expect(mercT1.recruitedUnit!.hasMoved).toBe(false);
+      expect(mercT1.recruitedUnit!.hasAttacked).toBe(false);
+
+      // Turn 2 regular recruit & mercenary hire: remain locked for the turn
+      const baseTurn2: GameState = { ...baseTurn1, turn: 2 };
+      const recT2 = recruitUnit(baseTurn2, 'warrior', { col: 0, row: 0 });
+      expect(recT2.recruitedUnit).not.toBeNull();
+      expect(recT2.recruitedUnit!.movesLeft).toBe(0);
+      expect(recT2.recruitedUnit!.hasMoved).toBe(true);
+      expect(recT2.recruitedUnit!.hasAttacked).toBe(true);
+
+      const mercT2 = hireMercenary(baseTurn2, 'merc-dragon-red', { col: 3, row: 0 });
+      expect(mercT2.recruitedUnit).not.toBeNull();
+      expect(mercT2.recruitedUnit!.movesLeft).toBe(0);
+      expect(mercT2.recruitedUnit!.hasMoved).toBe(true);
+      expect(mercT2.recruitedUnit!.hasAttacked).toBe(true);
+    });
+
+    it('(c) makes turn-1 AI recruit first and move or capture villages with newly recruited units', () => {
+      const map = createMapFromAscii([
+        'CCGVGGGC',
+        'CGGGGGGC',
+      ]);
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 0, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 7, row: 0 }, {
+        race: 'orc',
+        alignment: 'chaotic',
+      });
+      const state = makeTestState({
+        map,
+        turn: 1,
+        activeFaction: 'player',
+        units: [pHero, eHero],
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        castleOwners: {
+          '0,0': 'player',
+          '1,0': 'player',
+          '0,1': 'player',
+          '7,0': 'enemy',
+          '7,1': 'enemy',
+        },
+      });
+
+      const res = runAiTurn(state, createFixedRng([0.2]));
+      const firstRecruitIdx = res.actions.findIndex((a) => a.kind === 'recruit');
+      expect(firstRecruitIdx).toBe(0);
+
+      const recruitedIds = new Set(
+        res.actions.filter((a) => a.kind === 'recruit').map((a) => a.unitId),
+      );
+      expect(recruitedIds.size).toBeGreaterThanOrEqual(2);
+
+      // At least one newly recruited unit actually moved or attacked on Turn 1
+      const actedWithNewUnit = res.actions.some(
+        (a) =>
+          (a.kind === 'move' ||
+            a.kind === 'move_and_attack' ||
+            a.kind === 'move_and_siege') &&
+          recruitedIds.has(a.unitId),
+      );
+      expect(actedWithNewUnit).toBe(true);
+      expect(res.state.villageOwners[hexKey({ col: 3, row: 0 })]).toBe('player');
+    });
+  });
+
+  describe('Dynamic Wild Ecosystem (動態野怪生態系統)', () => {
+    it('places initial wild nests >= 5 hexes from all castles and keeps initial elites guarding within R1-2 for the first 6 turns', () => {
+      const state = createInitialSkirmishState(20261228, 'classic-river');
+      const nests = state.nests ?? [];
+      expect(nests.length).toBeGreaterThanOrEqual(3);
+
+      const castleCoords = Object.keys(state.castleOwners).map((k) => {
+        const [c, r] = k.split(',');
+        return { col: Number(c), row: Number(r) };
+      });
+
+      for (let i = 0; i < nests.length; i++) {
+        const n = nests[i];
+        expect(n.alive).toBe(true);
+        expect(n.level).toBe(1);
+        expect(n.guardianUnitId).toBeDefined();
+        const guardian = state.units.find((u) => u.id === n.guardianUnitId);
+        expect(guardian).toBeDefined();
+        expect(guardian!.isElite).toBe(true);
+        expect(guardian!.wildRole).toBe('guardian');
+        for (const c of castleCoords) {
+          expect(hexDistance(n.center, c)).toBeGreaterThanOrEqual(WILD_NEST_MIN_CASTLE_DIST);
+        }
+        for (let j = i + 1; j < nests.length; j++) {
+          expect(hexDistance(n.center, nests[j].center)).toBeGreaterThanOrEqual(
+            WILD_NEST_MIN_NEST_DIST,
+          );
+        }
+      }
+
+      // First 6 turns protection: guardian stays within 1-2 hexes of nest center and does not chase distant players
+      let cur = state;
+      for (let t = 1; t <= WILD_NEST_EARLY_GUARD_TURNS - 1; t++) {
+        cur = endTurn(endTurn(cur));
+        for (const n of cur.nests ?? []) {
+          if (!n.alive || !n.guardianUnitId) continue;
+          const g = cur.units.find((u) => u.id === n.guardianUnitId && u.hp > 0);
+          if (g) {
+            expect(hexDistance(g.position, n.center)).toBeLessThanOrEqual(2);
+          }
+        }
+      }
+    });
+
+    it('isolates stealth detection (regular creeps never reveal; detector elites at R2 and nest cores at R1 reveal) and prevents creep prisoners', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGC',
+        'GGGGGGGGGGGG',
+        'GGGGGGGGGGGG',
+      ]);
+      const pEnvoy = createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 5, row: 1 }, {
+        stealth: true,
+        isEnvoy: true,
+      });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 11, row: 0 }, {
+        race: 'orc',
+      });
+      const regularLion = createGameUnit('wild-lion-1', 'savanna-lion', 'creep', { col: 6, row: 1 }, {
+        nestId: 'n1',
+        wildRole: 'patrol',
+        isElite: false,
+        isDetectorElite: false,
+      });
+      expect(isDetectorUnit(regularLion)).toBe(false);
+
+      // 1. Regular creep adjacent to stealth envoy does NOT reveal
+      const baseState = makeTestState({
+        map,
+        units: [pEnvoy, eHero, regularLion],
+        castleOwners: { '0,0': 'player', '11,0': 'enemy' },
+        nests: [],
+      });
+      const afterRegular = recalculateStealthDetection(baseState);
+      expect(afterRegular.units.find((u) => u.id === 'p-envoy')?.revealedToSides ?? []).toHaveLength(0);
+
+      // 2. Detector elite (lion king / gnoll warlord) within 2 hexes reveals stealth envoy
+      const lionKing = createGameUnit('wild-lion-king', 'savanna-lion-king', 'creep', { col: 7, row: 1 }, {
+        nestId: 'n1',
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      expect(isDetectorUnit(lionKing)).toBe(true);
+      const afterElite = recalculateStealthDetection({
+        ...baseState,
+        units: [pEnvoy, eHero, lionKing],
+      });
+      expect(afterElite.units.find((u) => u.id === 'p-envoy')?.revealedToSides).toContain('enemy');
+
+      // 3. Alive nest core within 1 hex reveals stealth envoy even without detector elite
+      const nearNest: WildNest = {
+        id: 'n-kobold',
+        family: 'kobold',
+        center: { col: 6, row: 1 },
+        level: 1,
+        nextUpgradeTurn: 8,
+        nextSpawnTurn: 4,
+        alive: true,
+      };
+      const afterNestCore = recalculateStealthDetection({
+        ...baseState,
+        units: [pEnvoy, eHero],
+        nests: [nearNest],
+      });
+      expect(afterNestCore.units.find((u) => u.id === 'p-envoy')?.revealedToSides).toContain('enemy');
+
+      // 4. Killing a wild creep never creates a prisoner, and awards inverted XP/gold
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 5, row: 1 }, {
+        level: 5,
+      });
+      const weakPatrol = createGameUnit('wild-patrol-weak', 'savanna-lion', 'creep', { col: 6, row: 1 }, {
+        hp: 1,
+        level: 1,
+        nestId: 'n-kobold',
+        wildRole: 'patrol',
+        isElite: false,
+      });
+      const killState = makeTestState({
+        map,
+        units: [pHero, eHero, weakPatrol],
+        castleOwners: { '0,0': 'player', '11,0': 'enemy' },
+        nests: [nearNest],
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+      });
+      const expectedReward = calcWildKillReward(pHero, weakPatrol, [nearNest]);
+      expect(expectedReward).not.toBeNull();
+      // Lv1 base kill XP=8 -> 60% = 5 -> hero Lv5 >= 1+3 halves to 2
+      expect(expectedReward!.xp).toBe(2);
+      expect(expectedReward!.gold).toBe(WILD_FAMILY_DEFS.kobold.basicKillGold);
+
+      const atk = attackUnit(killState, 'p-hero', 'wild-patrol-weak', pHero.weapons[0].id, createFixedRng([0.01, 0.01]));
+      expect(atk.state.prisoners ?? []).toHaveLength(0);
+      expect(atk.state.gold.player).toBe(100 + WILD_FAMILY_DEFS.kobold.basicKillGold);
+    });
+
+    it('excludes player/AI owned buildings from nest territory and enforces patrol/wandering/global 3-tier caps', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGG',
+        'GGGGVGGGGGGG',
+        'GGGGGGGGGGGC',
+      ]);
+      const nest: WildNest = {
+        id: 'nest-cap-test',
+        family: 'kobold',
+        center: { col: 5, row: 1 },
+        level: 2,
+        guardianUnitId: 'g-1',
+        nextUpgradeTurn: 20,
+        nextSpawnTurn: 2,
+        alive: true,
+      };
+      const guardian = createGameUnit('g-1', 'kobold-taskmaster', 'creep', { col: 5, row: 1 }, {
+        nestId: nest.id,
+        wildRole: 'guardian',
+        isElite: true,
+      });
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 0, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 11, row: 2 }, { race: 'orc' });
+
+      const state = makeTestState({
+        map,
+        turn: 1,
+        units: [pHero, eHero, guardian],
+        castleOwners: { '0,0': 'player', '11,2': 'enemy' },
+        villageOwners: { '4,1': 'player' },
+        nests: [nest],
+      });
+
+      // Territory excludes player-owned village (4,1)
+      const territoryKeys = new Set(getNestTerritory(state, nest).map((c) => hexKey(c)));
+      expect(territoryKeys.has('5,1')).toBe(true);
+      expect(territoryKeys.has('4,1')).toBe(false);
+
+      // Pre-fill patrol cap (Lv2 = 3) + wandering cap (2) => next spawn must pause
+      const prefilledUnits: GameUnit[] = [
+        pHero,
+        eHero,
+        guardian,
+        ...Array.from({ length: WILD_NEST_PATROL_CAPS[2] }, (_, idx) =>
+          createGameUnit(`pat-${idx}`, 'kobold-geomancer', 'creep', { col: 6 + (idx % 2), row: idx % 3 }, {
+            nestId: nest.id,
+            wildRole: 'patrol',
+          }),
+        ),
+        ...Array.from({ length: WILD_NEST_WANDERING_CAP_PER_NEST }, (_, idx) =>
+          createGameUnit(`wand-${idx}`, 'kobold-geomancer', 'creep', { col: 8 + idx, row: 0 }, {
+            nestId: nest.id,
+            wildRole: 'wandering',
+          }),
+        ),
+      ];
+      const cappedState: GameState = { ...state, units: prefilledUnits };
+      const afterSpawnTurn = endTurn(endTurn(cappedState)); // rolls to Turn 2 (>= nextSpawnTurn)
+      const wildFromNest = afterSpawnTurn.units.filter(
+        (u) => u.faction === 'creep' && u.nestId === nest.id,
+      );
+      // 1 guardian + 3 patrol + 2 wandering = 6 cap -> no newly spawned wild-kobold-* unit
+      expect(wildFromNest.length).toBeLessThanOrEqual(
+        1 + WILD_NEST_PATROL_CAPS[2] + WILD_NEST_WANDERING_CAP_PER_NEST,
+      );
+      expect(wildFromNest.some((u) => u.id.startsWith('wild-kobold-'))).toBe(false);
+      expect(getGlobalWildCap([nest])).toBe(12);
+    });
+
+    it('clears an unguarded nest for a Town Core + bounty and builds a Lv1 village (+2 pop cap)', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGC',
+        'GGGGGGGGGGGG',
+      ]);
+      const nest: WildNest = {
+        id: 'nest-clear-1',
+        family: 'lion',
+        center: { col: 5, row: 0 },
+        level: 2,
+        guardianUnitId: undefined,
+        nextUpgradeTurn: 10,
+        nextSpawnTurn: 10,
+        alive: true,
+      };
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 4, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 11, row: 0 }, { race: 'orc' });
+      const state = makeTestState({
+        map,
+        units: [pHero, eHero],
+        castleOwners: { '0,0': 'player', '11,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        nests: [nest],
+        townCores: {},
+      });
+
+      const popBefore = getSidePopulationCap(state, 'player');
+      // Stepping onto unguarded nest center clears it automatically
+      const moved = moveUnit(state, 'p-hero', { col: 5, row: 0 });
+      expect(moved.moved).toBe(true);
+      expect(moved.state.nests?.find((n) => n.id === nest.id)?.alive).toBe(false);
+      expect(moved.state.townCores?.player).toBe(1);
+      expect(moved.state.gold.player).toBe(100 + WILD_NEST_CLEAR_BOUNTY[2]);
+
+      // Use Town Core to build Lv1 village at (5,0)
+      const built = buildVillageWithTownCore(moved.state, 'player', 'p-hero');
+      expect(built.built).toBe(true);
+      expect(built.state.townCores?.player).toBe(0);
+      expect(getTerrainAt(built.state.map, { col: 5, row: 0 })?.id).toBe('village');
+      expect(built.state.villageOwners['5,0']).toBe('player');
+      expect(getSidePopulationCap(built.state, 'player')).toBe(popBefore + 2);
+    });
+
+    it('migrates surviving patrols to rebuild exactly 1 new nest (anti-fission) and promotes the highest-XP patrol after countdown', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGGGGGGC',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+      ]);
+      const oldNest: WildNest = {
+        id: 'nest-mig-src',
+        family: 'lion',
+        center: { col: 8, row: 2 },
+        level: 1,
+        guardianUnitId: undefined,
+        nextUpgradeTurn: 15,
+        nextSpawnTurn: 15,
+        alive: true,
+      };
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 0, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 16, row: 0 }, { race: 'orc' });
+      const patLow = createGameUnit('lion-low', 'savanna-lion', 'creep', { col: 7, row: 2 }, {
+        nestId: oldNest.id,
+        wildRole: 'patrol',
+        xp: 2,
+      });
+      const patHigh = createGameUnit('lion-high', 'savanna-lion', 'creep', { col: 9, row: 2 }, {
+        nestId: oldNest.id,
+        wildRole: 'patrol',
+        xp: 12,
+      });
+
+      const base = makeTestState({
+        map,
+        turn: 1,
+        units: [pHero, eHero, patLow, patHigh],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+        nests: [oldNest],
+      });
+
+      // Clear old nest -> both patrols become migrating with shared migrationGroupId
+      const cleared = clearWildNest(base, oldNest.id, 'player');
+      const migUnits = cleared.units.filter((u) => u.wildRole === 'migrating');
+      expect(migUnits).toHaveLength(2);
+      expect(migUnits[0].migrationGroupId).toBeDefined();
+      expect(migUnits[0].migrationGroupId).toBe(migUnits[1].migrationGroupId);
+
+      // Advance 1 round -> first arriving unit rebuilds EXACTLY 1 new Lv1 nest (anti-fission)
+      let cur = endTurn(endTurn(cleared)); // Turn 2
+      const aliveNests = (cur.nests ?? []).filter((n) => n.alive);
+      expect(aliveNests).toHaveLength(1);
+      const rebuiltNest = aliveNests[0];
+      expect(rebuiltNest.id).not.toBe(oldNest.id);
+      expect(rebuiltNest.level).toBe(1);
+      expect(rebuiltNest.promotionTurn).toBe(2 + WILD_NEST_MIGRATED_PROMOTION_DELAY);
+
+      // Both surviving units are now reassigned to the new nest as patrol
+      const reassigned = cur.units.filter((u) => u.nestId === rebuiltNest.id);
+      expect(reassigned).toHaveLength(2);
+      expect(reassigned.every((u) => u.wildRole === 'patrol')).toBe(true);
+
+      // Advance turns until promotionTurn -> highest-XP patrol ('lion-high') promotes to new Lion King
+      while (cur.turn < (rebuiltNest.promotionTurn ?? 6)) {
+        cur = endTurn(endTurn(cur));
+      }
+      const promotedNest = cur.nests?.find((n) => n.id === rebuiltNest.id);
+      expect(promotedNest?.guardianUnitId).toBe('lion-high');
+      const newKing = cur.units.find((u) => u.id === 'lion-high');
+      expect(newKing?.isElite).toBe(true);
+      expect(newKing?.isDetectorElite).toBe(true);
+      expect(newKing?.wildRole).toBe('guardian');
+      expect(newKing?.name).toBe(WILD_FAMILY_DEFS.lion.eliteTitle);
+
+      // Legacy save compatibility: missing nests & townCores deserialize safely to [] and {}
+      const rawJson = serializeGameSave(base, { player: 'manual', enemy: 'ai' });
+      const rawObj = JSON.parse(rawJson);
+      delete rawObj.state.nests;
+      delete rawObj.state.townCores;
+      const parsedLegacy = parseGameSave(JSON.stringify(rawObj));
+      expect(parsedLegacy.ok).toBe(true);
+      if (parsedLegacy.ok) {
+        expect(parsedLegacy.payload.state.nests).toEqual([]);
+        expect(parsedLegacy.payload.state.townCores).toEqual({});
+      }
+    });
+
+    it('spawns frost-wolf nest & alpha on snow maps, skips non-snow maps, isolates stealth detection, and promotes new Frost Wolf Alpha after migration', () => {
+      // 1. Snow map (northrend-tundra) spawns a frost-wolf nest strictly on a 'snow' hex with Frost Wolf Alpha guardian
+      const snowState = createInitialSkirmishState(20261228, 'northrend-tundra', undefined, 4);
+      const snowNest = (snowState.nests ?? []).find((n) => n.family === 'frost-wolf');
+      expect(snowNest).toBeDefined();
+      expect(getTerrainAt(snowState.map, snowNest!.center)?.id).toBe('snow');
+      const alpha = snowState.units.find((u) => u.id === snowNest!.guardianUnitId);
+      expect(alpha).toBeDefined();
+      expect(alpha!.typeId).toBe('frost-wolf-alpha');
+      expect(alpha!.name).toBe(WILD_FAMILY_DEFS['frost-wolf'].eliteTitle);
+      expect(alpha!.isElite).toBe(true);
+      expect(alpha!.isDetectorElite).toBe(true);
+      expect(alpha!.resistances?.cold).toBe(45);
+      expect(alpha!.weapons[0].specials).toContain('slow');
+
+      // 2. Non-snow map (classic-river) skips frost-wolf nest instead of forcing onto grassland
+      const grassState = createInitialSkirmishState(20261228, 'classic-river');
+      expect((grassState.nests ?? []).some((n) => n.family === 'frost-wolf')).toBe(false);
+
+      // 3. Regular frost-wolf does NOT reveal stealth envoy; Frost Wolf Alpha (2 hexes) DOES
+      const stealthMap = createMapFromAscii([
+        'CSSSSSSSSSSSC',
+        'SSSSSSSSSSSSS',
+        'SSSSSSSSSSSSS',
+      ]);
+      const pEnvoy = createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 5, row: 1 }, {
+        stealth: true,
+        isEnvoy: true,
+      });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 12, row: 0 }, {
+        race: 'orc',
+      });
+      const regularWolf = createGameUnit('wolf-reg', 'frost-wolf', 'creep', { col: 6, row: 1 }, {
+        nestId: 'nf-1',
+        wildRole: 'patrol',
+        isElite: false,
+        isDetectorElite: false,
+      });
+      const alphaWolf = createGameUnit('wolf-alpha', 'frost-wolf-alpha', 'creep', { col: 7, row: 1 }, {
+        nestId: 'nf-1',
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      expect(isDetectorUnit(regularWolf)).toBe(false);
+      expect(isDetectorUnit(alphaWolf)).toBe(true);
+
+      const baseStealth = makeTestState({
+        map: stealthMap,
+        units: [pEnvoy, eHero, regularWolf],
+        castleOwners: { '0,0': 'player', '12,0': 'enemy' },
+        nests: [],
+      });
+      expect(
+        recalculateStealthDetection(baseStealth).units.find((u) => u.id === 'p-envoy')
+          ?.revealedToSides ?? [],
+      ).toHaveLength(0);
+      expect(
+        recalculateStealthDetection({
+          ...baseStealth,
+          units: [pEnvoy, eHero, alphaWolf],
+        }).units.find((u) => u.id === 'p-envoy')?.revealedToSides,
+      ).toContain('enemy');
+
+      // 4. Migrated frost-wolf patrols rebuild 1 nest and promote highest-XP patrol into new Frost Wolf Alpha
+      const migMap = createMapFromAscii([
+        'CSSSSSSSSSSSSSSSC',
+        'SSSSSSSSSSSSSSSSS',
+        'SSSSSSSSSSSSSSSSS',
+        'SSSSSSSSSSSSSSSSS',
+        'SSSSSSSSSSSSSSSSS',
+      ]);
+      const oldWolfNest: WildNest = {
+        id: 'nest-wolf-old',
+        family: 'frost-wolf',
+        center: { col: 8, row: 2 },
+        level: 1,
+        guardianUnitId: undefined,
+        nextUpgradeTurn: 20,
+        nextSpawnTurn: 20,
+        alive: true,
+      };
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 0, row: 0 });
+      const eHero2 = createGameUnit('e-hero-2', 'hero-orc', 'enemy', { col: 16, row: 0 }, {
+        race: 'orc',
+      });
+      const wolfLow = createGameUnit('wolf-low', 'frost-wolf', 'creep', { col: 7, row: 2 }, {
+        nestId: oldWolfNest.id,
+        wildRole: 'patrol',
+        xp: 3,
+      });
+      const wolfHigh = createGameUnit('wolf-high', 'frost-wolf', 'creep', { col: 9, row: 2 }, {
+        nestId: oldWolfNest.id,
+        wildRole: 'patrol',
+        xp: 15,
+      });
+      const cleared = clearWildNest(
+        makeTestState({
+          map: migMap,
+          turn: 1,
+          units: [pHero, eHero2, wolfLow, wolfHigh],
+          castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+          nests: [oldWolfNest],
+        }),
+        oldWolfNest.id,
+        'player',
+      );
+      let cur = endTurn(endTurn(cleared)); // Turn 2 -> rebuilds 1 new frost-wolf nest
+      const rebuilt = (cur.nests ?? []).filter((n) => n.alive);
+      expect(rebuilt).toHaveLength(1);
+      expect(rebuilt[0].family).toBe('frost-wolf');
+      while (cur.turn < (rebuilt[0].promotionTurn ?? 6)) {
+        cur = endTurn(endTurn(cur));
+      }
+      const promotedNest = cur.nests?.find((n) => n.id === rebuilt[0].id);
+      expect(promotedNest?.guardianUnitId).toBe('wolf-high');
+      const newAlpha = cur.units.find((u) => u.id === 'wolf-high');
+      expect(newAlpha?.isElite).toBe(true);
+      expect(newAlpha?.isDetectorElite).toBe(true);
+      expect(newAlpha?.name).toBe(WILD_FAMILY_DEFS['frost-wolf'].eliteTitle);
+    });
+
+    it('generates mini 5-color dragon raid on medium maps, skips small maps, and keeps major Onyxia raid on large maps', () => {
+      // Small map (classic-river 52x34 = 1768) -> no raid nest
+      const small = createInitialSkirmishState(2026, 'classic-river');
+      expect(isMiniRaidEligibleMap(small.map)).toBe(false);
+      expect(isMajorRaidEligibleMap(small.map)).toBe(false);
+      expect((small.nests ?? []).filter((n) => n.nestKind === 'raid')).toHaveLength(0);
+
+      // Medium map (northrend-tundra 60x46 = 2760) -> 1 mini 5-color raid nest (1 adult + 2 whelps)
+      const medium = createInitialSkirmishState(2026, 'northrend-tundra', undefined, 4);
+      expect(isMiniRaidEligibleMap(medium.map)).toBe(true);
+      const medRaids = (medium.nests ?? []).filter((n) => n.nestKind === 'raid');
+      expect(medRaids).toHaveLength(1);
+      const miniNest = medRaids[0];
+      expect(miniNest.raidTier).toBe('mini');
+      expect(miniNest.dragonColor).toBeDefined();
+      const raidMembers = medium.units.filter((u) => u.nestId === miniNest.id);
+      expect(raidMembers).toHaveLength(3);
+      const adult = raidMembers.find((u) => u.wildRole === 'guardian');
+      const whelps = raidMembers.filter((u) => u.wildRole === 'patrol');
+      expect(adult?.isElite).toBe(true);
+      expect(adult?.isDetectorElite).toBe(true);
+      expect(whelps).toHaveLength(2);
+      expect(whelps.every((w) => !w.isElite && !w.isDetectorElite)).toBe(true);
+      // Raid nest does not inflate getGlobalWildCap
+      const wildOnlyCount = (medium.nests ?? []).filter((n) => n.alive && n.nestKind !== 'raid').length;
+      expect(getGlobalWildCap(medium.nests ?? [])).toBe(Math.max(12, wildOnlyCount * 5));
+
+      // Large map (sixteen-castles 96x66 = 6336) -> 1 major Onyxia raid nest only
+      const large = createInitialSkirmishState(2026, 'sixteen-castles', undefined, 4);
+      expect(isMajorRaidEligibleMap(large.map)).toBe(true);
+      expect(isMiniRaidEligibleMap(large.map)).toBe(false);
+      const largeRaids = (large.nests ?? []).filter((n) => n.nestKind === 'raid');
+      expect(largeRaids).toHaveLength(1);
+      expect(largeRaids[0].raidTier).toBe('major');
+      const boss = large.units.find((u) => u.id === largeRaids[0].guardianUnitId);
+      expect(boss?.typeId).toBe(CREEP_DRAGON_HERO_TEMPLATE_ID);
+    });
+
+    it('handles mini raid group aggro, no phase-2 spawn, disengage, clear rewards (ally whelp + 100G + 1 core + 25G participation), stealth & prisoner isolation', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGGGGGGC',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+      ]);
+      const color = 'blue' as const;
+      const def = DRAGON_FLIGHT_DEFS[color];
+      const raidNest: WildNest = {
+        id: 'raid-mini-blue-test',
+        family: 'lion',
+        center: { col: 8, row: 1 },
+        level: 2,
+        guardianUnitId: 'r-adult',
+        nextUpgradeTurn: 9999,
+        nextSpawnTurn: 9999,
+        alive: true,
+        nestKind: 'raid',
+        raidTier: 'mini',
+        dragonColor: color,
+        raidState: 'idle',
+        raidDamageBySide: { enemy: 35 }, // >= 25% of 106 total HP
+        raidTotalHp: 106,
+      };
+      const adult = createGameUnit('r-adult', def.adultTemplateId, 'creep', { col: 8, row: 1 }, {
+        hp: 1,
+        nestId: raidNest.id,
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      const whelp1 = createGameUnit('r-whelp-1', def.whelpTemplateId, 'creep', { col: 9, row: 1 }, {
+        hp: 1,
+        nestId: raidNest.id,
+        wildRole: 'patrol',
+        isElite: false,
+        isDetectorElite: false,
+      });
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 7, row: 1 });
+      const pEnvoy = createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 10, row: 1 }, {
+        stealth: true,
+        isEnvoy: true,
+      });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 16, row: 0 }, { race: 'orc' });
+
+      // 1. Stealth isolation: adult (distance 2 from envoy at col 10) reveals; whelp alone does not
+      const stealthOnlyWhelp = recalculateStealthDetection(
+        makeTestState({
+          map,
+          units: [pHero, pEnvoy, eHero, whelp1],
+          castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+          nests: [],
+        }),
+      );
+      expect(stealthOnlyWhelp.units.find((u) => u.id === 'p-envoy')?.revealedToSides ?? []).toHaveLength(0);
+
+      const stealthWithAdult = recalculateStealthDetection(
+        makeTestState({
+          map,
+          units: [pHero, pEnvoy, eHero, adult],
+          castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+          nests: [],
+        }),
+      );
+      expect(stealthWithAdult.units.find((u) => u.id === 'p-envoy')?.revealedToSides).toContain('enemy');
+
+      // 2. Attacking adult engages the raid nest (group aggro) and does NOT spawn phase-2 whelps
+      const base = makeTestState({
+        map,
+        turn: 1,
+        units: [pHero, eHero, adult, whelp1],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        nests: [raidNest],
+        townCores: {},
+      });
+      const hitAdult = attackUnit(base, 'p-hero', 'r-adult', pHero.weapons[0].id, createFixedRng([0.01, 0.01]));
+      const afterAdultNest = hitAdult.state.nests?.find((n) => n.id === raidNest.id);
+      expect(afterAdultNest?.raidState).toBe('engaged');
+      expect(afterAdultNest?.alive).toBe(true); // whelp1 still alive
+      expect(hitAdult.state.units.filter((u) => u.nestId === raidNest.id)).toHaveLength(1);
+
+      // 3. Clearing last whelp completes raid: +100G + 1 Town Core + controllable blue whelp ally + 25G participation to enemy
+      const pHero2 = createGameUnit('p-hero-2', 'warrior', 'player', { col: 8, row: 1 });
+      const beforeClear: GameState = {
+        ...hitAdult.state,
+        units: [...hitAdult.state.units, pHero2],
+      };
+      const clearedRes = attackUnit(
+        beforeClear,
+        'p-hero-2',
+        'r-whelp-1',
+        pHero2.weapons[0].id,
+        createFixedRng([0.01, 0.01]),
+      );
+      const clearedNest = clearedRes.state.nests?.find((n) => n.id === raidNest.id);
+      expect(clearedNest?.alive).toBe(false);
+      expect(clearedNest?.raidState).toBe('cleared');
+      expect(clearedRes.state.gold.player).toBe(100 + MINI_RAID_CLEAR_GOLD);
+      expect(clearedRes.state.gold.enemy).toBe(100 + MINI_RAID_PARTICIPATION_GOLD);
+      expect(clearedRes.state.townCores?.player).toBe(1);
+
+      const ally = clearedRes.state.units.find((u) => u.isRaidAlly);
+      expect(ally).toBeDefined();
+      expect(ally!.faction).toBe('player');
+      expect(ally!.typeId).toBe(def.whelpTemplateId);
+      expect(ally!.nestId).toBeUndefined();
+      expect(ally!.wildRole).toBeUndefined();
+      expect(ally!.isElite).toBeUndefined();
+      expect(ally!.movesLeft).toBe(0);
+      expect(ally!.hasAttacked).toBe(true);
+      expect(getUnitPopulationCost(ally!)).toBe(1);
+
+      // 4. Raid ally is immune to prisoner capture when killed by enemy
+      const weakAlly: GameUnit = { ...ally!, hp: 1, position: { col: 15, row: 0 } };
+      const killAllyState = makeTestState({
+        map,
+        activeFaction: 'enemy',
+        units: [pHero, eHero, weakAlly],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+      });
+      const allyKilled = attackUnit(
+        killAllyState,
+        'e-hero',
+        weakAlly.id,
+        eHero.weapons[0].id,
+        createFixedRng([0.01, 0.01]),
+      );
+      expect(allyKilled.state.prisoners ?? []).toHaveLength(0);
+    });
+
+    it('triggers major Onyxia phase-2 whelp summoning once at <= 50% HP and requires clearing summoned whelps for 200G + 2 cores + 50G participation', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGGGGGGC',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+      ]);
+      const majorNest: WildNest = {
+        id: 'raid-major-onyxia-test',
+        family: 'lion',
+        center: { col: 8, row: 1 },
+        level: 3,
+        guardianUnitId: 'r-onyxia',
+        nextUpgradeTurn: 9999,
+        nextSpawnTurn: 9999,
+        alive: true,
+        nestKind: 'raid',
+        raidTier: 'major',
+        dragonColor: 'black',
+        raidState: 'idle',
+        raidDamageBySide: { enemy: 40 }, // >= 25% of 143 total HP
+        raidTotalHp: 143,
+      };
+      // Start Onyxia slightly above 50% (maxHp 85, half = 42, set hp = 45 so 1 hit drops <= 42 without killing)
+      const onyxia = createGameUnit('r-onyxia', CREEP_DRAGON_HERO_TEMPLATE_ID, 'creep', { col: 8, row: 1 }, {
+        hp: 45,
+        nestId: majorNest.id,
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 7, row: 1 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 16, row: 0 }, { race: 'orc' });
+      const state = makeTestState({
+        map,
+        turn: 1,
+        units: [pHero, eHero, onyxia],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        nests: [majorNest],
+        townCores: {},
+      });
+
+      // First hit drops Onyxia <= 50% HP -> triggers phase-2 once and summons 2 whelp-black reinforcements
+      const hit1 = attackUnit(state, 'p-hero', 'r-onyxia', pHero.weapons[0].id, createFixedRng([0.01, 0.99, 0.99, 0.99, 0.99, 0.99]));
+      const nestAfter1 = hit1.state.nests?.find((n) => n.id === majorNest.id);
+      expect(nestAfter1?.phaseTriggered).toBe(true);
+      const summoned = hit1.state.units.filter(
+        (u) => u.nestId === majorNest.id && u.typeId === 'whelp-black',
+      );
+      expect(summoned).toHaveLength(2);
+      expect(summoned.every((w) => w.wildRole === 'patrol' && !w.isDetectorElite)).toBe(true);
+
+      // Second hit while still <= 50% does NOT trigger phase-2 again
+      const pUnit2 = createGameUnit('p-u2', 'warrior', 'player', { col: 7, row: 0 });
+      const hit2 = attackUnit(
+        { ...hit1.state, units: [...hit1.state.units, pUnit2] },
+        'p-u2',
+        'r-onyxia',
+        pUnit2.weapons[0].id,
+        createFixedRng([0.01, 0.99, 0.99, 0.99, 0.99, 0.99]),
+      );
+      expect(
+        hit2.state.units.filter((u) => u.nestId === majorNest.id && u.typeId === 'whelp-black'),
+      ).toHaveLength(2);
+
+      // Killing Onyxia while summoned whelps remain alive does NOT clear the raid yet
+      const onyxia1HpState: GameState = {
+        ...hit2.state,
+        units: [
+          ...hit2.state.units.map((u) =>
+            u.id === 'r-onyxia' ? { ...u, hp: 1 } : u,
+          ),
+          createGameUnit('p-finisher-1', 'hero-human', 'player', { col: 7, row: 2 }),
+        ],
+      };
+      const killBoss = attackUnit(
+        onyxia1HpState,
+        'p-finisher-1',
+        'r-onyxia',
+        pHero.weapons[0].id,
+        createFixedRng([0.01, 0.01]),
+      );
+      expect(killBoss.state.nests?.find((n) => n.id === majorNest.id)?.alive).toBe(true);
+      expect(killBoss.state.townCores?.player ?? 0).toBe(0);
+
+      // Clearing the remaining summoned whelps completes the major raid -> 200G + 2 cores + whelp-black ally + 50G participation
+      let cur = killBoss.state;
+      const remainingWhelps = cur.units.filter((u) => u.nestId === majorNest.id && u.hp > 0);
+      remainingWhelps.forEach((w, idx) => {
+        const killerId = `p-whelp-killer-${idx}`;
+        const killerPos = getNeighbors(w.position, map).find(
+          (nb) => !cur.units.some((u) => u.hp > 0 && hexKey(u.position) === hexKey(nb)),
+        )!;
+        const prep: GameState = {
+          ...cur,
+          units: [
+            ...cur.units.map((u) => (u.id === w.id ? { ...u, hp: 1 } : u)),
+            createGameUnit(killerId, 'hero-human', 'player', killerPos),
+          ],
+        };
+        cur = attackUnit(prep, killerId, w.id, pHero.weapons[0].id, createFixedRng([0.01, 0.01])).state;
+      });
+
+      const finalNest = cur.nests?.find((n) => n.id === majorNest.id);
+      expect(finalNest?.alive).toBe(false);
+      expect(finalNest?.raidState).toBe('cleared');
+      expect(cur.gold.player).toBe(100 + MAJOR_RAID_CLEAR_GOLD);
+      expect(cur.gold.enemy).toBe(100 + MAJOR_RAID_PARTICIPATION_GOLD);
+      expect(cur.townCores?.player).toBe(2);
+      const ally = cur.units.find((u) => u.isRaidAlly);
+      expect(ally?.typeId).toBe('whelp-black');
+      expect(ally?.faction).toBe('player');
     });
   });
 });
