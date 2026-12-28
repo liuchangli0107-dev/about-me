@@ -435,6 +435,21 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     townCores: isRecord(state.townCores)
       ? (normalizeRecord<number>(state.townCores) as Readonly<Partial<Record<PlayableFactionId, number>>>)
       : {},
+    kinAffinity: isRecord(state.kinAffinity)
+      ? (state.kinAffinity as GameState['kinAffinity'])
+      : {},
+    kinAffinityGainTurn: isRecord(state.kinAffinityGainTurn)
+      ? normalizeRecord<number>(state.kinAffinityGainTurn)
+      : {},
+    nestPacts: isRecord(state.nestPacts)
+      ? (state.nestPacts as GameState['nestPacts'])
+      : {},
+    nestPactCooldownUntil: isRecord(state.nestPactCooldownUntil)
+      ? (state.nestPactCooldownUntil as GameState['nestPactCooldownUntil'])
+      : {},
+    ...(state.hoggerSpawned !== undefined
+      ? { hoggerSpawned: Boolean(state.hoggerSpawned) }
+      : {}),
     ...(state.castleLevels !== undefined
       ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
       : {}),

@@ -23,8 +23,11 @@ import {
   DRAGON_FLIGHT_DEFS,
   ENVOY_TEMPLATE_ID,
   GOBROU_HERO_TEMPLATE_ID,
+  HOGGER_KILL_GOLD,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  KIN_AFFINITY_PEACE_THRESHOLD,
+  KIN_AFFINITY_WARM_THRESHOLD,
   LAIR_INITIAL_TERRITORY_RADIUS,
   LAIR_MAX_TERRITORY_RADIUS,
   LAIR_SPAWN_INTERVAL,
@@ -39,7 +42,15 @@ import {
   MERCENARY_TEMPLATE_IDS,
   MINI_RAID_CLEAR_GOLD,
   MINI_RAID_PARTICIPATION_GOLD,
+  NEST_PACT_BREAK_COOLDOWN_TURNS,
+  NEST_PACT_COST_HIGH_AFFINITY,
+  NEST_PACT_COST_LOW_AFFINITY,
+  NEST_PACT_COST_MID_AFFINITY,
+  NEST_PACT_SIGN_MAX_DIST,
+  NEST_PACT_TERRITORY_HEAL,
   OGRE_UPGRADE_SKILL_POOL,
+  SUBJUGATION_DUEL_FRIENDLINESS_GAIN,
+  SUBJUGATION_DUEL_MAX_ROUNDS,
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
@@ -761,10 +772,12 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
 
   const WILD_FAMILY_TIPS: Readonly<Record<ActiveWildFamilyId, string>> = {
     lion: '平原高機動爆發且獅王具偵查反隱與領袖光環；善用森林／丘陵卡位並先集火獅王。',
-    gnoll: '均衡近戰且族長具狂暴與偵查反隱；避免殘血近戰互砍，用遠程先行壓低血量。',
+    gnoll: '均衡近戰且族長具狂暴與偵查反隱；首座升至 Lv3 的豺狼巢將覺醒唯一具名首領「豺狼王霍格」！',
     murloc: '河岸回血且具劇毒／緩速／群療；將魚人引離水域並帶聖騎／薩滿解毒。',
     kobold: '每 3 回合快生極易外溢，監工熔岩必中且掉落金幣高；建議盡早拔巢領核心。',
     'frost-wolf': '限定雪原生成，高機動、高寒抗且霜狼王近遠皆附緩速與偵查反隱；避免以寒冰法術硬拚。',
+    troll: '限定森林生成，領土再生回血 +5 HP；食人妖勢力可先壓低血線再對一般狂戰士發動決鬥招降。',
+    ogre: '丘陵／山緣高血重擊且附緩速；食人魔與雷克薩可先壓血再對一般荒野食人魔發動決鬥招降。',
   };
 
   const renderCreepsTab = () => {
@@ -780,7 +793,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* 上半部：動態野怪生態總覽卡片 */}
         <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-2.5 text-xs">
           <h4 className="text-sm font-extrabold text-purple-200">
-            🐾 動態野怪生態規則總覽（5 族群・巢穴升級・城鎮核心・遷徙晉升）
+            🐾 動態野怪生態規則總覽（7 族群・霍格 Lv3 覺醒・決鬥招降・城鎮核心）
           </h4>
           <ul className="space-y-1.5 text-slate-300 leading-relaxed list-disc pl-4">
             <li>
@@ -801,13 +814,19 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             <li>
               <strong className="text-rose-200">獎勵倒置與系統隔離</strong>：巡邏／外溢怪擊殺 XP 約為一般敵軍 <strong>60%</strong>（英雄高目標 ≥ 3 級再減半）、金幣低額，高報酬集中於精英首領與清巢賞金。<strong>一般野怪絕不揭露潛行使者</strong>（僅偵查型精英 2 格與存活巢穴核心 1 格揭露）；野怪不參與戰俘系統亦不佔玩家人口。
             </li>
+            <li>
+              <strong className="text-amber-300">Lv3 具名唯一首領「豺狼王霍格」</strong>：全場首次有 <code>gnoll</code> 動態巢穴升至 Lv3 時，該巢守護精英原地蛻變為具名首領<strong>豺狼王霍格</strong>（2 格偵查、擊殺賞金 +{HOGGER_KILL_GOLD}G）；每場最多現身 1 次，陣亡後僅晉升一般豺狼族長，不再復活。
+            </li>
+            <li>
+              <strong className="text-violet-200">單巢同族切磋與三段式單巢契約</strong>：食人妖對 <code>troll</code>、食人魔與雷克薩對 <code>ogre</code> 之一般野怪可發動最多 <strong>{SUBJUGATION_DUEL_MAX_ROUNDS} 輪</strong>非致命模擬決鬥（不增仇恨、不敵對，僅提升<strong>本巢友好度 +{SUBJUGATION_DUEL_FRIENDLINESS_GAIN}</strong>／每巢每回合限 1 次，絕不跨巢共用；本巢友好 ≥ {KIN_AFFINITY_WARM_THRESHOLD} 勝出入隊 <strong>60% HP</strong>，≥ {KIN_AFFINITY_PEACE_THRESHOLD} 免主動攻擊）。同族亦可派<strong>潛行使者</strong>於巢穴 <strong>{NEST_PACT_SIGN_MAX_DIST} 格內</strong>付費締約（不消耗使者）：友好 0～29 硬簽 <strong>{NEST_PACT_COST_LOW_AFFINITY}G</strong>、30～59 <strong>{NEST_PACT_COST_MID_AFFINITY}G</strong>、≥ 60 <strong>{NEST_PACT_COST_HIGH_AFFINITY}G</strong>（簽後友好升至 60，本巢互不侵犯且領土內享 <strong>+{NEST_PACT_TERRITORY_HEAL} HP</strong> 補給；主動一般攻擊或踏核清巢即違約歸 0 並冷卻 <strong>{NEST_PACT_BREAK_COOLDOWN_TURNS} 回合</strong>；他方仍可正常攻打該巢）。
+            </li>
           </ul>
         </div>
 
-        {/* 中段：5 大動態野怪族群（動態讀取 WILD_FAMILY_DEFS + units.json，共 10 模板） */}
+        {/* 中段：7 大動態野怪族群（動態讀取 WILD_FAMILY_DEFS + units.json，共 14 模板） */}
         <div className="space-y-3">
           <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-            🌍 5 大動態野怪族群圖鑑（共 10 個模板）
+            🌍 7 大動態野怪族群圖鑑（共 14 個模板）
           </h4>
           {ACTIVE_WILD_FAMILY_IDS.map((fid) => {
             const fam = WILD_FAMILY_DEFS[fid];

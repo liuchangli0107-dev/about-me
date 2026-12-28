@@ -56,6 +56,7 @@ export interface HexRenderOptions {
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly nests?: readonly WildNest[];
+  readonly nestPacts?: GameState['nestPacts'];
   readonly siegeableBuildingKeys?: ReadonlySet<string>;
   readonly recruitableCastleKeys?: ReadonlySet<string>;
   readonly goblinCaravanCastleKeys?: ReadonlySet<string>;
@@ -928,6 +929,7 @@ export function renderHexGrid(
     buildingHp,
     lairTerritories,
     nests,
+    nestPacts,
     siegeableBuildingKeys,
     recruitableCastleKeys,
     goblinCaravanCastleKeys,
@@ -998,6 +1000,8 @@ export function renderHexGrid(
     murloc: { fill: 'rgba(14, 116, 144, 0.14)', stroke: 'rgba(56, 189, 248, 0.55)', pillBg: 'rgba(12, 74, 110, 0.9)' },
     kobold: { fill: 'rgba(194, 65, 12, 0.13)', stroke: 'rgba(251, 146, 60, 0.55)', pillBg: 'rgba(124, 45, 18, 0.9)' },
     'frost-wolf': { fill: 'rgba(56, 189, 248, 0.14)', stroke: 'rgba(186, 230, 253, 0.62)', pillBg: 'rgba(7, 89, 133, 0.92)' },
+    troll: { fill: 'rgba(101, 163, 13, 0.14)', stroke: 'rgba(163, 230, 53, 0.55)', pillBg: 'rgba(54, 83, 20, 0.92)' },
+    ogre: { fill: 'rgba(120, 113, 108, 0.16)', stroke: 'rgba(214, 211, 209, 0.55)', pillBg: 'rgba(68, 64, 60, 0.92)' },
   };
   const wildTerritoryTintByKey = new Map<
     string,
@@ -1181,16 +1185,21 @@ export function renderHexGrid(
           : wildNestHere.family === 'frost-wolf'
             ? '❄️'
             : fam.icon;
+        const hasAnyPact = Boolean(
+          !isRaid &&
+            nestPacts?.[wildNestHere.id] &&
+            Object.keys(nestPacts[wildNestHere.id]!).length > 0,
+        );
         const badgeText = isRaid
           ? wildNestHere.raidTier === 'major'
             ? '🐉奧妮副本'
             : `${badgeIcon}迷你副本`
-          : `${badgeIcon}Lv${wildNestHere.level}${hasGuardian ? '' : '!'}`;
+          : `${badgeIcon}Lv${wildNestHere.level}${hasGuardian ? '' : '!'}${hasAnyPact ? '🤝' : ''}`;
         ctx.save();
         ctx.font = `700 ${Math.max(8, Math.round(hexSize * 0.21))}px ui-monospace, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const pillW = isRaid ? hexSize * 1.45 : hexSize * 1.15;
+        const pillW = isRaid ? hexSize * 1.45 : hasAnyPact ? hexSize * 1.38 : hexSize * 1.15;
         const pillH = Math.max(11, hexSize * 0.3);
         const pillY = center.y - hexSize * 0.55;
         ctx.fillStyle = hasGuardian || isRaid ? tint.pillBg : 'rgba(120, 53, 15, 0.95)';

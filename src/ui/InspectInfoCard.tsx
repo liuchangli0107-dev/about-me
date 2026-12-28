@@ -72,12 +72,16 @@ import {
   getMercHatred,
   getMercHatredStatusLabel,
   getMercenaryUnitCombatHatredBonus,
+  getNestKinAffinity,
+  getNestPactCooldownRemaining,
+  getNestPactCost,
   getNestTerritory,
   getPromotionCost,
   getShrineBonus,
   getSideLabel,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  hasNestKinPact,
   isDetectorUnit,
   isGoblinEnterpriseRace,
   isUnownedBuilding,
@@ -309,6 +313,11 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               {unit.isCaravan && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-500/20 text-orange-200 border border-orange-400/40">
                   🐪 商隊
+                </span>
+              )}
+              {unit.isNamedBoss && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600/30 text-amber-200 border border-amber-400/65">
+                  👑 具名首領（唯一・Lv3 覺醒）
                 </span>
               )}
               {unit.isRaidAlly && (
@@ -584,17 +593,39 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 規則：不可城堡招募・不會成為戰俘・不佔玩家人口・
                 {isDetectorUnit(unit) ? '🔍 具備偵查反潛行（2 格）' : '無偵查能力（無法揭露潛行使者）'}
               </div>
+              {unit.nestId && (() => {
+                const uNest = state.nests?.find((n) => n.id === unit.nestId && n.alive && n.nestKind !== 'raid');
+                if (!uNest || (uNest.family !== 'troll' && uNest.family !== 'ogre')) return null;
+                const aff = getNestKinAffinity(state, activeFaction, uNest.id);
+                const pacted = hasNestKinPact(state, uNest.id, activeFaction);
+                const pCost = getNestPactCost(aff);
+                const pCd = getNestPactCooldownRemaining(state, uNest.id, activeFaction);
+                return (
+                  <div className="pt-1 border-t border-purple-500/30 text-[10px] text-emerald-200 space-y-0.5">
+                    <div>🤝 本巢友好度：{aff} / 100（僅對本巢生效）</div>
+                    <div>
+                      📜 契約狀態：{pacted ? '已締結（互不侵犯・領土 +2 HP）' : `未締結（當前簽約費 ${pCost}G）`}
+                      {pCd > 0 ? ` · 違約冷卻剩 ${pCd} 回合` : ''}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
-          {isCreep && unit.typeId === CREEP_ELITE_TEMPLATE_ID && (
+          {isCreep && unit.typeId === CREEP_ELITE_TEMPLATE_ID && !unit.isElite && (
             <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-200">
-              🤝 <strong>暗矛／贊達拉食人妖（Troll）</strong>單位相鄰時可將其招降入隊！
+              ⚔️ <strong>暗矛／贊達拉食人妖（Troll）</strong>相鄰且人口足夠時可發動<strong>決鬥招降（模擬對戰）</strong>，勝出後以 45% HP 負傷入隊！
             </div>
           )}
-          {isCreep && unit.typeId === CREEP_OGRE_ELITE_TEMPLATE_ID && (
+          {isCreep && unit.typeId === CREEP_OGRE_ELITE_TEMPLATE_ID && !unit.isElite && (
             <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-400/40 text-[11px] text-purple-200">
-              🤝 <strong>食人魔（Ogre）</strong>與混血英雄<strong>雷克薩</strong>相鄰時可將其招降入隊！
+              ⚔️ <strong>食人魔（Ogre）</strong>與<strong>雷克薩</strong>相鄰且人口足夠時可發動<strong>決鬥招降（模擬對戰）</strong>，勝出後以 45% HP 負傷入隊！
+            </div>
+          )}
+          {isCreep && (unit.isElite || unit.isNamedBoss) && (
+            <div className="px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-600 text-[10px] text-slate-300">
+              🚫 精英首領／具名首領／副本單位不可發動決鬥招降。
             </div>
           )}
 
@@ -1199,6 +1230,21 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               <div className="text-[10px] text-slate-300">
                 🔍 存活巢穴核心 1 格內可揭露潛行使者；{wildNestFam.isDetectorElite ? `首領「${wildNestFam.eliteTitle}」具 2 格偵查反潛行。` : '本族首領無偵查反潛行能力。'}
               </div>
+              {(wildNest.family === 'troll' || wildNest.family === 'ogre') && (() => {
+                const aff = getNestKinAffinity(state, activeFaction, wildNest.id);
+                const pacted = hasNestKinPact(state, wildNest.id, activeFaction);
+                const pCost = getNestPactCost(aff);
+                const pCd = getNestPactCooldownRemaining(state, wildNest.id, activeFaction);
+                return (
+                  <div className="pt-1 border-t border-amber-500/30 text-[10px] text-emerald-200 space-y-0.5">
+                    <div>🤝 本巢友好度：{aff} / 100（僅對本巢生效）</div>
+                    <div>
+                      📜 契約狀態：{pacted ? '已締結（本巢不主動攻擊・領土內 +2 HP）' : `未締結（當前簽約費 ${pCost}G，派同族使者 2 格內簽約）`}
+                      {pCd > 0 ? ` · 違約冷卻剩 ${pCd} 回合` : ''}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           );
         })()}

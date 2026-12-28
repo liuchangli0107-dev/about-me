@@ -158,7 +158,10 @@ export interface GameUnit extends CombatUnit {
   readonly wildRole?: WildUnitRole;
   readonly isElite?: boolean;
   readonly isDetectorElite?: boolean;
+  readonly isNamedBoss?: boolean;
   readonly isRaidAlly?: boolean;
+  readonly duelTruceUntilTurn?: Readonly<Partial<Record<PlayableFactionId, number>>>;
+  readonly sparringTruceSides?: Readonly<Record<string, number>>;
   readonly migrationGroupId?: string;
   readonly summonerId?: string;
   readonly companionKey?: RexxarCompanionKey;
@@ -441,6 +444,11 @@ export interface GameState {
   readonly lairSpecies?: Readonly<Record<string, LairSpeciesId>>;
   readonly nests?: readonly WildNest[];
   readonly townCores?: Readonly<Partial<Record<PlayableFactionId, number>>>;
+  readonly kinAffinity?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly kinAffinityGainTurn?: Readonly<Record<string, number>>;
+  readonly nestPacts?: Readonly<Record<string, Readonly<Record<string, NestPactRecord>>>>;
+  readonly nestPactCooldownUntil?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly hoggerSpawned?: boolean;
   readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
@@ -568,7 +576,14 @@ export const MAX_CREEPS_PER_LAIR = 3;
 // Dynamic Wild Ecosystem (4 Core Families + Reserved 5th Family Interface)
 // ============================================================================
 
-export type ActiveWildFamilyId = 'lion' | 'gnoll' | 'murloc' | 'kobold' | 'frost-wolf';
+export type ActiveWildFamilyId =
+  | 'lion'
+  | 'gnoll'
+  | 'murloc'
+  | 'kobold'
+  | 'frost-wolf'
+  | 'troll'
+  | 'ogre';
 export type WildFamilyId = ActiveWildFamilyId;
 export type WildUnitRole = 'guardian' | 'patrol' | 'wandering' | 'migrating';
 
@@ -587,6 +602,7 @@ export interface WildFamilyDef {
   readonly basicKillGold: number;
   readonly eliteKillGold: number;
   readonly waterHealAmount?: number;
+  readonly regenHealAmount?: number;
 }
 
 export type DragonFlightColor = 'red' | 'blue' | 'green' | 'bronze' | 'black';
@@ -723,6 +739,8 @@ export const ACTIVE_WILD_FAMILY_IDS: readonly ActiveWildFamilyId[] = [
   'murloc',
   'kobold',
   'frost-wolf',
+  'troll',
+  'ogre',
 ] as const;
 
 export const WILD_FAMILY_DEFS: Readonly<Record<ActiveWildFamilyId, WildFamilyDef>> = {
@@ -795,7 +813,320 @@ export const WILD_FAMILY_DEFS: Readonly<Record<ActiveWildFamilyId, WildFamilyDef
     basicKillGold: 4,
     eliteKillGold: 22,
   },
+  troll: {
+    id: 'troll',
+    name: '森林巨魔巢穴',
+    icon: '🪓',
+    terrainPreference: ['forest'],
+    requiredTerrain: ['forest'],
+    basicTemplateId: 'forest-troll-berserker',
+    eliteTemplateId: 'forest-troll-warlord',
+    eliteTitle: '森林巨魔酋長',
+    spawnInterval: 4,
+    isDetectorElite: false,
+    basicKillGold: 5,
+    eliteKillGold: 24,
+    regenHealAmount: 5,
+  },
+  ogre: {
+    id: 'ogre',
+    name: '荒野食人魔巢穴',
+    icon: '🪨',
+    terrainPreference: ['hills', 'desert', 'grassland'],
+    preferAdjacentTerrain: 'mountain',
+    basicTemplateId: 'wild-ogre-bruiser',
+    eliteTemplateId: 'wild-ogre-overlord',
+    eliteTitle: '荒野食人魔督軍',
+    spawnInterval: 5,
+    isDetectorElite: false,
+    basicKillGold: 5,
+    eliteKillGold: 26,
+  },
 };
+
+export const HOGGER_KILL_GOLD = 35;
+export const WILD_GLOBAL_MAX_CAP = 42;
+export const SUBJUGATION_DUEL_MAX_ROUNDS = 6;
+export const SUBJUGATION_SURRENDER_HP_RATIO = 0.45;
+export const SUBJUGATION_SURRENDER_HP_WARM_RATIO = 0.6;
+export const SUBJUGATION_DUEL_FRIENDLINESS_GAIN = 15;
+export const KIN_AFFINITY_WARM_THRESHOLD = 30;
+export const KIN_AFFINITY_PEACE_THRESHOLD = 60;
+export const NEST_PACT_COST_LOW_AFFINITY = 70;
+export const NEST_PACT_COST_MID_AFFINITY = 40;
+export const NEST_PACT_COST_HIGH_AFFINITY = 20;
+export const NEST_PACT_MIN_AFFINITY_AFTER_SIGN = 60;
+export const NEST_PACT_BREAK_COOLDOWN_TURNS = 3;
+export const NEST_PACT_SIGN_MAX_DIST = 2;
+export const NEST_PACT_TERRITORY_HEAL = 2;
+
+export interface NestPactRecord {
+  readonly signedTurn: number;
+  readonly affinityAtSign: number;
+}
+
+/** 查詢指定勢力對單一巢穴（nestId）之友好度（0..100，絕不跨巢共用） */
+export function getNestKinAffinity(
+  state: Pick<GameState, 'kinAffinity'>,
+  side: PlayableFactionId,
+  nestId: string,
+): number {
+  return state.kinAffinity?.[side]?.[nestId] ?? 0;
+}
+
+/** 三段式單巢契約簽約費用（0~29: 70G、30~59: 40G、>=60: 20G） */
+export function getNestPactCost(affinity: number): number {
+  if (affinity < KIN_AFFINITY_WARM_THRESHOLD) return NEST_PACT_COST_LOW_AFFINITY;
+  if (affinity < KIN_AFFINITY_PEACE_THRESHOLD) return NEST_PACT_COST_MID_AFFINITY;
+  return NEST_PACT_COST_HIGH_AFFINITY;
+}
+
+/** 檢查某勢力是否與指定巢穴存在有效單巢契約 */
+export function hasNestKinPact(
+  state: Pick<GameState, 'nestPacts'>,
+  nestId: string,
+  side: PlayableFactionId,
+): boolean {
+  return Boolean(state.nestPacts?.[nestId]?.[side]);
+}
+
+/** 查詢指定勢力對該巢穴的違約冷卻剩餘回合數 */
+export function getNestPactCooldownRemaining(
+  state: Pick<GameState, 'turn' | 'nestPactCooldownUntil'>,
+  nestId: string,
+  side: PlayableFactionId,
+): number {
+  const until = state.nestPactCooldownUntil?.[nestId]?.[side] ?? 0;
+  return Math.max(0, until - state.turn);
+}
+
+/** 檢查該勢力是否具備對指定巢穴（troll / ogre）的同族外交／契約資格 */
+export function canSideKinDiplomacyWithNest(
+  state: GameState,
+  side: PlayableFactionId,
+  nest: WildNest,
+): boolean {
+  if (!nest.alive || nest.nestKind === 'raid') return false;
+  const sideRace = FACTION_PRESETS[state.factions[side]]?.raceId;
+  if (nest.family === 'troll') {
+    if (sideRace === 'troll' || sideRace === 'zandalari-troll') return true;
+    return state.units.some(
+      (u) =>
+        u.faction === side &&
+        u.hp > 0 &&
+        (u.race === 'troll' ||
+          u.race === 'zandalari-troll' ||
+          Boolean(u.affinityRaces?.includes('troll'))),
+    );
+  }
+  if (nest.family === 'ogre') {
+    if (sideRace === 'ogre') return true;
+    return state.units.some(
+      (u) =>
+        u.faction === side &&
+        u.hp > 0 &&
+        (u.race === 'ogre' ||
+          u.typeId === 'hero-hybrid-rexxar' ||
+          Boolean(u.affinityRaces?.includes('ogre'))),
+    );
+  }
+  return false;
+}
+
+export interface NestPactCheckResult {
+  readonly ok: boolean;
+  readonly cost: number;
+  readonly affinity: number;
+  readonly reason?: string;
+}
+
+export function canSignNestKinPact(
+  state: GameState,
+  side: PlayableFactionId,
+  envoyUnitId: string,
+  nestId: string,
+): NestPactCheckResult {
+  const affinity = getNestKinAffinity(state, side, nestId);
+  const cost = getNestPactCost(affinity);
+
+  if (state.winner !== null) {
+    return { ok: false, cost, affinity, reason: '對戰已結束' };
+  }
+  const nest = state.nests?.find((n) => n.id === nestId && n.alive);
+  if (!nest || nest.nestKind === 'raid') {
+    return { ok: false, cost, affinity, reason: '目標非有效動態野怪巢穴' };
+  }
+  if (nest.family !== 'troll' && nest.family !== 'ogre') {
+    return { ok: false, cost, affinity, reason: '此野怪族群不支援同族契約' };
+  }
+  const envoy = state.units.find(
+    (u) => u.id === envoyUnitId && u.faction === side && u.hp > 0,
+  );
+  if (!envoy || !envoy.isEnvoy) {
+    return { ok: false, cost, affinity, reason: '須由存活之己方潛行使者締結契約' };
+  }
+  if (envoy.hasAttacked) {
+    return { ok: false, cost, affinity, reason: '使者本回合已耗盡行動' };
+  }
+  if (!canSideKinDiplomacyWithNest(state, side, nest)) {
+    return { ok: false, cost, affinity, reason: '僅限對應同族勢力或具同族血脈者締約' };
+  }
+  if (hasNestKinPact(state, nestId, side)) {
+    return { ok: false, cost, affinity, reason: '已與本巢締結同族契約' };
+  }
+  const cd = getNestPactCooldownRemaining(state, nestId, side);
+  if (cd > 0) {
+    return { ok: false, cost, affinity, reason: `違約冷卻中（剩 ${cd} 回合）` };
+  }
+  if (hexDistance(envoy.position, nest.center) > NEST_PACT_SIGN_MAX_DIST) {
+    return { ok: false, cost, affinity, reason: `須位於巢穴核心 ${NEST_PACT_SIGN_MAX_DIST} 格內` };
+  }
+  const currentGold = state.gold[side] ?? 0;
+  if (currentGold < cost) {
+    return { ok: false, cost, affinity, reason: `金幣不足（需 ${cost}G，目前 ${currentGold}G）` };
+  }
+  return { ok: true, cost, affinity };
+}
+
+export interface SignNestPactResult {
+  readonly state: GameState;
+  readonly signed: boolean;
+  readonly cost: number;
+  readonly error?: string;
+}
+
+/**
+ * 派遣同族潛行使者（距離巢穴 <= 2 格）依三段式金幣費用與單一巢穴締結同族契約（不消耗使者本體）。
+ */
+export function signNestKinPact(
+  state: GameState,
+  side: PlayableFactionId,
+  envoyUnitId: string,
+  nestId: string,
+): SignNestPactResult {
+  const check = canSignNestKinPact(state, side, envoyUnitId, nestId);
+  if (!check.ok) {
+    return { state, signed: false, cost: check.cost, error: check.reason };
+  }
+
+  const nest = state.nests!.find((n) => n.id === nestId && n.alive)!;
+  const fam = WILD_FAMILY_DEFS[nest.family];
+  const nextAffinity = Math.max(NEST_PACT_MIN_AFFINITY_AFTER_SIGN, check.affinity);
+
+  const nextKinAffinity: Record<string, Readonly<Record<string, number>>> = {
+    ...(state.kinAffinity ?? {}),
+    [side]: {
+      ...(state.kinAffinity?.[side] ?? {}),
+      [nestId]: nextAffinity,
+    },
+  };
+  const nextNestPacts: Record<string, Readonly<Record<string, NestPactRecord>>> = {
+    ...(state.nestPacts ?? {}),
+    [nestId]: {
+      ...(state.nestPacts?.[nestId] ?? {}),
+      [side]: {
+        signedTurn: state.turn,
+        affinityAtSign: check.affinity,
+      },
+    },
+  };
+  const nextUnits = state.units.map((u) =>
+    u.id === envoyUnitId
+      ? { ...u, movesLeft: 0, hasMoved: true, hasAttacked: true }
+      : u,
+  );
+  const nextGold = {
+    ...state.gold,
+    [side]: (state.gold[side] ?? 0) - check.cost,
+  };
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      gold: nextGold,
+      kinAffinity: nextKinAffinity,
+      nestPacts: nextNestPacts,
+      log: appendLog(
+        state.log,
+        `📜 ${getSideLabel(state, side)} 派遣潛行使者花費 ${check.cost}G 與【${fam.icon} ${fam.name} (${nest.center.col},${nest.center.row})】締結單巢同族契約（本巢友好度升至 ${nextAffinity}，領土內享 +${NEST_PACT_TERRITORY_HEAL} HP 補給）！`,
+      ),
+    },
+    signed: true,
+    cost: check.cost,
+  };
+}
+
+/**
+ * 撕毀單巢契約：移除 nestPacts[nestId][side]、將本巢友好度歸 0、設定 3 回合違約冷卻並清除切磋休戰。
+ */
+export function breakNestKinPact(
+  state: GameState,
+  nestId: string,
+  side: PlayableFactionId,
+  reason: string,
+): GameState {
+  if (!hasNestKinPact(state, nestId, side)) {
+    return state;
+  }
+  const nest = state.nests?.find((n) => n.id === nestId);
+  const fam = nest ? WILD_FAMILY_DEFS[nest.family] : null;
+
+  const existingForNest = { ...(state.nestPacts?.[nestId] ?? {}) };
+  delete existingForNest[side];
+  const nextNestPacts: Record<string, Readonly<Record<string, NestPactRecord>>> = {
+    ...(state.nestPacts ?? {}),
+    [nestId]: existingForNest,
+  };
+  const nextKinAffinity: Record<string, Readonly<Record<string, number>>> = {
+    ...(state.kinAffinity ?? {}),
+    [side]: {
+      ...(state.kinAffinity?.[side] ?? {}),
+      [nestId]: 0,
+    },
+  };
+  const nextCooldown: Record<string, Readonly<Record<string, number>>> = {
+    ...(state.nestPactCooldownUntil ?? {}),
+    [nestId]: {
+      ...(state.nestPactCooldownUntil?.[nestId] ?? {}),
+      [side]: state.turn + NEST_PACT_BREAK_COOLDOWN_TURNS,
+    },
+  };
+  const nextUnits = state.units.map((u) => {
+    if (u.faction === 'creep' && u.nestId === nestId) {
+      const nextSpar = { ...(u.sparringTruceSides ?? {}) };
+      delete nextSpar[side];
+      const nextTruce = { ...(u.duelTruceUntilTurn ?? {}) };
+      delete nextTruce[side];
+      return {
+        ...u,
+        sparringTruceSides: nextSpar,
+        duelTruceUntilTurn: nextTruce,
+      };
+    }
+    return u;
+  });
+
+  return {
+    ...state,
+    units: nextUnits,
+    nestPacts: nextNestPacts,
+    kinAffinity: nextKinAffinity,
+    nestPactCooldownUntil: nextCooldown,
+    log: appendLog(
+      state.log,
+      `💔 違約撕毀！${getSideLabel(state, side)} 因${reason}，與【${fam ? `${fam.icon} ${fam.name}` : nestId}】的單巢契約失效（本巢友好度歸 0，${NEST_PACT_BREAK_COOLDOWN_TURNS} 回合冷卻內無法重簽）！`,
+    ),
+  };
+}
+
+/** 依地圖面積決定動態野怪巢穴上限：小型(<2000)=4、中型(2000~5999)=6、大型(>=6000)=7 */
+export function getMaxWildNestsForMap(map: GameMap): number {
+  const area = map.cols * map.rows;
+  if (area < 2000) return 4;
+  if (area < 6000) return 6;
+  return 7;
+}
 
 export const WILD_NEST_MIN_CASTLE_DIST = 5;
 export const WILD_NEST_PREFERRED_CASTLE_DIST = 6;
@@ -953,9 +1284,11 @@ export function getHybridHeroesForRace(raceId: RaceId): readonly UnitTemplate[] 
 }
 
 /**
- * 判斷指定單位是否可招降相鄰野怪：
- * - 「森林巨魔狂戰士」（森林食人妖）：限定食人妖（troll）種族單位可招降
- * - 「荒野食人魔」（wild-ogre-bruiser）：限定食人魔（ogre）種族單位與混血英雄雷克薩（hero-hybrid-rexxar）可招降
+ * 判斷指定單位是否可對相鄰 1 格之動態野怪發動「決鬥招降（模擬對戰）」：
+ * - 目標必須來自 state.nests 的一般動態野怪（非精英首領、非霍格、非副本單位）
+ * - 食人妖陣營／血脈僅可招降 troll 族群（森林巨魔狂戰士等）
+ * - 食人魔陣營／雷克薩僅可招降 ogre 族群（荒野食人魔等）
+ * - 須滿足剩餘人口足夠且發動單位本回合尚可攻擊
  */
 export function canSubjugateCreep(
   state: GameState,
@@ -969,17 +1302,38 @@ export function canSubjugateCreep(
   if (target.faction !== 'creep' || target.hp <= 0) {
     return false;
   }
+  if (target.isElite || target.isNamedBoss || target.isHero) {
+    return false;
+  }
+  if (!target.nestId) {
+    return false;
+  }
+  const nest = state.nests?.find((n) => n.id === target.nestId);
+  if (nest?.nestKind === 'raid') {
+    return false;
+  }
   if (hexDistance(recruiter.position, target.position) !== 1) {
     return false;
   }
-  if (target.typeId === SUBJUGATABLE_CREEP_TYPE_ID) {
+  if (!canRecruitUnitByPopulation(state, recruiter.faction, target)) {
+    return false;
+  }
+  const isTrollTarget =
+    target.typeId === SUBJUGATABLE_CREEP_TYPE_ID ||
+    target.typeId === 'forest-troll-trapper' ||
+    nest?.family === 'troll';
+  if (isTrollTarget) {
     return (
       recruiter.race === 'troll' ||
       recruiter.race === 'zandalari-troll' ||
       Boolean(recruiter.affinityRaces?.includes('troll'))
     );
   }
-  if (target.typeId === SUBJUGATABLE_OGRE_CREEP_TYPE_ID) {
+  const isOgreTarget =
+    target.typeId === SUBJUGATABLE_OGRE_CREEP_TYPE_ID ||
+    target.typeId === 'wild-ogre-youngling' ||
+    nest?.family === 'ogre';
+  if (isOgreTarget) {
     return (
       recruiter.race === 'ogre' ||
       recruiter.typeId === 'hero-hybrid-rexxar' ||
@@ -989,61 +1343,227 @@ export function canSubjugateCreep(
   return false;
 }
 
+export interface SubjugateDuelResult {
+  readonly state: GameState;
+  readonly subjugated: boolean;
+  readonly rounds: number;
+  readonly recruiterHpLoss: number;
+  readonly targetHpLoss: number;
+}
+
 /**
- * 消耗本回合行動，依血脈／部族招降相鄰野怪歸入己方陣營（下回合起可行動）：
- * - 食人妖（troll）招降「森林巨魔狂戰士」
- * - 食人魔（ogre）與雷克薩招降「荒野食人魔」
+ * 決鬥招降（模擬對戰版本，防無損刷兵）：
+ * - 以雙方當前 HP 執行最多 6 輪模擬交鋒（重用 resolveCombat 既有傷害／閃避／抗性公式）
+ * - 勝出（目標 <= 0 且我方 > 0）：發動方承受真實戰損（保底 >= 1 HP）並耗盡行動；目標清空野怪欄位、納入人口並以 45% MaxHP（不超過決鬥前 HP）負傷入隊，當回合不可行動
+ * - 失敗（我方歸零或 6 輪未分出）：雙方保留真實戰損（皆保底 >= 1 HP，非致命），目標維持敵對，發動方耗盡行動
  */
 export function subjugateCreep(
   state: GameState,
   recruiterId: string,
   targetId: string,
-): { readonly state: GameState; readonly subjugated: boolean } {
+  injectedRng?: Rng,
+): SubjugateDuelResult {
   const recruiter = state.units.find((u) => u.id === recruiterId);
   const target = state.units.find((u) => u.id === targetId);
   if (!recruiter || !target || !canSubjugateCreep(state, recruiter, target)) {
-    return { state, subjugated: false };
+    return { state, subjugated: false, rounds: 0, recruiterHpLoss: 0, targetHpLoss: 0 };
   }
 
+  const rng = injectedRng ?? createSeededRng((state.rngSeed + state.turn * 131 + recruiter.hp) >>> 0);
+  const recWeapon =
+    recruiter.weapons.find((w) => w.range === 'melee') ?? recruiter.weapons[0];
+  const recDefense = getUnitTerrainDefense(
+    state.map,
+    recruiter.position,
+    recruiter.race,
+    recruiter.affinityRaces,
+  );
+  const tarDefense = getUnitTerrainDefense(
+    state.map,
+    target.position,
+    target.race,
+    target.affinityRaces,
+  );
+  const recLead = getLeadershipBonus(recruiter, recruiter.position, state.units);
+  const tarLead = getLeadershipBonus(target, target.position, state.units);
+  const recShrine = getShrineBonus(state.map, recruiter.position);
+  const tarShrine = getShrineBonus(state.map, target.position);
+
+  let simRecHp = recruiter.hp;
+  let simTarHp = target.hp;
+  let rounds = 0;
+
+  for (let r = 1; r <= SUBJUGATION_DUEL_MAX_ROUNDS; r++) {
+    rounds = r;
+    const simAttacker: GameUnit = { ...recruiter, hp: simRecHp };
+    const simDefender: GameUnit = { ...target, hp: simTarHp };
+    const res = resolveCombat(
+      {
+        attacker: simAttacker,
+        defender: simDefender,
+        attackerWeapon: recWeapon,
+        attackerDefense: recDefense,
+        defenderDefense: tarDefense,
+        timeOfDay: state.timeOfDay,
+        attackerLeadershipBonus: recLead,
+        defenderLeadershipBonus: tarLead,
+        attackerShrineBonus: recShrine,
+        defenderShrineBonus: tarShrine,
+      },
+      rng,
+    );
+    simRecHp = res.attackerHpAfter;
+    simTarHp = res.defenderHpAfter;
+    if (simTarHp <= 0 || simRecHp <= 0) {
+      break;
+    }
+  }
+
+  const won = simTarHp <= 0 && simRecHp > 0;
+  const finalRecHp = Math.max(1, simRecHp);
+  const recruiterHpLoss = Math.max(0, recruiter.hp - finalRecHp);
   const nextFaction = state.activeFaction;
+  const nestId = target.nestId!;
+  const nest = state.nests?.find((n) => n.id === nestId);
   const convertedRace: RaceId =
-    target.typeId === SUBJUGATABLE_CREEP_TYPE_ID ? 'troll' : 'ogre';
+    target.typeId === SUBJUGATABLE_CREEP_TYPE_ID ||
+    target.typeId === 'forest-troll-trapper' ||
+    nest?.family === 'troll'
+      ? 'troll'
+      : 'ogre';
+
+  // 單巢友好度（嚴格綁定 side -> nestId，絕不跨巢共用；每巢每回合限加 1 次 +15，不增仇恨、不敵對）
+  const gainKey = `${nextFaction}:${nestId}`;
+  const prevAffinity = getNestKinAffinity(state, nextFaction, nestId);
+  const alreadyGainedThisTurn = state.kinAffinityGainTurn?.[gainKey] === state.turn;
+  const nextAffinity = alreadyGainedThisTurn
+    ? prevAffinity
+    : Math.min(100, prevAffinity + SUBJUGATION_DUEL_FRIENDLINESS_GAIN);
+  const actualGain = nextAffinity - prevAffinity;
+
+  const nextKinAffinity: Record<string, Readonly<Record<string, number>>> = {
+    ...(state.kinAffinity ?? {}),
+    [nextFaction]: {
+      ...(state.kinAffinity?.[nextFaction] ?? {}),
+      [nestId]: nextAffinity,
+    },
+  };
+  const nextKinAffinityGainTurn: Record<string, number> = {
+    ...(state.kinAffinityGainTurn ?? {}),
+    [gainKey]: state.turn,
+  };
+  const affinityNote =
+    actualGain > 0
+      ? `本巢友好度 +${actualGain}（目前 ${nextAffinity}/100）`
+      : `本巢友好度 ${nextAffinity}/100（本回合已達上限）`;
+
+  if (won) {
+    const surrenderRatio =
+      prevAffinity >= KIN_AFFINITY_WARM_THRESHOLD ||
+      nextAffinity >= KIN_AFFINITY_WARM_THRESHOLD
+        ? SUBJUGATION_SURRENDER_HP_WARM_RATIO
+        : SUBJUGATION_SURRENDER_HP_RATIO;
+    const surrenderHp = Math.min(
+      target.hp,
+      Math.max(1, Math.round(target.maxHp * surrenderRatio)),
+    );
+    const targetHpLoss = Math.max(0, target.hp - surrenderHp);
+    const nextUnits = state.units.map((u) => {
+      if (u.id === recruiter.id) {
+        return {
+          ...u,
+          hp: finalRecHp,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        };
+      }
+      if (u.id === target.id) {
+        const converted: GameUnit = {
+          ...u,
+          faction: nextFaction,
+          race: convertedRace,
+          hp: surrenderHp,
+          homeLair: undefined,
+          nestId: undefined,
+          wildRole: undefined,
+          isElite: undefined,
+          isDetectorElite: undefined,
+          isNamedBoss: undefined,
+          duelTruceUntilTurn: undefined,
+          sparringTruceSides: undefined,
+          migrationGroupId: undefined,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        };
+        return converted;
+      }
+      return u;
+    });
+
+    const logEntry = `⚔️🤝 決鬥招降勝出（${rounds} 輪）！${recruiter.name}（-${recruiterHpLoss} HP）擊敗並收編「${target.name}」加入${getSideLabel(state, nextFaction)}（負傷降伏 ${surrenderHp}/${target.maxHp} HP；${affinityNote}，不增加仇恨）！`;
+    return {
+      state: {
+        ...state,
+        units: nextUnits,
+        kinAffinity: nextKinAffinity,
+        kinAffinityGainTurn: nextKinAffinityGainTurn,
+        rngSeed: (state.rngSeed + 1) >>> 0,
+        log: appendLog(state.log, logEntry),
+      },
+      subjugated: true,
+      rounds,
+      recruiterHpLoss,
+      targetHpLoss,
+    };
+  }
+
+  // 決鬥未果：雙方承受真實損耗（皆保底 >= 1 HP），單巢友好度 +15（每回合限 1 次），單一目標設短暫休戰（不增加仇恨、不拉怪）
+  const finalTarHp = Math.max(1, simTarHp);
+  const targetHpLoss = Math.max(0, target.hp - finalTarHp);
+  const truceUntil = state.turn + 1;
   const nextUnits = state.units.map((u) => {
     if (u.id === recruiter.id) {
       return {
         ...u,
+        hp: finalRecHp,
         movesLeft: 0,
         hasMoved: true,
         hasAttacked: true,
       };
     }
     if (u.id === target.id) {
-      const converted: GameUnit = {
+      return {
         ...u,
-        faction: nextFaction,
-        race: convertedRace,
-        homeLair: undefined,
-        movesLeft: 0,
-        hasMoved: true,
-        hasAttacked: true,
+        hp: finalTarHp,
+        sparringTruceSides: {
+          ...(u.sparringTruceSides ?? {}),
+          [nextFaction]: truceUntil,
+        },
+        duelTruceUntilTurn: {
+          ...(u.duelTruceUntilTurn ?? {}),
+          [nextFaction]: truceUntil,
+        },
       };
-      return converted;
     }
     return u;
   });
 
-  const logEntry =
-    convertedRace === 'troll'
-      ? `🤝 ${recruiter.name} 施展食人妖部族號召，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`
-      : `🤝 ${recruiter.name} 施展食人魔威壓，成功招降了野怪「${target.name}」加入${getSideLabel(state, nextFaction)}！`;
-
+  const logEntry = `⚔️ 決鬥切磋未果（${rounds} 輪）！${recruiter.name}（-${recruiterHpLoss} HP）未能收服「${target.name}」（-${targetHpLoss} HP），${affinityNote}（不增加仇恨、不敵對）！`;
   return {
     state: {
       ...state,
       units: nextUnits,
+      kinAffinity: nextKinAffinity,
+      kinAffinityGainTurn: nextKinAffinityGainTurn,
+      rngSeed: (state.rngSeed + 1) >>> 0,
       log: appendLog(state.log, logEntry),
     },
-    subjugated: true,
+    subjugated: false,
+    rounds,
+    recruiterHpLoss,
+    targetHpLoss,
   };
 }
 export const BASE_TURN_INCOME = 2;
@@ -2578,6 +3098,7 @@ export function createGameUnit(
       | 'wildRole'
       | 'isElite'
       | 'isDetectorElite'
+      | 'isNamedBoss'
       | 'isRaidAlly'
       | 'migrationGroupId'
       | 'stealth'
@@ -2638,6 +3159,9 @@ export function createGameUnit(
     ...(overrides.isElite !== undefined ? { isElite: overrides.isElite } : {}),
     ...(overrides.isDetectorElite !== undefined
       ? { isDetectorElite: overrides.isDetectorElite }
+      : {}),
+    ...(overrides.isNamedBoss !== undefined
+      ? { isNamedBoss: overrides.isNamedBoss }
       : {}),
     ...(overrides.isRaidAlly !== undefined
       ? { isRaidAlly: overrides.isRaidAlly }
@@ -2749,10 +3273,10 @@ export function getNestTerritory(
   return result;
 }
 
-/** 全圖動態野怪總上限（排除靜態副本巢穴）：Math.max(12, aliveWildNests * 5) */
+/** 全圖動態野怪總上限（排除靜態副本巢穴，附絕對上限 42）：Math.min(42, Math.max(12, aliveWildNests * 5)) */
 export function getGlobalWildCap(nests: readonly WildNest[]): number {
   const aliveNests = nests.filter((n) => n.alive && n.nestKind !== 'raid').length;
-  return Math.max(12, aliveNests * 5);
+  return Math.min(WILD_GLOBAL_MAX_CAP, Math.max(12, aliveNests * 5));
 }
 
 function isWalkableNeutralOpenHex(
@@ -2884,8 +3408,8 @@ export function buildInitialWildNests(
   const placedCenters: OffsetCoord[] = [];
   let seq = startUnitSeq;
 
-  const targetCount = ACTIVE_WILD_FAMILY_IDS.length;
-  for (let i = 0; i < targetCount; i++) {
+  const maxWildNests = getMaxWildNestsForMap(map);
+  for (let i = 0; i < ACTIVE_WILD_FAMILY_IDS.length && nests.length < maxWildNests; i++) {
     const familyId = ACTIVE_WILD_FAMILY_IDS[i];
     const fam = WILD_FAMILY_DEFS[familyId];
 
@@ -3234,7 +3758,7 @@ export function completeRaidNestClear(
  */
 export function calcWildKillReward(
   killer: Pick<GameUnit, 'level' | 'isHero'>,
-  victim: Pick<GameUnit, 'level' | 'faction' | 'nestId' | 'isElite' | 'typeId'>,
+  victim: Pick<GameUnit, 'level' | 'faction' | 'nestId' | 'isElite' | 'isNamedBoss' | 'typeId'>,
   nests?: readonly WildNest[],
 ): { readonly xp: number; readonly gold: number } | null {
   if (victim.faction !== 'creep' || !victim.nestId) {
@@ -3244,6 +3768,12 @@ export function calcWildKillReward(
   const nest = nests?.find((n) => n.id === victim.nestId);
   const fam = nest ? WILD_FAMILY_DEFS[nest.family] : WILD_FAMILY_DEFS.gnoll;
 
+  if (victim.isNamedBoss) {
+    return {
+      xp: baseXp,
+      gold: HOGGER_KILL_GOLD,
+    };
+  }
   if (victim.isElite) {
     return {
       xp: baseXp,
@@ -3329,6 +3859,13 @@ export function clearWildNest(
     [clearingSide]: (state.gold[clearingSide] ?? 0) + bounty,
   };
 
+  const nextNestPacts = state.nestPacts ? { ...state.nestPacts } : undefined;
+  if (nextNestPacts) delete nextNestPacts[nestId];
+  const nextNestPactCooldownUntil = state.nestPactCooldownUntil
+    ? { ...state.nestPactCooldownUntil }
+    : undefined;
+  if (nextNestPactCooldownUntil) delete nextNestPactCooldownUntil[nestId];
+
   const migNote =
     migratedCount > 0
       ? `（剩餘 ${migratedCount} 隻巡邏怪失去領地，開始群體遷徙尋找新巢！）`
@@ -3339,6 +3876,10 @@ export function clearWildNest(
     nests: nextNests,
     units: nextUnits,
     townCores: nextTownCores as Readonly<Partial<Record<PlayableFactionId, number>>>,
+    ...(nextNestPacts !== undefined ? { nestPacts: nextNestPacts } : {}),
+    ...(nextNestPactCooldownUntil !== undefined
+      ? { nestPactCooldownUntil: nextNestPactCooldownUntil }
+      : {}),
     gold: nextGold,
     log: appendLog(
       state.log,
@@ -3736,6 +4277,10 @@ export function createInitialSkirmishState(
     ...(Object.keys(lairSpecies).length > 0 ? { lairSpecies } : {}),
     nests: wildInit.nests,
     townCores: {},
+    kinAffinity: {},
+    kinAffinityGainTurn: {},
+    nestPacts: {},
+    nestPactCooldownUntil: {},
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
     nextUnitSeq: initialUnitSeq,
@@ -6206,12 +6751,15 @@ export function moveUnit(
     }),
   );
 
-  // 若非夥伴單位踏入無守護者之存活野怪／副本巢穴核心，立即清理巢穴並領取城鎮核心與賞金
+  // 若非夥伴單位踏入無守護者之存活野怪／副本巢穴核心，立即清理巢穴（若已簽約則先違約撕毀）並領取城鎮核心與賞金
   if (!isCompanion && movedState.nests && movedState.nests.length > 0) {
     const steppedNest = movedState.nests.find(
       (n) => n.alive && hexEquals(n.center, target),
     );
     if (steppedNest) {
+      if (steppedNest.nestKind !== 'raid' && hasNestKinPact(movedState, steppedNest.id, unit.faction)) {
+        movedState = breakNestKinPact(movedState, steppedNest.id, unit.faction, '主動踏入契約巢穴核心試圖清理');
+      }
       movedState =
         steppedNest.nestKind === 'raid'
           ? completeRaidNestClear(movedState, steppedNest.id, unit.faction)
@@ -6941,7 +7489,9 @@ export function attackUnit(
           [attacker.faction]: (nextGold[attacker.faction] ?? 0) + wildKillReward.gold,
         };
         newLogs.push(
-          `💰 擊殺${defender.isElite ? '精英守巢首領' : '荒越野怪'}「${defender.name}」獲得賞金 +${wildKillReward.gold}G！`,
+          defender.isNamedBoss
+            ? `🏆 全圖公告：具名唯一首領「${defender.name}」已被 ${getSideLabel(state, attacker.faction)} 擊倒，獲得賞金 +${wildKillReward.gold}G！（巢穴若未清理將於 ${WILD_NEST_OLD_PROMOTION_DELAY} 回合後晉升一般豺狼族長，霍格不再復活）`
+            : `💰 擊殺${defender.isElite ? '精英守巢首領' : '荒越野怪'}「${defender.name}」獲得賞金 +${wildKillReward.gold}G！`,
         );
       }
       nextNests = nextNests.map((n) =>
@@ -7026,6 +7576,20 @@ export function attackUnit(
       nextAttackState,
       clearedRaidNestId,
       attacker.faction,
+    );
+  }
+
+  // 若簽約方對已締約之動態巢穴任何成員發動一般「攻擊」，立即撕毀單巢契約（友好度歸 0、進入 3 回合冷卻）
+  if (
+    defender.faction === 'creep' &&
+    defender.nestId &&
+    hasNestKinPact(nextAttackState, defender.nestId, attacker.faction)
+  ) {
+    nextAttackState = breakNestKinPact(
+      nextAttackState,
+      defender.nestId,
+      attacker.faction,
+      `發動一般攻擊襲擊「${defender.name}」`,
     );
   }
 
@@ -7167,9 +7731,20 @@ export function endTurn(state: GameState): GameState {
     const shamanHeal = adjacentShaman ? HEALER_ABILITY_AMOUNT : 0;
     const curerHeal = adjacentCurer ? CURE_ABILITY_AMOUNT : 0;
 
+    const inPactNestTerritory = (workingState.nests ?? []).some(
+      (n) =>
+        n.alive &&
+        n.nestKind !== 'raid' &&
+        hasNestKinPact(workingState, n.id, nextFaction) &&
+        getNestTerritory(workingState, n).some((c) => hexEquals(c, u.position)),
+    );
+
     const healSources: Array<{ amount: number; label: string }> = [];
     if (terrainHeal > 0 && terrain) {
       healSources.push({ amount: terrainHeal, label: terrain.name });
+    }
+    if (inPactNestTerritory) {
+      healSources.push({ amount: NEST_PACT_TERRITORY_HEAL, label: '同族契約巢穴領土' });
     }
     if (clericHeal > 0 && assignedCleric) {
       healSources.push({ amount: clericHeal, label: assignedCleric.name });
@@ -7409,7 +7984,7 @@ export function runCreepPhase(state: GameState): GameState {
     const nearHome = homeAnchor ? hexDistance(u.position, homeAnchor) <= 1 : false;
     const inWildTerritory =
       u.nestId !== undefined &&
-      u.wildRole === 'patrol' &&
+      (u.wildRole === 'patrol' || u.wildRole === 'guardian') &&
       Boolean(nestTerritoryKeySets.get(u.nestId)?.has(hexKey(u.position)));
     const nestObj = u.nestId ? nextNests.find((n) => n.id === u.nestId) : undefined;
     const fam = nestObj ? WILD_FAMILY_DEFS[nestObj.family] : undefined;
@@ -7425,7 +8000,10 @@ export function runCreepPhase(state: GameState): GameState {
       hp = Math.min(u.maxHp, hp + 4);
     } else if (inWildTerritory) {
       poisoned = false;
-      hp = Math.min(u.maxHp, hp + WILD_PATROL_TERRITORY_HEAL);
+      const healAmt = fam?.regenHealAmount ?? (u.wildRole === 'patrol' ? WILD_PATROL_TERRITORY_HEAL : 0);
+      if (healAmt > 0) {
+        hp = Math.min(u.maxHp, hp + healAmt);
+      }
     } else if (poisoned) {
       hp = Math.max(1, hp - POISON_TICK_DAMAGE);
     }
@@ -7600,7 +8178,8 @@ export function runCreepPhase(state: GameState): GameState {
     }
   }
 
-  // 1.8 動態野怪生態系統：巢穴升級、晉升新首領、三層上限生成與外溢（靜態副本 nestKind === 'raid' 不升級／不生怪／不晉升，僅檢查脫戰）
+  // 1.8 動態野怪生態系統：巢穴升級（含 gnoll Lv3 霍格唯一覺醒）、晉升新首領、三層上限生成與外溢
+  let nextHoggerSpawned = Boolean(state.hoggerSpawned);
   if (nextNests.length > 0) {
     nextNests = nextNests.map((nest) => {
       if (!nest.alive) return nest;
@@ -7705,16 +8284,58 @@ export function runCreepPhase(state: GameState): GameState {
         updatedNest.level < WILD_NEST_MAX_LEVEL &&
         state.turn >= updatedNest.nextUpgradeTurn
       ) {
-        // (b) 首領存活：每 7 回合升 1 級（Lv1 -> Lv2 -> Lv3）
+        // (b) 首領存活：每 7 回合升 1 級（Lv1 -> Lv2 -> Lv3）；gnoll 首次升至 Lv3 觸發唯一具名首領「豺狼王霍格」覺醒
         const nextLevel = (updatedNest.level + 1) as 1 | 2 | 3;
         updatedNest = {
           ...updatedNest,
           level: nextLevel,
           nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
         };
-        creepLogs.push(
-          `🕳️ ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 擴張升級至 Lv${nextLevel}（領土半徑 ${nextLevel}）！`,
-        );
+        if (
+          updatedNest.family === 'gnoll' &&
+          nextLevel === 3 &&
+          !nextHoggerSpawned &&
+          updatedNest.guardianUnitId
+        ) {
+          const oldGuard = nextUnits.find(
+            (u) => u.id === updatedNest.guardianUnitId && u.hp > 0,
+          );
+          const hoggerTpl = UNIT_TEMPLATES[CREEP_HERO_TEMPLATE_ID];
+          if (oldGuard && hoggerTpl) {
+            nextHoggerSpawned = true;
+            const hoggerId = `wild-hogger-${nextUnitSeq++}`;
+            const hoggerUnit = createGameUnit(
+              hoggerId,
+              CREEP_HERO_TEMPLATE_ID,
+              'creep',
+              oldGuard.position,
+              {
+                race: 'creep',
+                level: 2,
+                hp: hoggerTpl.maxHp,
+                nestId: updatedNest.id,
+                wildRole: 'guardian',
+                isElite: true,
+                isDetectorElite: true,
+                isNamedBoss: true,
+              },
+            );
+            nextUnits = nextUnits.map((u) =>
+              u.id === oldGuard.id ? hoggerUnit : u,
+            );
+            updatedNest = {
+              ...updatedNest,
+              guardianUnitId: hoggerId,
+            };
+            creepLogs.push(
+              `👑🔥 全圖警報！豺狼人巢穴 (${updatedNest.center.col},${updatedNest.center.row}) 升至 Lv3，具名唯一首領「${hoggerUnit.name}」現身！`,
+            );
+          }
+        } else {
+          creepLogs.push(
+            `🕳️ ${fam.icon} ${fam.name} (${updatedNest.center.col},${updatedNest.center.row}) 擴張升級至 Lv${nextLevel}（領土半徑 ${nextLevel}）！`,
+          );
+        }
       }
 
       // (c) 定時生怪與外溢（遵守單巢巡邏、單巢外溢 2、全圖 Math.max(12, aliveNests*5) 三層上限）
@@ -7991,6 +8612,14 @@ export function runCreepPhase(state: GameState): GameState {
       (u) =>
         u.faction !== 'creep' &&
         u.hp > 0 &&
+        !(creep.nestId && hasNestKinPact(state, creep.nestId, u.faction)) &&
+        !(
+          creep.nestId &&
+          wildNest?.nestKind !== 'raid' &&
+          getNestKinAffinity(state, u.faction, creep.nestId) >= KIN_AFFINITY_PEACE_THRESHOLD
+        ) &&
+        (creep.sparringTruceSides?.[u.faction] ?? 0) < state.turn &&
+        (creep.duelTruceUntilTurn?.[u.faction] ?? 0) < state.turn &&
         !(isMercGuard && hasMercNonAggressionTreaty(state, u.faction)) &&
         !(isDragonCreep && u.race === 'dragonkin' && getMercHatred(state, u.faction) < 20) &&
         hexDistance(u.position, homeAnchor) <= radius,
@@ -8243,6 +8872,7 @@ export function runCreepPhase(state: GameState): GameState {
     ...(fallenHeroes !== undefined ? { fallenHeroes } : {}),
     lairTerritories: nextTerritories,
     ...(nextNests.length > 0 || state.nests !== undefined ? { nests: nextNests } : {}),
+    ...(nextHoggerSpawned ? { hoggerSpawned: true } : {}),
     nextUnitSeq,
     pendingAdvancement,
     winner,

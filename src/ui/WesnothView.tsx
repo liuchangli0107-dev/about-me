@@ -67,14 +67,17 @@ import {
   MAX_ACTIVE_ENVOYS_PER_SIDE,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
+  NEST_PACT_SIGN_MAX_DIST,
   PROMOTION_LEVEL,
   REXXAR_COMPANIONS,
+  WILD_FAMILY_DEFS,
   advanceUnit,
   attackBuilding,
   attackUnit,
   buildVillageWithTownCore,
   canCompleteEnvoyMission,
   canPromoteUnit,
+  canSignNestKinPact,
   canSubjugateCreep,
   canUndo,
   commitState,
@@ -126,6 +129,7 @@ import {
   setCaravanTradeRoute,
   signOrCancelMercTreaty,
   signOrCancelTreaty,
+  signNestKinPact,
   splitRexxarCompanions,
   subjugateCreep,
   toggleFogOfWar,
@@ -717,9 +721,33 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       return;
     }
     const res = subjugateCreep(gameState, selectedUnit.id, targetCreepId);
-    if (res.subjugated) {
+    if (res.rounds > 0) {
+      playSoundEffect(res.subjugated ? 'recruit' : 'attack', soundEnabled);
       setHistory((prev) => commitState(prev, res.state));
-      setSaveNotice('🤝 食人魔（Ogre）成功招降「森林巨魔狂戰士」！');
+      setSelectedUnitId(null);
+      setSaveNotice(
+        res.subjugated
+          ? `⚔️🤝 決鬥招降勝出（${res.rounds} 輪）！承受 -${res.recruiterHpLoss} HP 並收編對方負傷入隊（本巢友好度 +15）！`
+          : `⚔️ 決鬥切磋未果（${res.rounds} 輪，我方 -${res.recruiterHpLoss} HP / 對方 -${res.targetHpLoss} HP；本巢友好度 +15，不增加仇恨、不敵對）`,
+      );
+    }
+  };
+
+  const handleSignNestKinPact = (envoyUnitId: string, nestId: string) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const res = signNestKinPact(
+      gameState,
+      gameState.activeFaction,
+      envoyUnitId,
+      nestId,
+    );
+    if (res.signed) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(null);
+      setSaveNotice(`📜 已花費 ${res.cost}G 與該巢穴締結單巢同族契約！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
     }
   };
 
@@ -1864,6 +1892,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       buildingHp: gameState.buildingHp,
       lairTerritories: gameState.lairTerritories,
       nests: gameState.nests,
+      nestPacts: gameState.nestPacts,
       siegeableBuildingKeys,
       recruitableCastleKeys,
       goblinCaravanCastleKeys,
@@ -3728,7 +3757,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                 if (targets.length === 0) return null;
                 return (
                   <div className="px-3 py-1.5 rounded-xl bg-purple-950/90 border border-purple-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-purple-200 font-bold">🤝 招降相鄰野怪</span>
+                    <span className="text-purple-200 font-bold">
+                      ⚔️ 決鬥招降（模擬對戰）
+                    </span>
                     {targets.map((t) => (
                       <button
                         key={t.id}
@@ -3736,9 +3767,67 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                         onClick={() => handleSubjugateCreep(t.id)}
                         className="px-2.5 py-1 rounded-lg font-bold bg-purple-600 hover:bg-purple-500 text-white"
                       >
-                        招降 {t.name}
+                        ⚔️ 決鬥招降 {t.name}
                       </button>
                     ))}
+                    <span className="text-[10px] text-purple-200/85">
+                      本巢友好度 +15（每回合限 1 次）・不增加仇恨且不敵對・勝出負傷入隊
+                    </span>
+                  </div>
+                );
+              })()}
+
+            {selectedUnit &&
+              selectedUnit.isEnvoy &&
+              selectedUnit.faction === gameState.activeFaction &&
+              !isInteractionLocked &&
+              gameState.winner === null &&
+              (() => {
+                const nearbyKinNests = (gameState.nests ?? []).filter(
+                  (n) =>
+                    n.alive &&
+                    n.nestKind !== 'raid' &&
+                    (n.family === 'troll' || n.family === 'ogre') &&
+                    hexDistance(selectedUnit.position, n.center) <=
+                      NEST_PACT_SIGN_MAX_DIST,
+                );
+                if (nearbyKinNests.length === 0) return null;
+                return (
+                  <div className="px-3 py-1.5 rounded-xl bg-emerald-950/92 border border-emerald-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-emerald-200 font-bold">
+                      📜 單巢同族契約
+                    </span>
+                    {nearbyKinNests.map((nest) => {
+                      const check = canSignNestKinPact(
+                        gameState,
+                        gameState.activeFaction,
+                        selectedUnit.id,
+                        nest.id,
+                      );
+                      const fam = WILD_FAMILY_DEFS[nest.family];
+                      return (
+                        <div
+                          key={nest.id}
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          <button
+                            type="button"
+                            disabled={!check.ok}
+                            onClick={() =>
+                              handleSignNestKinPact(selectedUnit.id, nest.id)
+                            }
+                            className="px-2.5 py-1 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 transition-colors"
+                          >
+                            📜 締結同族契約（{fam.icon} {check.cost}G）
+                          </button>
+                          {!check.ok && check.reason && (
+                            <span className="text-[10px] text-amber-200/90">
+                              {check.reason}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })()}

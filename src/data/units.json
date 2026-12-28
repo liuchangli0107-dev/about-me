@@ -475,11 +475,28 @@
     ],
     "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
   },
+  "forest-troll-warlord": {
+    "typeId": "forest-troll-warlord",
+    "name": "森林巨魔酋長",
+    "race": "creep",
+    "specialSummary": "精英首領（Lv2・森林巨魔巢穴）：領土再生回血 +5、鄰格群療 +6 與狂戰巨斧；首領不可招降、無偵查反潛行",
+    "abilities": ["heals"],
+    "level": 2,
+    "cost": 26,
+    "alignment": "chaotic",
+    "maxHp": 52,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "troll-warlord-axe", "name": "狂戰巨斧", "damage": 9, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+      { "id": "troll-warlord-spear", "name": "毒矛重擲", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["poison"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 10 }
+  },
   "wild-ogre-bruiser": {
     "typeId": "wild-ogre-bruiser",
     "name": "荒野食人魔",
     "race": "creep",
-    "specialSummary": "精英野怪（Lv2・荒野食人魔巢穴）：領地擴張後期自巢穴現身，高血量重棒附緩速且投石威力強大；限定食人魔（Ogre）與雷克薩可招降",
+    "specialSummary": "荒越野怪（荒野食人魔巢穴）：高血量重棒附緩速且投石威力強大；限定食人魔（Ogre）與雷克薩可決鬥招降",
     "level": 2,
     "cost": 24,
     "alignment": "chaotic",
@@ -490,6 +507,22 @@
       { "id": "wild-ogre-boulder", "name": "投擲巨石", "damage": 8, "strikes": 2, "range": "ranged", "type": "impact" }
     ],
     "resistances": { "blade": 10, "pierce": 5, "impact": 20 }
+  },
+  "wild-ogre-overlord": {
+    "typeId": "wild-ogre-overlord",
+    "name": "荒野食人魔督軍",
+    "race": "creep",
+    "specialSummary": "精英首領（Lv2・荒野食人魔巢穴）：超高血量與重甲抗性、碎岩巨槌附緩速；首領不可招降、無偵查反潛行",
+    "level": 2,
+    "cost": 28,
+    "alignment": "chaotic",
+    "maxHp": 62,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "ogre-overlord-maul", "name": "碎岩巨槌", "damage": 12, "strikes": 2, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "ogre-overlord-boulder", "name": "巨岩轟擊", "damage": 9, "strikes": 2, "range": "ranged", "type": "impact" }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 25 }
   },
   "gnoll-warlord": {
     "typeId": "gnoll-warlord",

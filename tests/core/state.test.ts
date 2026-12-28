@@ -52,6 +52,7 @@ import {
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
+  HOGGER_KILL_GOLD,
   HORDE_GOBLIN_CASTLE_CARAVAN_COST,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
@@ -80,6 +81,7 @@ import {
   VILLAGE_HEAL_AMOUNT,
   VILLAGE_TO_TOWN_COST,
   WILD_FAMILY_DEFS,
+  WILD_GLOBAL_MAX_CAP,
   WILD_NEST_CLEAR_BOUNTY,
   WILD_NEST_EARLY_GUARD_TURNS,
   WILD_NEST_MIGRATED_PROMOTION_DELAY,
@@ -91,9 +93,15 @@ import {
   calcWildKillReward,
   clearWildNest,
   getGlobalWildCap,
+  getMaxWildNestsForMap,
+  getNestKinAffinity,
+  getNestPactCooldownRemaining,
+  getNestPactCost,
   getNestTerritory,
+  hasNestKinPact,
   isMajorRaidEligibleMap,
   isMiniRaidEligibleMap,
+  signNestKinPact,
   type WildNest,
   advanceUnit,
   applyXpAndLevelUp,
@@ -105,6 +113,7 @@ import {
   canCompleteEnvoyMission,
   canPromoteUnit,
   canRecruitUnitByPopulation,
+  canSignNestKinPact,
   canSubjugateCreep,
   completeEnvoyMission,
   dispatchEnvoy,
@@ -1534,21 +1543,32 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     });
     const berserker = createGameUnit('creep-1', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, {
       race: 'creep',
-      homeLair: { col: 5, row: 1 },
+      hp: 8,
+      nestId: 'nest-troll-1',
+      wildRole: 'patrol',
     });
     const wildOgre = createGameUnit('creep-ogre', 'wild-ogre-bruiser', 'creep', { col: 4, row: 0 }, {
       race: 'creep',
-      homeLair: { col: 5, row: 1 },
+      hp: 8,
+      nestId: 'nest-ogre-1',
+      wildRole: 'patrol',
     });
     const gnoll = createGameUnit('creep-2', 'gnoll-raider', 'creep', { col: 0, row: 0 }, {
       race: 'creep',
-      homeLair: { col: 5, row: 1 },
+      nestId: 'nest-gnoll-1',
+      wildRole: 'patrol',
     });
     const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 0 }, { race: 'orc' });
 
     const state = makeTestState({
       map,
       units: [trollWarrior, ogreWarrior, humanWarrior, berserker, wildOgre, gnoll, enemy],
+      castleOwners: { '0,1': 'player', '5,1': 'enemy' },
+      nests: [
+        { id: 'nest-troll-1', family: 'troll', center: { col: 2, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+        { id: 'nest-ogre-1', family: 'ogre', center: { col: 4, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+        { id: 'nest-gnoll-1', family: 'gnoll', center: { col: 0, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+      ],
     });
 
     // Strict species matching:
@@ -1569,7 +1589,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(recruitedTroll?.faction).toBe('player');
     expect(recruitedTroll?.race).toBe('troll');
     expect(recruitedTroll?.homeLair).toBeUndefined();
-    expect(trollSub.state.log[0]).toContain('食人妖部族號召');
+    expect(trollSub.state.log[0]).toContain('決鬥招降勝出');
 
     const ogreSub = subjugateCreep(trollSub.state, 'p-ogre', 'creep-ogre');
     expect(ogreSub.subjugated).toBe(true);
@@ -1577,7 +1597,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(recruitedOgre?.faction).toBe('player');
     expect(recruitedOgre?.race).toBe('ogre');
     expect(recruitedOgre?.homeLair).toBeUndefined();
-    expect(ogreSub.state.log[0]).toContain('食人魔威壓');
+    expect(ogreSub.state.log[0]).toContain('決鬥招降勝出');
 
     // 2. Neutral Dragonkin: ignores all passable terrains (moveCost = 1 even on river/forest/hills), neutral alignment, high stats & high cost
     const terrainMap = createMapFromAscii(['GFHRCTV']);
@@ -1858,18 +1878,32 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(getEffectiveUnitHatred(garonaUnit, draeneiTarget)).toBe(Math.ceil(baseHatred * 0.5));
 
     const rexxarReady = createGameUnit('p-rex', 'hero-hybrid-rexxar', 'player', { col: 1, row: 0 });
-    const wildTroll = createGameUnit('creep-ft', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, { race: 'creep' });
-    const wildOgre = createGameUnit('creep-wo', 'wild-ogre-bruiser', 'creep', { col: 1, row: 1 }, { race: 'creep' });
+    const wildTroll = createGameUnit('creep-ft', 'forest-troll-berserker', 'creep', { col: 2, row: 0 }, {
+      race: 'creep',
+      hp: 8,
+      nestId: 'nest-ft',
+      wildRole: 'patrol',
+    });
+    const wildOgre = createGameUnit('creep-wo', 'wild-ogre-bruiser', 'creep', { col: 1, row: 1 }, {
+      race: 'creep',
+      hp: 8,
+      nestId: 'nest-wo',
+      wildRole: 'patrol',
+    });
     const subState = makeTestState({
       map: castleMap,
       units: [rexxarReady, wildTroll, wildOgre, enemyOrc],
+      nests: [
+        { id: 'nest-ft', family: 'troll', center: { col: 2, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+        { id: 'nest-wo', family: 'ogre', center: { col: 0, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+      ],
     });
     // Rexxar has Ogre bloodline: CANNOT subjugate Forest Troll (Troll-only), CAN subjugate Wild Ogre!
     expect(canSubjugateCreep(subState, rexxarReady, wildTroll)).toBe(false);
     expect(canSubjugateCreep(subState, rexxarReady, wildOgre)).toBe(true);
-    const subRes = subjugateCreep(subState, 'p-rex', 'creep-wo');
+    const subRes = subjugateCreep(subState, 'p-rex', 'creep-wo', createFixedRng([0.01, 0.01, 0.01]));
     expect(subRes.subjugated).toBe(true);
-    expect(subRes.state.log[0]).toContain('食人魔威壓');
+    expect(subRes.state.log[0]).toContain('決鬥招降勝出');
   });
 
   it('supports waitUnit skip action with Undo and cold damage resistance calculation', () => {
@@ -4397,6 +4431,411 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       const ally = cur.units.find((u) => u.isRaidAlly);
       expect(ally?.typeId).toBe('whelp-black');
       expect(ally?.faction).toBe('player');
+    });
+
+    it('awakens unique Hogger on first gnoll Lv3 upgrade, never duplicates on second gnoll Lv3, and promotes regular gnoll-warlord after Hogger dies', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGGGGGGC',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+      ]);
+      const pHero = createGameUnit('p-hero', 'hero-human', 'player', { col: 0, row: 0 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 16, row: 0 }, { race: 'orc' });
+      const g1 = createGameUnit('gnoll-g1', 'gnoll-warlord', 'creep', { col: 5, row: 1 }, {
+        nestId: 'gnoll-n1',
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+      const g1Pat = createGameUnit('gnoll-p1', 'gnoll-raider', 'creep', { col: 6, row: 1 }, {
+        nestId: 'gnoll-n1',
+        wildRole: 'patrol',
+        xp: 10,
+      });
+      const g2 = createGameUnit('gnoll-g2', 'gnoll-warlord', 'creep', { col: 11, row: 1 }, {
+        nestId: 'gnoll-n2',
+        wildRole: 'guardian',
+        isElite: true,
+        isDetectorElite: true,
+      });
+
+      const base = makeTestState({
+        map,
+        turn: 1,
+        units: [pHero, eHero, g1, g1Pat, g2],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+        nests: [
+          {
+            id: 'gnoll-n1',
+            family: 'gnoll',
+            center: { col: 5, row: 1 },
+            level: 2,
+            guardianUnitId: 'gnoll-g1',
+            nextUpgradeTurn: 2,
+            nextSpawnTurn: 99,
+            alive: true,
+            nestKind: 'wild',
+          },
+          {
+            id: 'gnoll-n2',
+            family: 'gnoll',
+            center: { col: 11, row: 1 },
+            level: 2,
+            guardianUnitId: 'gnoll-g2',
+            nextUpgradeTurn: 3,
+            nextSpawnTurn: 99,
+            alive: true,
+            nestKind: 'wild',
+          },
+        ],
+      });
+
+      // Turn 2: first gnoll nest reaches Lv3 -> awakens unique Hogger
+      let cur = endTurn(endTurn(base));
+      expect(cur.hoggerSpawned).toBe(true);
+      const n1After = cur.nests?.find((n) => n.id === 'gnoll-n1');
+      expect(n1After?.level).toBe(3);
+      const hogger = cur.units.find((u) => u.id === n1After?.guardianUnitId);
+      expect(hogger?.typeId).toBe(CREEP_HERO_TEMPLATE_ID);
+      expect(hogger?.isNamedBoss).toBe(true);
+      expect(hogger?.isElite).toBe(true);
+      expect(hogger?.isDetectorElite).toBe(true);
+      expect(calcWildKillReward(pHero, hogger!, cur.nests)?.gold).toBe(HOGGER_KILL_GOLD);
+
+      // Turn 3: second gnoll nest reaches Lv3 -> stays regular gnoll-warlord (no second Hogger)
+      cur = endTurn(endTurn(cur));
+      const n2After = cur.nests?.find((n) => n.id === 'gnoll-n2');
+      expect(n2After?.level).toBe(3);
+      expect(cur.units.filter((u) => u.isNamedBoss)).toHaveLength(1);
+      expect(cur.units.find((u) => u.id === n2After?.guardianUnitId)?.typeId).toBe('gnoll-warlord');
+
+      // Kill Hogger -> after promotionTurn (6 turns), gnoll-p1 promotes to regular gnoll-warlord (not Hogger)
+      const hoggerPos = cur.units.find((u) => u.isNamedBoss)!.position;
+      const adj = getNeighbors(hoggerPos, map).find(
+        (nb) => !cur.units.some((u) => u.hp > 0 && hexKey(u.position) === hexKey(nb)),
+      )!;
+      const killPrep: GameState = {
+        ...cur,
+        units: [
+          ...cur.units.map((u) => (u.isNamedBoss ? { ...u, hp: 1 } : u)),
+          createGameUnit('p-hogger-slayer', 'hero-human', 'player', adj),
+        ],
+      };
+      const killed = attackUnit(
+        killPrep,
+        'p-hogger-slayer',
+        hogger!.id,
+        pHero.weapons[0].id,
+        createFixedRng([0.01, 0.01]),
+      ).state;
+      expect(killed.hoggerSpawned).toBe(true);
+      const promoTurn = killed.nests?.find((n) => n.id === 'gnoll-n1')?.promotionTurn;
+      expect(promoTurn).toBeDefined();
+
+      // Withdraw slayer away from gnoll territory so gnoll-p1 survives until promotionTurn
+      let afterPromo: GameState = {
+        ...killed,
+        units: killed.units.filter((u) => u.id !== 'p-hogger-slayer'),
+      };
+      while (afterPromo.turn < promoTurn!) {
+        afterPromo = endTurn(endTurn(afterPromo));
+      }
+      const newGuard = afterPromo.units.find(
+        (u) => u.id === afterPromo.nests?.find((n) => n.id === 'gnoll-n1')?.guardianUnitId,
+      );
+      expect(newGuard?.id).toBe('gnoll-p1');
+      expect(newGuard?.isElite).toBe(true);
+      expect(newGuard?.isNamedBoss).toBeUndefined();
+      expect(newGuard?.name).toBe(WILD_FAMILY_DEFS.gnoll.eliteTitle);
+    });
+
+    it('enforces map-size wild nest caps, hard global cap 42, and troll/ogre non-detector families', () => {
+      const small = createInitialSkirmishState(2026, 'classic-river');
+      const med = createInitialSkirmishState(2026, 'northrend-tundra', undefined, 4);
+      const large = createInitialSkirmishState(2026, 'azeroth-grand-war', undefined, 4);
+
+      expect(getMaxWildNestsForMap(small.map)).toBe(4);
+      expect((small.nests ?? []).filter((n) => n.nestKind !== 'raid').length).toBeLessThanOrEqual(4);
+      expect(getMaxWildNestsForMap(med.map)).toBe(6);
+      expect((med.nests ?? []).filter((n) => n.nestKind !== 'raid').length).toBeLessThanOrEqual(6);
+      expect(getMaxWildNestsForMap(large.map)).toBe(7);
+      expect((large.nests ?? []).filter((n) => n.nestKind !== 'raid').length).toBeLessThanOrEqual(7);
+
+      // Troll and Ogre elites are non-detector
+      expect(WILD_FAMILY_DEFS.troll.isDetectorElite).toBe(false);
+      expect(WILD_FAMILY_DEFS.ogre.isDetectorElite).toBe(false);
+
+      // Global wild cap is hard-capped at 42
+      const tenNests: WildNest[] = Array.from({ length: 10 }, (_, idx) => ({
+        id: `n-${idx}`,
+        family: 'lion',
+        center: { col: idx, row: 0 },
+        level: 1,
+        nextUpgradeTurn: 10,
+        nextSpawnTurn: 10,
+        alive: true,
+        nestKind: 'wild',
+      }));
+      expect(getGlobalWildCap(tenNests)).toBe(WILD_GLOBAL_MAX_CAP);
+    });
+
+    it('resolves simulated duel subjugation (win at 45% HP with real damage, fail non-lethal >= 1 HP, blocks elites/Hogger/raid/pop-full)', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGC',
+        'GGGGGGGGG',
+      ]);
+      const trollRecruiter = createGameUnit('p-troll', 'warrior', 'player', { col: 2, row: 0 }, {
+        race: 'troll',
+        hp: 40,
+      });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 8, row: 0 }, { race: 'orc' });
+      const weakTrollCreep = createGameUnit('c-troll-weak', 'forest-troll-berserker', 'creep', { col: 3, row: 0 }, {
+        hp: 10,
+        nestId: 'n-troll',
+        wildRole: 'patrol',
+      });
+      const strongTrollCreep = createGameUnit('c-troll-strong', 'forest-troll-berserker', 'creep', { col: 2, row: 1 }, {
+        hp: 44,
+        nestId: 'n-troll',
+        wildRole: 'patrol',
+      });
+      const eliteTroll = createGameUnit('c-troll-elite', 'forest-troll-warlord', 'creep', { col: 1, row: 1 }, {
+        nestId: 'n-troll',
+        wildRole: 'guardian',
+        isElite: true,
+      });
+      const raidTroll = createGameUnit('c-raid', 'forest-troll-berserker', 'creep', { col: 1, row: 0 }, {
+        nestId: 'n-raid',
+        wildRole: 'patrol',
+      });
+
+      const base = makeTestState({
+        map,
+        turn: 1,
+        units: [trollRecruiter, eHero, weakTrollCreep, strongTrollCreep, eliteTroll, raidTroll],
+        castleOwners: { '0,0': 'player', '8,0': 'enemy' },
+        nests: [
+          { id: 'n-troll', family: 'troll', center: { col: 4, row: 1 }, level: 1, nextUpgradeTurn: 10, nextSpawnTurn: 10, alive: true, nestKind: 'wild' },
+          { id: 'n-raid', family: 'lion', center: { col: 5, row: 1 }, level: 2, nextUpgradeTurn: 9999, nextSpawnTurn: 9999, alive: true, nestKind: 'raid', raidTier: 'mini', dragonColor: 'red' },
+        ],
+      });
+
+      // Blocked on elite & raid units
+      expect(canSubjugateCreep(base, trollRecruiter, eliteTroll)).toBe(false);
+      expect(canSubjugateCreep(base, trollRecruiter, raidTroll)).toBe(false);
+
+      // Blocked when population is full (castle cap = 6; add 5 warriors = 6 used)
+      const fullPopState: GameState = {
+        ...base,
+        units: [
+          ...base.units,
+          ...Array.from({ length: 5 }, (_, i) =>
+            createGameUnit(`p-fill-${i}`, 'warrior', 'player', { col: i, row: 1 }),
+          ),
+        ],
+      };
+      expect(canSubjugateCreep(fullPopState, trollRecruiter, weakTrollCreep)).toBe(false);
+
+      // 1. Win against weakened target: recruiter takes damage, target joins at <= 45% HP & clears wild fields
+      const winRes = subjugateCreep(base, 'p-troll', 'c-troll-weak', createFixedRng([0.01, 0.01, 0.01, 0.01]));
+      expect(winRes.subjugated).toBe(true);
+      expect(winRes.rounds).toBeGreaterThanOrEqual(1);
+      const recAfterWin = winRes.state.units.find((u) => u.id === 'p-troll')!;
+      expect(recAfterWin.hasAttacked).toBe(true);
+      expect(recAfterWin.hp).toBeGreaterThanOrEqual(1);
+      const converted = winRes.state.units.find((u) => u.id === 'c-troll-weak')!;
+      expect(converted.faction).toBe('player');
+      expect(converted.race).toBe('troll');
+      expect(converted.nestId).toBeUndefined();
+      expect(converted.wildRole).toBeUndefined();
+      expect(converted.hp).toBeLessThanOrEqual(Math.round(converted.maxHp * 0.45));
+      expect(converted.hasAttacked).toBe(true);
+
+      // 2. Disadvantaged duel (1 HP recruiter vs full HP berserker) fails non-lethally (both >= 1 HP, target stays creep)
+      const weakRecState: GameState = {
+        ...base,
+        units: base.units.map((u) =>
+          u.id === 'p-troll' ? { ...u, hp: 5 } : u,
+        ),
+      };
+      const failRes = subjugateCreep(
+        weakRecState,
+        'p-troll',
+        'c-troll-strong',
+        createFixedRng([0.99, 0.99, 0.99, 0.01, 0.01, 0.01]),
+      );
+      expect(failRes.subjugated).toBe(false);
+      const recAfterFail = failRes.state.units.find((u) => u.id === 'p-troll')!;
+      const tarAfterFail = failRes.state.units.find((u) => u.id === 'c-troll-strong')!;
+      expect(recAfterFail.hp).toBeGreaterThanOrEqual(1);
+      expect(recAfterFail.hasAttacked).toBe(true);
+      expect(tarAfterFail.faction).toBe('creep');
+      expect(tarAfterFail.nestId).toBe('n-troll');
+      expect(tarAfterFail.hp).toBeGreaterThanOrEqual(1);
+      // Simulated duel increases per-nest kinAffinity (+15, once per nest per turn), does NOT touch racialHatred/mercHatred, and sets non-hostile truce
+      expect(getNestKinAffinity(failRes.state, 'player', 'n-troll')).toBe(15);
+      expect(failRes.state.racialHatred).toEqual(weakRecState.racialHatred);
+      expect(failRes.state.mercHatred).toEqual(weakRecState.mercHatred);
+      expect(tarAfterFail.sparringTruceSides?.player).toBe(weakRecState.turn + 1);
+      const afterCreepTurn = endTurn(endTurn(failRes.state));
+      expect(afterCreepTurn.units.find((u) => u.id === 'p-troll')?.hp).toBe(recAfterFail.hp);
+    });
+
+    it('isolates per-nest kinAffinity & nestPacts, enforces 3-tier pact costs (70G/40G/20G) with zero-affinity hard sign, and handles pact benefits, breach cooldown, and cleanup', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGGGGGGGC',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+        'GGGGGGGGGGGGGGGGG',
+      ]);
+      const nestA: WildNest = {
+        id: 'nest-troll-A',
+        family: 'troll',
+        center: { col: 5, row: 1 },
+        level: 2,
+        guardianUnitId: 'troll-gA',
+        nextUpgradeTurn: 99,
+        nextSpawnTurn: 99,
+        alive: true,
+        nestKind: 'wild',
+      };
+      const nestB: WildNest = {
+        id: 'nest-troll-B',
+        family: 'troll',
+        center: { col: 11, row: 1 },
+        level: 1,
+        guardianUnitId: 'troll-gB',
+        nextUpgradeTurn: 99,
+        nextSpawnTurn: 99,
+        alive: true,
+        nestKind: 'wild',
+      };
+      const pEnvoy = createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 4, row: 1 }, {
+        race: 'troll',
+        stealth: true,
+        isEnvoy: true,
+      });
+      const pWarrior = createGameUnit('p-war', 'warrior', 'player', { col: 6, row: 1 }, {
+        race: 'troll',
+        hp: 20,
+      });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 16, row: 0 }, {
+        race: 'orc',
+      });
+      const guardA = createGameUnit('troll-gA', 'forest-troll-warlord', 'creep', { col: 5, row: 1 }, {
+        nestId: nestA.id,
+        wildRole: 'guardian',
+        isElite: true,
+      });
+      const patA = createGameUnit('troll-pA', 'forest-troll-berserker', 'creep', { col: 5, row: 2 }, {
+        nestId: nestA.id,
+        wildRole: 'patrol',
+      });
+      const guardB = createGameUnit('troll-gB', 'forest-troll-warlord', 'creep', { col: 11, row: 1 }, {
+        nestId: nestB.id,
+        wildRole: 'guardian',
+        isElite: true,
+      });
+
+      const base = makeTestState({
+        map,
+        turn: 1,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'troll', enemy: 'orc' },
+        units: [pEnvoy, pWarrior, eHero, guardA, patA, guardB],
+        castleOwners: { '0,0': 'player', '16,0': 'enemy' },
+        gold: createGoldMap({ player: 69, enemy: 100 }),
+        nests: [nestA, nestB],
+        kinAffinity: {},
+        nestPacts: {},
+        nestPactCooldownUntil: {},
+      });
+
+      // 1. 3-tier cost formula check
+      expect(getNestPactCost(0)).toBe(70);
+      expect(getNestPactCost(29)).toBe(70);
+      expect(getNestPactCost(30)).toBe(40);
+      expect(getNestPactCost(59)).toBe(40);
+      expect(getNestPactCost(60)).toBe(20);
+
+      // 2. Zero affinity with 69G -> blocked; with 70G -> hard-sign succeeds, envoy kept & exhausted, affinity jumps to 60
+      expect(canSignNestKinPact(base, 'player', 'p-envoy', nestA.id).ok).toBe(false);
+      const with70G: GameState = { ...base, gold: createGoldMap({ player: 70, enemy: 100 }) };
+      const signed = signNestKinPact(with70G, 'player', 'p-envoy', nestA.id);
+      expect(signed.signed).toBe(true);
+      expect(signed.cost).toBe(70);
+      expect(signed.state.gold.player).toBe(0);
+      expect(hasNestKinPact(signed.state, nestA.id, 'player')).toBe(true);
+      expect(getNestKinAffinity(signed.state, 'player', nestA.id)).toBe(60);
+      // Envoy is NOT consumed, only exhausted for the turn
+      const envoyAfter = signed.state.units.find((u) => u.id === 'p-envoy')!;
+      expect(envoyAfter).toBeDefined();
+      expect(envoyAfter.hasAttacked).toBe(true);
+
+      // 3. Single-nest isolation: Nest B is completely unaffected!
+      expect(hasNestKinPact(signed.state, nestB.id, 'player')).toBe(false);
+      expect(getNestKinAffinity(signed.state, 'player', nestB.id)).toBe(0);
+
+      // 4. Tier 2 (affinity 30 -> 40G) & Tier 3 (affinity 60 -> 20G), plus non-kin / non-envoy / distance > 2 blocks
+      const midAffState: GameState = {
+        ...with70G,
+        kinAffinity: { player: { [nestA.id]: 30 } },
+      };
+      expect(signNestKinPact(midAffState, 'player', 'p-envoy', nestA.id).cost).toBe(40);
+      const highAffState: GameState = {
+        ...with70G,
+        kinAffinity: { player: { [nestA.id]: 60 } },
+      };
+      expect(signNestKinPact(highAffState, 'player', 'p-envoy', nestA.id).cost).toBe(20);
+      // Non-envoy blocked
+      expect(canSignNestKinPact(with70G, 'player', 'p-war', nestA.id).ok).toBe(false);
+      // Distance > 2 blocked (p-envoy at col 4, nestB at col 11)
+      expect(canSignNestKinPact(with70G, 'player', 'p-envoy', nestB.id).ok).toBe(false);
+      // Non-kin faction blocked (human trying to sign with troll nest)
+      const humanState: GameState = {
+        ...with70G,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        units: with70G.units.map((u) =>
+          u.faction === 'player' ? { ...u, race: 'human' as const } : u,
+        ),
+      };
+      expect(canSignNestKinPact(humanState, 'player', 'p-envoy', nestA.id).ok).toBe(false);
+
+      // 5. Pact benefits: during creep turn, nest A units do NOT attack p-war (standing at 6,1 inside nestA territory), and p-war heals +2 HP at Turn 2 start!
+      const afterRound = endTurn(endTurn(signed.state));
+      const warAfterRound = afterRound.units.find((u) => u.id === 'p-war')!;
+      expect(warAfterRound.hp).toBe(22); // 20 + 2 HP pact territory heal, 0 damage from guardA/patA
+
+      // 6. Breach: normal attack by player against guardA immediately breaks pact, resets affinity to 0, sets 3-turn cooldown
+      const guardANow = afterRound.units.find((u) => u.id === 'troll-gA')!;
+      const adjToGuardA = getNeighbors(guardANow.position, map).find(
+        (nb) => !afterRound.units.some((u) => u.hp > 0 && u.id !== 'p-war' && hexKey(u.position) === hexKey(nb)),
+      )!;
+      const breached = attackUnit(
+        {
+          ...afterRound,
+          gold: createGoldMap({ player: 100, enemy: 100 }),
+          units: afterRound.units.map((u) =>
+            u.id === 'p-war' ? { ...u, position: adjToGuardA } : u,
+          ),
+        },
+        'p-war',
+        'troll-gA',
+        pWarrior.weapons[0].id,
+        createFixedRng([0.5, 0.5]),
+      ).state;
+      expect(hasNestKinPact(breached, nestA.id, 'player')).toBe(false);
+      expect(getNestKinAffinity(breached, 'player', nestA.id)).toBe(0);
+      expect(getNestPactCooldownRemaining(breached, nestA.id, 'player')).toBe(3);
+      // Cannot re-sign during cooldown even with 100G
+      expect(canSignNestKinPact(breached, 'player', 'p-envoy', nestA.id).ok).toBe(false);
+
+      // 7. Clearing old nest removes pact/cooldown and migrated new nest starts fresh
+      const unguardedNestA: GameState = {
+        ...signed.state,
+        units: signed.state.units.filter((u) => u.id !== 'troll-gA'),
+      };
+      const clearedByEnemy = clearWildNest(unguardedNestA, nestA.id, 'enemy');
+      expect(hasNestKinPact(clearedByEnemy, nestA.id, 'player')).toBe(false);
     });
   });
 });

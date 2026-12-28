@@ -235,9 +235,11 @@ const TYPE_TO_PROTOTYPE: Readonly<Record<string, PiecePrototypeId>> = {
   // 2 食人魔／巨魔
   'wild-ogre-bruiser': 'ogre',
   'wild-ogre-youngling': 'ogre',
+  'wild-ogre-overlord': 'ogre',
   'two-headed-ogre': 'ogre',
   'forest-troll-berserker': 'troll',
   'forest-troll-trapper': 'troll',
+  'forest-troll-warlord': 'troll',
 
   // 5 大野怪族群（沿用既有核心原型＋族群色調與徽章區辨）
   'savanna-lion': 'rexxar-misha',
@@ -362,7 +364,9 @@ const UNIT_SHORT_LABELS: Readonly<Record<string, string>> = {
   'whelp-bronze': '銅幼',
   'whelp-black': '黑幼',
   'forest-troll-berserker': '林妖',
+  'forest-troll-warlord': '巨酋',
   'wild-ogre-bruiser': '野魔',
+  'wild-ogre-overlord': '魔督',
   'dragonkin-vanguard': '龍衛',
   'dragonkin-skystalker': '翔空',
   'dragonkin-flamecaster': '炎龍',
@@ -1338,14 +1342,17 @@ export function drawChessPiece25D(
     unit.typeId === 'rexxar-huffer' ||
     unit.typeId === 'rexxar-leokk';
   const isMiniRaidAdult = unit.typeId.startsWith('mini-dragon-');
+  const isNamedBoss = Boolean(unit.isNamedBoss || unit.typeId === 'hero-creep-chieftain');
   const isWildElite = unit.faction === 'creep' && Boolean(unit.isElite);
   const pieceSizeScale = isMiniRaidAdult
     ? 1.24
-    : isWildElite
-      ? 1.18
-      : isRexxarCompanion
-        ? PIECE_VISUAL_CONFIG.companionScaleRatio
-        : 1;
+    : isNamedBoss
+      ? 1.22
+      : isWildElite
+        ? 1.18
+        : isRexxarCompanion
+          ? PIECE_VISUAL_CONFIG.companionScaleRatio
+          : 1;
 
   const scaleFactor = hexSize / 44;
   const rx = hexSize * PIECE_VISUAL_CONFIG.baseRadiusRatio * pieceSizeScale;
@@ -1384,7 +1391,13 @@ export function drawChessPiece25D(
                 ? { flag: '#fb923c', fill: '#c2410c', stroke: '#fed7aa' } // kobold: 暖橙／礦黃
                 : unit.typeId === 'frost-wolf' || unit.typeId === 'frost-wolf-alpha'
                   ? { flag: '#7dd3fc', fill: '#0369a1', stroke: '#e0f2fe' } // frost-wolf: 冰藍／霜白
-                  : null
+                  : unit.typeId.startsWith('forest-troll-')
+                    ? { flag: '#65a30d', fill: '#365314', stroke: '#d9f99d' } // troll: 叢林苔綠
+                    : unit.typeId.startsWith('wild-ogre-')
+                      ? { flag: '#a8a29e', fill: '#57534e', stroke: '#fde68a' } // ogre: 岩灰／古銅
+                      : isNamedBoss
+                        ? { flag: '#dc2626', fill: '#7f1d1d', stroke: '#fde047' } // 霍格: 暗紅／金
+                        : null
         : null;
   const resolvedSideColor: ChessPieceSideColor = isMercGuard
     ? { flag: '#f59e0b', fill: '#92400e', stroke: '#fde68a' }
@@ -1482,7 +1495,20 @@ export function drawChessPiece25D(
 
   // 底部地面狀態光環（強化英雄金色／混血青金雙環／野怪精英金色光環／野怪緋紅光環，以及營地守衛／選取／可攻擊）
   const haloY = pieceBaseY + baseH * 0.58;
-  if (isWildElite && !unit.isHero) {
+  if (isNamedBoss) {
+    // 具名唯一首領（霍格）：暗紅＋金色雙層光環
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 5.6, ry + 4.1, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(x, haloY, rx + 3.2, ry + 2.4, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+  } else if (isWildElite && !unit.isHero) {
     // 動態野怪精英首領／五色迷你成龍：對應龍色或金色雙層腳底光環
     const eliteRingColor = isMiniRaidAdult && dragonTintPalette
       ? dragonTintPalette.flag
