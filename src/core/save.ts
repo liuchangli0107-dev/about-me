@@ -405,6 +405,13 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       typeof state.gold[side] === 'number' ? state.gold[side] : INITIAL_GOLD;
   }
 
+  const normalizedTurnOrder =
+    Array.isArray(state.turnOrder) &&
+    state.turnOrder.length >= 2 &&
+    state.turnOrder.every((s) => typeof s === 'string' && VALID_SIDE_IDS.has(s))
+      ? (state.turnOrder as readonly PlayableFactionId[])
+      : undefined;
+
   // Ensure unit & fallenUnits array typing is strictly preserved (default [] for legacy saves)
   const validatedState: GameState = {
     ...state,
@@ -412,6 +419,7 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       Array.isArray(state.activeSides) && state.activeSides.length >= 2
         ? (state.activeSides as readonly PlayableFactionId[])
         : ['player', 'enemy'],
+    ...(normalizedTurnOrder ? { turnOrder: normalizedTurnOrder } : {}),
     factions: normalizedFactions,
     gold: normalizedGold,
     villageOwners: normalizeRecord<PlayableFactionId>(state.villageOwners),

@@ -421,6 +421,7 @@ export interface GameState {
   readonly fogOfWar?: boolean;
   readonly exploredHexes?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly activeSides?: readonly PlayableFactionId[];
+  readonly turnOrder?: readonly PlayableFactionId[];
   readonly units: readonly GameUnit[];
   readonly prisoners?: readonly PrisonerRecord[];
   readonly fallenUnits: readonly FallenUnitRecord[];
@@ -1690,6 +1691,24 @@ export function getActiveSides(state: GameState): readonly PlayableFactionId[] {
     : ['player', 'enemy'];
 }
 
+export function getTurnOrder(state: GameState): readonly PlayableFactionId[] {
+  if (state.turnOrder && state.turnOrder.length >= 2) {
+    return state.turnOrder;
+  }
+  return getActiveSides(state);
+}
+
+function shuffleWithRng<T>(items: readonly T[], rng: Rng): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 export function getSideLabel(state: GameState, side: FactionId): string {
   if (side === 'creep') {
     return '🐾 荒越野怪';
@@ -2444,6 +2463,7 @@ function appendLog(
 export function buildDefaultCastleOwners(
   map: GameMap,
   activeSides: readonly PlayableFactionId[] = ['player', 'enemy'],
+  rng?: Rng,
 ): Record<string, PlayableFactionId> {
   const owners: Record<string, PlayableFactionId> = {};
 
@@ -2516,37 +2536,38 @@ export function buildDefaultCastleOwners(
 
   const maxCol = map.cols - 1;
   const maxRow = map.rows - 1;
+  const selectedClusters: string[][] = [];
 
   if (activeSides.length <= 2) {
-    // 2 人對戰：各自擁有 1 座對角主城（西北 vs 東南）
-    assign(pickNearestCluster(0, 0), 'player');
-    assign(pickNearestCluster(maxCol, maxRow), 'enemy');
+    // 2 人對戰：先選出對角主城槽位（西北與東南）
+    selectedClusters.push(pickNearestCluster(0, 0));
+    selectedClusters.push(pickNearestCluster(maxCol, maxRow));
   } else {
-    // 3～4 人混戰：各自擁有 1 座角落主城（西北、東北、西南、東南）
-    assign(pickNearestCluster(0, 0), 'player');
-    assign(pickNearestCluster(maxCol, 0), 'enemy');
-    if (activeSides.includes('side3')) {
-      assign(pickNearestCluster(0, maxRow), 'side3');
+    // 3～4 人混戰：先選出四角主城槽位（西北、東北、西南、東南）
+    selectedClusters.push(pickNearestCluster(0, 0));
+    selectedClusters.push(pickNearestCluster(maxCol, 0));
+    if (activeSides.length >= 3) {
+      selectedClusters.push(pickNearestCluster(0, maxRow));
     }
-    if (activeSides.includes('side4')) {
-      assign(pickNearestCluster(maxCol, maxRow), 'side4');
+    if (activeSides.length >= 4) {
+      selectedClusters.push(pickNearestCluster(maxCol, maxRow));
     }
-    // 5～16 位玩家依序分配剩餘獨立城堡群組（依行列排序確保分佈均勻）
+    // 5～21 位玩家依序補齊剩餘獨立城堡群組（依行列排序確保分佈均勻）
     const remainingIndices = clusters
       .map((c, idx) => ({ idx, avgRow: c.avgRow, avgCol: c.avgCol }))
       .filter((item) => !usedClusterIdx.has(item.idx))
       .sort((a, b) => a.avgRow - b.avgRow || a.avgCol - b.avgCol);
     let remPtr = 0;
-    for (const side of activeSides) {
-      if (side === 'player' || side === 'enemy' || side === 'side3' || side === 'side4') {
-        continue;
-      }
-      if (remPtr < remainingIndices.length) {
-        const chosen = remainingIndices[remPtr++];
-        usedClusterIdx.add(chosen.idx);
-        assign(clusters[chosen.idx].keys, side);
-      }
+    while (selectedClusters.length < activeSides.length && remPtr < remainingIndices.length) {
+      const chosen = remainingIndices[remPtr++];
+      usedClusterIdx.add(chosen.idx);
+      selectedClusters.push(clusters[chosen.idx].keys);
     }
+  }
+
+  const assignedClusters = rng ? shuffleWithRng(selectedClusters, rng) : selectedClusters;
+  for (let i = 0; i < activeSides.length && i < assignedClusters.length; i++) {
+    assign(assignedClusters[i], activeSides[i]);
   }
 
   return owners;
@@ -3397,84 +3418,66 @@ export function buildInitialWildNests(
   occupiedKeys: Set<string>,
   startUnitSeq: number,
   seed = 0,
+  rng?: Rng,
 ): {
   readonly nests: WildNest[];
   readonly guardians: GameUnit[];
   readonly nextUnitSeq: number;
 } {
+  const nestRng = rng ?? createSeededRng((seed ^ 0x9e3779b9) >>> 0);
   const castleCoords = getActiveCastleCoords(castleOwners, activeSides);
   const nests: WildNest[] = [];
   const guardians: GameUnit[] = [];
   const placedCenters: OffsetCoord[] = [];
   let seq = startUnitSeq;
 
-  const maxWildNests = getMaxWildNestsForMap(map);
-  for (let i = 0; i < ACTIVE_WILD_FAMILY_IDS.length && nests.length < maxWildNests; i++) {
-    const familyId = ACTIVE_WILD_FAMILY_IDS[i];
-    const fam = WILD_FAMILY_DEFS[familyId];
+  // 收集全圖所有合法中立候選格並以 seeded RNG 獨立洗牌（解除 requiredTerrain 硬性排除）
+  const candidateCoords: OffsetCoord[] = [];
+  for (let row = 1; row < map.rows - 1; row++) {
+    for (let col = 1; col < map.cols - 1; col++) {
+      candidateCoords.push({ col, row });
+    }
+  }
+  const shuffledCandidates = shuffleWithRng(candidateCoords, nestRng);
 
+  // 7 族無放回洗牌池（Bag Shuffle）：池空再重新洗牌補池
+  let familyBag: ActiveWildFamilyId[] = [];
+  const drawFamily = (): ActiveWildFamilyId => {
+    if (familyBag.length === 0) {
+      familyBag = shuffleWithRng(ACTIVE_WILD_FAMILY_IDS, nestRng);
+    }
+    return familyBag.pop()!;
+  };
+
+  const maxWildNests = getMaxWildNestsForMap(map);
+  for (let i = 0; i < maxWildNests; i++) {
     let chosen: OffsetCoord | null = null;
     for (const minDist of [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST]) {
-      let bestScore = Number.NEGATIVE_INFINITY;
-      let bestCoord: OffsetCoord | null = null;
-      for (let row = 1; row < map.rows - 1; row++) {
-        for (let col = 1; col < map.cols - 1; col++) {
-          const coord = { col, row };
-          if (
-            !isValidWildNestSite(
-              map,
-              coord,
-              castleCoords,
-              placedCenters,
-              minDist,
-              castleOwners,
-              {},
-              undefined,
-              occupiedKeys,
-            )
-          ) {
-            continue;
-          }
-          const tid = getTerrainAt(map, coord)?.id;
-          if (
-            fam.requiredTerrain &&
-            fam.requiredTerrain.length > 0 &&
-            (!tid || !fam.requiredTerrain.includes(tid))
-          ) {
-            continue;
-          }
-          let score = 0;
-          if (tid && fam.terrainPreference.includes(tid)) {
-            score += 20;
-          }
-          if (
-            fam.preferAdjacentTerrain &&
-            getNeighbors(coord, map).some(
-              (nb) => getTerrainAt(map, nb)?.id === fam.preferAdjacentTerrain,
-            )
-          ) {
-            score += 25;
-          }
-          const minCastle = castleCoords.reduce(
-            (m, c) => Math.min(m, hexDistance(coord, c)),
-            Number.POSITIVE_INFINITY,
-          );
-          score += Math.min(12, minCastle) * 2;
-          score += (((col * 17 + row * 31 + i * 13) % 11) - 5) * 0.1;
-          if (score > bestScore) {
-            bestScore = score;
-            bestCoord = coord;
-          }
+      for (const coord of shuffledCandidates) {
+        if (
+          isValidWildNestSite(
+            map,
+            coord,
+            castleCoords,
+            placedCenters,
+            minDist,
+            castleOwners,
+            {},
+            undefined,
+            occupiedKeys,
+          )
+        ) {
+          chosen = coord;
+          break;
         }
       }
-      if (bestCoord) {
-        chosen = bestCoord;
-        break;
-      }
+      if (chosen) break;
     }
 
-    if (!chosen) continue;
+    if (!chosen) break;
 
+    const familyId = drawFamily();
+    const fam = WILD_FAMILY_DEFS[familyId];
     const nestId = `nest-${familyId}-${i + 1}`;
     const guardianId = `wild-guardian-${seq++}`;
     occupiedKeys.add(hexKey(chosen));
@@ -3594,7 +3597,14 @@ export function buildInitialWildNests(
         .filter((nb) => {
           if (occupiedKeys.has(hexKey(nb))) return false;
           const tid = getTerrainAt(map, nb)?.id;
-          return Boolean(tid && tid !== 'lair' && tid !== 'castle' && tid !== 'merc-camp');
+          return Boolean(
+            tid &&
+              tid !== 'lair' &&
+              tid !== 'castle' &&
+              tid !== 'merc-camp' &&
+              tid !== 'river' &&
+              tid !== 'mountain',
+          );
         })
         .slice(0, 2);
 
@@ -4041,16 +4051,32 @@ export function applyRacialCastleTerrain(
 export interface CreateSkirmishOptions {
   readonly fogOfWar?: boolean;
   readonly customMapName?: string;
+  readonly randomizeStart?: boolean;
 }
 
 export function createInitialSkirmishState(
-  initialSeed = 20261218,
+  initialSeed?: number,
   mapOrPreset: GameMap | MapPresetId = DEFAULT_MAP_PRESET_ID,
   factionsInput: Readonly<Partial<Record<PlayableFactionId, FactionPresetId>>> = DEFAULT_FACTION_MATCHUP,
   playerCount: PlayerCount = 2,
   racialHatred?: RacialHatredMap,
   options?: CreateSkirmishOptions,
 ): GameState {
+  const effectiveSeed = (
+    initialSeed !== undefined
+      ? initialSeed
+      : (Date.now() ^ Math.floor(Math.random() * 0xffffffff))
+  ) >>> 0;
+  const randomizeStart = options?.randomizeStart !== false;
+  // Murmur3 32-bit finalizer (fmix32) + warm-up so small/arithmetic seeds have full avalanche entropy on draw #1
+  let mixedSeed = (effectiveSeed ^ 0x517cc1b7) >>> 0;
+  mixedSeed = Math.imul(mixedSeed ^ (mixedSeed >>> 16), 0x85ebca6b) >>> 0;
+  mixedSeed = Math.imul(mixedSeed ^ (mixedSeed >>> 13), 0xc2b2ae35) >>> 0;
+  mixedSeed = (mixedSeed ^ (mixedSeed >>> 16)) >>> 0;
+  const setupRng = createSeededRng(mixedSeed);
+  setupRng.next();
+  setupRng.next();
+
   const isPreset = typeof mapOrPreset === 'string';
   const mapId: MapPresetId | undefined = isPreset ? mapOrPreset : undefined;
   const presetDef = isPreset ? getMapPreset(mapOrPreset) : null;
@@ -4073,7 +4099,15 @@ export function createInitialSkirmishState(
   }
   const fullFactions: Readonly<Record<PlayableFactionId, FactionPresetId>> = fullFactionsMutable;
 
-  const castleOwners = buildDefaultCastleOwners(map, activeSides);
+  const castleOwners = buildDefaultCastleOwners(
+    map,
+    activeSides,
+    randomizeStart ? setupRng : undefined,
+  );
+  const turnOrder: readonly PlayableFactionId[] = randomizeStart
+    ? shuffleWithRng(activeSides, setupRng)
+    : [...activeSides];
+  const firstFaction: PlayableFactionId = turnOrder[0] ?? activeSides[0] ?? 'player';
   const adaptedMap = applyRacialCastleTerrain(
     map,
     castleOwners,
@@ -4204,10 +4238,14 @@ export function createInitialSkirmishState(
     const candidates = getNeighbors(camp, adaptedMap).filter((nb) => {
       if (occupiedKeys.has(hexKey(nb))) return false;
       const tid = getTerrainAt(adaptedMap, nb)?.id;
-      if (!tid || tid === 'lair' || tid === 'merc-camp' || tid === 'castle') {
-        return false;
-      }
-      if (!guardTpl.flying && (tid === 'river' || tid === 'mountain')) {
+      if (
+        !tid ||
+        tid === 'lair' ||
+        tid === 'merc-camp' ||
+        tid === 'castle' ||
+        tid === 'river' ||
+        tid === 'mountain'
+      ) {
         return false;
       }
       return true;
@@ -4242,17 +4280,21 @@ export function createInitialSkirmishState(
     );
   }
 
-  // 生成動態野怪生態系統巢穴（距所有參戰主堡 >= 5 格，每巢 1 隻初始守巢精英怪）＋ 中／大型圖龍族副本巢穴
+  // 生成動態野怪生態系統巢穴（距所有洗牌後參戰主堡 >= 5 格，7 族無放回均等洗牌）＋ 中／大型圖龍族副本巢穴
   const wildInit = buildInitialWildNests(
     adaptedMap,
     castleOwners,
     activeSides,
     occupiedKeys,
     initialUnitSeq,
-    initialSeed,
+    effectiveSeed,
+    setupRng,
   );
   units.push(...wildInit.guardians);
   initialUnitSeq = wildInit.nextUnitSeq;
+
+  const firstPreset = getFactionPreset(fullFactions[firstFaction]);
+  const firstLabel = `${FACTION_LABELS[firstFaction]}·${firstPreset.name}`;
 
   const baseState: GameState = {
     map: adaptedMap,
@@ -4260,11 +4302,12 @@ export function createInitialSkirmishState(
     ...(customMapName ? { customMapName } : {}),
     ...(fogOfWar ? { fogOfWar: true } : {}),
     activeSides,
+    turnOrder,
     units,
     fallenUnits: [],
     pendingAdvancement: null,
     turn: 1,
-    activeFaction: 'player',
+    activeFaction: firstFaction,
     factions: fullFactions,
     timeOfDay: 'dawn',
     villageOwners: {},
@@ -4285,9 +4328,9 @@ export function createInitialSkirmishState(
     gold: createGoldMap(),
     nextUnitSeq: initialUnitSeq,
     winner: null,
-    rngSeed: initialSeed >>> 0,
+    rngSeed: effectiveSeed,
     log: [
-      `第 1 回合（黎明）${mapTag}${fogOfWar ? '（🌫️ 戰爭迷霧）' : ''}— ${sideSummary}！初始金幣 ${INITIAL_GOLD}G，首回合招募後可立即行動。`,
+      `第 1 回合（黎明）${mapTag}${fogOfWar ? '（🌫️ 戰爭迷霧）' : ''}— ${sideSummary}！先手：${firstLabel}，初始金幣 ${INITIAL_GOLD}G，首回合招募後可立即行動。`,
     ],
   };
 
@@ -7617,24 +7660,24 @@ export function endTurn(state: GameState): GameState {
     '回合結束脫離戰鬥自動合體',
   );
 
-  const activeSides = getActiveSides(workingState);
-  const currentIdx = Math.max(0, activeSides.indexOf(workingState.activeFaction));
-  let nextIdx = (currentIdx + 1) % activeSides.length;
+  const turnOrder = getTurnOrder(workingState);
+  const currentIdx = Math.max(0, turnOrder.indexOf(workingState.activeFaction));
+  let nextIdx = (currentIdx + 1) % turnOrder.length;
   let wrapped = nextIdx <= currentIdx;
-  for (let step = 0; step < activeSides.length; step++) {
-    const candidate = activeSides[nextIdx];
+  for (let step = 0; step < turnOrder.length; step++) {
+    const candidate = turnOrder[nextIdx];
     const hasAliveUnits = workingState.units.some(
       (u) => u.faction === candidate && u.hp > 0,
     );
-    if (hasAliveUnits || step === activeSides.length - 1) {
+    if (hasAliveUnits || step === turnOrder.length - 1) {
       break;
     }
-    nextIdx = (nextIdx + 1) % activeSides.length;
+    nextIdx = (nextIdx + 1) % turnOrder.length;
     if (nextIdx <= currentIdx) {
       wrapped = true;
     }
   }
-  const nextFaction: PlayableFactionId = activeSides[nextIdx];
+  const nextFaction: PlayableFactionId = turnOrder[nextIdx];
   const advancesTurn = wrapped;
   const nextTurn = advancesTurn ? workingState.turn + 1 : workingState.turn;
   const nextTimeOfDay = advancesTurn

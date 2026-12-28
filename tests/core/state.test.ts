@@ -22,7 +22,7 @@ import {
   getUnitTerrainDefense,
   isIrreconcilableFeud,
 } from '../../src/core/factions';
-import { getNeighbors, hexDistance, hexKey, isInBounds } from '../../src/core/hex';
+import { getNeighbors, hexDistance, hexKey, isInBounds, type OffsetCoord } from '../../src/core/hex';
 import {
   MAP_PRESETS,
   MAP_PRESET_IDS,
@@ -37,6 +37,7 @@ import { createFixedRng } from '../../src/core/rng';
 import { parseGameSave, serializeGameSave } from '../../src/core/save';
 import {
   BASE_TURN_INCOME,
+  ACTIVE_WILD_FAMILY_IDS,
   CARAVAN_MEDIATION_COST,
   CARAVAN_MEDIATION_PARTNER_GOLD,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
@@ -161,6 +162,7 @@ import {
   getOwnedCastleCluster,
   hireMercenary,
   getRecruitableCastleHexes,
+  getTurnOrder,
   getRecruitableUnitIds,
   getRevivableHeroes,
   getShrineBonus,
@@ -212,7 +214,8 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
     expect(state.map.cols).toBe(52);
     expect(state.map.rows).toBe(34);
     expect(state.turn).toBe(1);
-    expect(state.activeFaction).toBe('player');
+    expect(state.turnOrder).toHaveLength(2);
+    expect(state.activeFaction).toBe(state.turnOrder![0]);
     expect(state.timeOfDay).toBe('dawn');
     expect(state.winner).toBeNull();
     expect(state.gold).toEqual(createGoldMap());
@@ -315,9 +318,10 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
     ).toBe(false);
 
     // Faction recruit pool enforcement: Night Elf cannot recruit paladin, can recruit druid
-    const emptyBlueCastle = getRecruitableCastleHexes(state, 'player')[0];
-    expect(recruitUnit(state, 'paladin', emptyBlueCastle).recruitedUnit).toBeNull();
-    const druidRecruit = recruitUnit(state, 'druid', emptyBlueCastle);
+    const playerTurnState = { ...state, activeFaction: 'player' as const };
+    const emptyBlueCastle = getRecruitableCastleHexes(playerTurnState, 'player')[0];
+    expect(recruitUnit(playerTurnState, 'paladin', emptyBlueCastle).recruitedUnit).toBeNull();
+    const druidRecruit = recruitUnit(playerTurnState, 'druid', emptyBlueCastle);
     expect(druidRecruit.recruitedUnit).not.toBeNull();
     expect(druidRecruit.recruitedUnit?.race).toBe('night-elf');
   });
@@ -326,18 +330,20 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
 describe('Turn switching, time-of-day cycling, village income, and healing', () => {
   it('advances faction, turn count, and dawn -> day -> dusk -> night -> dawn cycle', () => {
     let state = createInitialSkirmishState(1);
+    const order = getTurnOrder(state);
+    expect(order).toHaveLength(2);
     expect(state.turn).toBe(1);
-    expect(state.activeFaction).toBe('player');
+    expect(state.activeFaction).toBe(order[0]);
     expect(state.timeOfDay).toBe('dawn');
 
     state = endTurn(state);
     expect(state.turn).toBe(1);
-    expect(state.activeFaction).toBe('enemy');
+    expect(state.activeFaction).toBe(order[1]);
     expect(state.timeOfDay).toBe('dawn');
 
     state = endTurn(state);
     expect(state.turn).toBe(2);
-    expect(state.activeFaction).toBe('player');
+    expect(state.activeFaction).toBe(order[0]);
     expect(state.timeOfDay).toBe('day');
 
     state = endTurn(endTurn(state));
@@ -926,18 +932,21 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(getRecruitableCastleHexes(state4, 'side3').length).toBeGreaterThan(0);
     expect(getRecruitableCastleHexes(state4, 'side4').length).toBeGreaterThan(0);
 
-    // Full 4-player turn cycle: player -> enemy -> side3 -> side4 -> player (Turn 2)
+    // Full 4-player turn cycle strictly follows turnOrder: order[0] -> [1] -> [2] -> [3] -> [0] (Turn 2)
+    const order4 = getTurnOrder(state4);
+    expect(order4).toHaveLength(4);
+    expect(state4.activeFaction).toBe(order4[0]);
     let cur = endTurn(state4);
-    expect(cur.activeFaction).toBe('enemy');
+    expect(cur.activeFaction).toBe(order4[1]);
     expect(cur.turn).toBe(1);
     cur = endTurn(cur);
-    expect(cur.activeFaction).toBe('side3');
+    expect(cur.activeFaction).toBe(order4[2]);
     expect(cur.turn).toBe(1);
     cur = endTurn(cur);
-    expect(cur.activeFaction).toBe('side4');
+    expect(cur.activeFaction).toBe(order4[3]);
     expect(cur.turn).toBe(1);
     cur = endTurn(cur);
-    expect(cur.activeFaction).toBe('player');
+    expect(cur.activeFaction).toBe(order4[0]);
     expect(cur.turn).toBe(2);
 
     // 3-player match with side3 eliminated skips directly from enemy -> player (Turn 2)
@@ -946,6 +955,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'twin-castles',
       { player: 'human', enemy: 'orc', side3: 'pandaren' },
       3,
+      undefined,
+      { randomizeStart: false },
     );
     expect(state3.activeSides).toEqual(['player', 'enemy', 'side3']);
     expect(state3.units.filter((u) => u.faction !== 'creep')).toHaveLength(3);
@@ -997,12 +1008,13 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(getRecruitableCastleHexes(state21, side).length).toBeGreaterThan(0);
     }
 
-    // Full 21-side turn cycle wraps back to player on Turn 2
+    // Full 21-side turn cycle wraps back to turnOrder[0] on Turn 2
+    const firstSide21 = state21.activeFaction;
     let cur = state21;
     for (let i = 0; i < 21; i++) {
       cur = endTurn(cur);
     }
-    expect(cur.activeFaction).toBe('player');
+    expect(cur.activeFaction).toBe(firstSide21);
     expect(cur.turn).toBe(2);
   });
 
@@ -1163,6 +1175,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     let castleState = createInitialSkirmishState(303, 'classic-river');
     castleState = {
       ...castleState,
+      activeFaction: 'player',
       gold: createGoldMap({ player: 500 }),
     };
     const playerKeepKey = Object.entries(castleState.castleOwners).find(([, o]) => o === 'player')![0];
@@ -1200,6 +1213,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     let state = createInitialSkirmishState(404, 'classic-river');
     state = {
       ...state,
+      activeFaction: 'player',
       gold: createGoldMap({ player: 200 }),
     };
     const [kCol, kRow] = Object.entries(state.castleOwners)
@@ -1357,11 +1371,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(getRecruitableCastleHexes(state16p, side).length).toBeGreaterThan(0);
     }
 
+    const firstSide16 = state16p.activeFaction;
     let cur = state16p;
     for (let i = 0; i < 16; i++) {
       cur = endTurn(cur);
     }
-    expect(cur.activeFaction).toBe('player');
+    expect(cur.activeFaction).toBe(firstSide16);
     expect(cur.turn).toBe(2);
 
     // Clamping rule: requesting 16 players on a 2-castle map clamps strictly to 2, and on a 4-castle map clamps to 4
@@ -3591,11 +3606,15 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         expect(getRecruitableCastleHexes(state, side).length).toBeGreaterThan(0);
       }
 
-      // First side can recruit immediately at its castle
-      const castle = getRecruitableCastleHexes(state, 'player')[0];
-      const rec = recruitUnit(state, 'warrior', castle);
+      // First side in turnOrder can recruit immediately at its castle
+      const firstSide = state.activeFaction;
+      const recruitId = FACTION_PRESETS[state.factions[firstSide]].recruitIds[0];
+      const castle = getRecruitableCastleHexes(state, firstSide)[0];
+      const rec = recruitUnit(state, recruitId, castle);
       expect(rec.recruitedUnit).not.toBeNull();
-      expect(rec.state.gold.player).toBe(INITIAL_GOLD - UNIT_TEMPLATES.warrior.cost);
+      expect(rec.state.gold[firstSide]).toBe(
+        INITIAL_GOLD - UNIT_TEMPLATES[recruitId].cost,
+      );
     });
 
     it('(b) lets regular units and mercenaries recruited on turn 1 act immediately, while turn >= 2 recruits stay locked', () => {
@@ -4836,6 +4855,117 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       };
       const clearedByEnemy = clearWildNest(unguardedNestA, nestA.id, 'enemy');
       expect(hasNestKinPact(clearedByEnemy, nestA.id, 'player')).toBe(false);
+    });
+  });
+
+  describe('Fair randomization: 7-family Bag Shuffle dynamic nests, random castle slots, and turnOrder', () => {
+    it('produces identical dynamic nests, castle assignments, and turnOrder for the same seed', () => {
+      const s1 = createInitialSkirmishState(20261228, 'twin-castles', undefined, 4);
+      const s2 = createInitialSkirmishState(20261228, 'twin-castles', undefined, 4);
+
+      expect(s1.turnOrder).toEqual(s2.turnOrder);
+      expect(s1.activeFaction).toBe(s2.activeFaction);
+      expect(s1.castleOwners).toEqual(s2.castleOwners);
+      const nests1 = (s1.nests ?? [])
+        .filter((n) => n.nestKind !== 'raid')
+        .map((n) => ({ family: n.family, center: n.center }));
+      const nests2 = (s2.nests ?? [])
+        .filter((n) => n.nestKind !== 'raid')
+        .map((n) => ({ family: n.family, center: n.center }));
+      expect(nests1).toEqual(nests2);
+    });
+
+    it('across 70 seeds on twin-castles: covers all 7 wild families near P1, no duplicates when <=7, rotates castles & turnOrder[0], and keeps distance invariants', () => {
+      const nearestFamilyCounts: Record<string, number> = {};
+      const firstTurnCounts: Record<string, number> = {};
+      const p1CastleSlots = new Set<string>();
+
+      for (let i = 0; i < 70; i++) {
+        const seed = 10001 + i * 7919;
+        const st = createInitialSkirmishState(seed, 'twin-castles', undefined, 4);
+
+        const order = getTurnOrder(st);
+        expect(order).toHaveLength(4);
+        expect(st.activeFaction).toBe(order[0]);
+        firstTurnCounts[order[0]] = (firstTurnCounts[order[0]] ?? 0) + 1;
+
+        const allCastleCoords: OffsetCoord[] = [];
+        const p1CastleCoords: OffsetCoord[] = [];
+        for (const [key, owner] of Object.entries(st.castleOwners)) {
+          const [cStr, rStr] = key.split(',');
+          const coord = { col: Number(cStr), row: Number(rStr) };
+          allCastleCoords.push(coord);
+          if (owner === 'player') p1CastleCoords.push(coord);
+        }
+        expect(p1CastleCoords.length).toBeGreaterThan(0);
+        const p1Key = p1CastleCoords
+          .map((c) => hexKey(c))
+          .sort()
+          .join('|');
+        p1CastleSlots.add(p1Key);
+
+        const wildNests = (st.nests ?? []).filter((n) => n.nestKind !== 'raid' && n.alive);
+        expect(wildNests.length).toBeGreaterThan(0);
+
+        if (wildNests.length <= ACTIVE_WILD_FAMILY_IDS.length) {
+          const uniqueFams = new Set(wildNests.map((n) => n.family));
+          expect(uniqueFams.size).toBe(wildNests.length);
+        }
+
+        for (let a = 0; a < wildNests.length; a++) {
+          for (const cc of allCastleCoords) {
+            expect(hexDistance(wildNests[a].center, cc)).toBeGreaterThanOrEqual(5);
+          }
+          for (let b = a + 1; b < wildNests.length; b++) {
+            expect(
+              hexDistance(wildNests[a].center, wildNests[b].center),
+            ).toBeGreaterThanOrEqual(4);
+          }
+        }
+
+        let nearest = wildNests[0];
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const n of wildNests) {
+          const d = p1CastleCoords.reduce(
+            (m, c) => Math.min(m, hexDistance(n.center, c)),
+            Number.POSITIVE_INFINITY,
+          );
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = n;
+          }
+        }
+        nearestFamilyCounts[nearest.family] = (nearestFamilyCounts[nearest.family] ?? 0) + 1;
+      }
+
+      for (const fam of ACTIVE_WILD_FAMILY_IDS) {
+        expect(nearestFamilyCounts[fam] ?? 0).toBeGreaterThan(0);
+      }
+      expect(p1CastleSlots.size).toBeGreaterThanOrEqual(3);
+      expect(Object.keys(firstTurnCounts).length).toBe(4);
+    });
+
+    it('advances turn and runs creep phase only after the last side in shuffled turnOrder finishes, and handles AI as turnOrder[0]', () => {
+      let aiFirstState: GameState | null = null;
+      for (let seed = 1; seed <= 50; seed++) {
+        const candidate = createInitialSkirmishState(seed, 'classic-river', undefined, 2);
+        if (candidate.activeFaction === 'enemy') {
+          aiFirstState = candidate;
+          break;
+        }
+      }
+      expect(aiFirstState).not.toBeNull();
+      const s0 = aiFirstState!;
+      expect(getTurnOrder(s0)).toEqual(['enemy', 'player']);
+
+      const aiRes = runAiTurn(s0);
+      expect(aiRes.state.turn).toBe(1);
+      expect(aiRes.state.activeFaction).toBe('player');
+
+      const turn2 = endTurn(aiRes.state);
+      expect(turn2.turn).toBe(2);
+      expect(turn2.activeFaction).toBe('enemy');
+      expect(turn2.timeOfDay).toBe('day');
     });
   });
 });

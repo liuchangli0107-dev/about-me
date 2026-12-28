@@ -62,7 +62,7 @@ describe('Fog of War (戰爭迷霧) core', () => {
       undefined,
       2,
       undefined,
-      { fogOfWar: true },
+      { fogOfWar: true, randomizeStart: false },
     );
     const scout = state.units.find((u) => u.faction === 'player')!;
     const beforeExploredCount = state.exploredHexes?.player?.length ?? 0;

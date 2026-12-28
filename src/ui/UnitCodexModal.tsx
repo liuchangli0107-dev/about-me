@@ -775,8 +775,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     gnoll: '均衡近戰且族長具狂暴與偵查反隱；首座升至 Lv3 的豺狼巢將覺醒唯一具名首領「豺狼王霍格」！',
     murloc: '河岸回血且具劇毒／緩速／群療；將魚人引離水域並帶聖騎／薩滿解毒。',
     kobold: '每 3 回合快生極易外溢，監工熔岩必中且掉落金幣高；建議盡早拔巢領核心。',
-    'frost-wolf': '限定雪原生成，高機動、高寒抗且霜狼王近遠皆附緩速與偵查反隱；避免以寒冰法術硬拚。',
-    troll: '限定森林生成，領土再生回血 +5 HP；食人妖勢力可先壓低血線再對一般狂戰士發動決鬥招降。',
+    'frost-wolf': '常見主題為雪原（對戰已放寬全圖隨機生成），高機動、高寒抗且霜狼王近遠皆附緩速與偵查反隱；避免以寒冰法術硬拚。',
+    troll: '常見主題為森林（對戰已放寬全圖隨機生成），領土再生回血 +5 HP；食人妖勢力可先壓低血線再對一般狂戰士發動決鬥招降。',
     ogre: '丘陵／山緣高血重擊且附緩速；食人魔與雷克薩可先壓血再對一般荒野食人魔發動決鬥招降。',
   };
 
@@ -835,8 +835,10 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             const isFrostWolf = fid === 'frost-wolf';
             const displayIcon = isFrostWolf ? '❄️' : fam.icon;
             const terrainBadge = fam.requiredTerrain?.includes('snow')
-              ? "限定 'snow' 雪原（無雪原地圖跳過）"
-              : fam.terrainPreference.join(' / ');
+              ? '常見主題：雪原（對戰已放寬全圖隨機）'
+              : fam.requiredTerrain?.includes('forest')
+                ? '常見主題：森林（對戰已放寬全圖隨機）'
+                : `${fam.terrainPreference.join(' / ')}（對戰全圖隨機）`;
             return (
               <div
                 key={fid}
@@ -865,7 +867,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                     )}
                     {isFrostWolf && (
                       <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/50 text-[10px] font-bold">
-                        ❄️ 限定雪原
+                        ❄️ 常見主題：雪原
                       </span>
                     )}
                   </div>

@@ -338,9 +338,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const animRafRef = useRef<number | null>(null);
   const animSeqRef = useRef<number>(1);
   const renderOptionsRef = useRef<HexRenderOptions | null>(null);
-  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(
-    () => gameState.units[0]?.id ?? null,
-  );
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(() => {
+    const firstActive = gameState.units.find(
+      (u) => u.faction === gameState.activeFaction && u.hp > 0,
+    );
+    return sideControl[gameState.activeFaction] === 'ai'
+      ? null
+      : (firstActive?.id ?? null);
+  });
   const [hoveredHex, setHoveredHex] = useState<OffsetCoord | null>(null);
   const [pendingCombat, setPendingCombat] = useState<PendingCombat | null>(null);
   const [recruitCastle, setRecruitCastle] = useState<OffsetCoord | null>(null);
@@ -769,7 +774,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
-      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+      sideControl[fresh.activeFaction] === 'ai'
+        ? null
+        : (fresh.units.find((u) => u.faction === fresh.activeFaction && u.hp > 0)?.id ?? null),
     );
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -811,7 +818,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
-      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+      sideControl[fresh.activeFaction] === 'ai'
+        ? null
+        : (fresh.units.find((u) => u.faction === fresh.activeFaction && u.hp > 0)?.id ?? null),
     );
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -841,7 +850,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
-      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+      sideControl[fresh.activeFaction] === 'ai'
+        ? null
+        : (fresh.units.find((u) => u.faction === fresh.activeFaction && u.hp > 0)?.id ?? null),
     );
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -868,7 +879,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
-      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+      sideControl[fresh.activeFaction] === 'ai'
+        ? null
+        : (fresh.units.find((u) => u.faction === fresh.activeFaction && u.hp > 0)?.id ?? null),
     );
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -889,7 +902,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
-      sideControl.player === 'ai' ? null : (fresh.units[0]?.id ?? null),
+      sideControl[fresh.activeFaction] === 'ai'
+        ? null
+        : (fresh.units.find((u) => u.faction === fresh.activeFaction && u.hp > 0)?.id ?? null),
     );
     setPendingCombat(null);
     setRecruitCastle(null);
@@ -1733,6 +1748,48 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
     return [fogViewerFaction];
   }, [isMultiplayer, activeRoom, user, gameState, fogViewerFaction]);
+
+  const lastFocusedMatchKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!isUnlocked || viewport.width <= 0 || viewport.height <= 0) {
+      return;
+    }
+    const localSide = viewerSides[0];
+    const matchKey = `${gameState.rngSeed}:${gameState.mapId ?? 'custom'}:${localSide}`;
+    if (lastFocusedMatchKeyRef.current === matchKey) {
+      return;
+    }
+    lastFocusedMatchKeyRef.current = matchKey;
+    const localHero = gameState.units.find(
+      (u) => u.faction === localSide && u.hp > 0,
+    );
+    let targetCoord: OffsetCoord | null = localHero ? localHero.position : null;
+    if (!targetCoord) {
+      const castleKey = Object.entries(gameState.castleOwners).find(
+        ([, owner]) => owner === localSide,
+      )?.[0];
+      if (castleKey) {
+        const [cStr, rStr] = castleKey.split(',');
+        targetCoord = { col: Number(cStr), row: Number(rStr) };
+      }
+    }
+    if (!targetCoord) return;
+    const coordToCenter = targetCoord;
+    const rafId = window.requestAnimationFrame(() => {
+      centerCameraOnCoord(coordToCenter);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    isUnlocked,
+    viewport.width,
+    viewport.height,
+    gameState.rngSeed,
+    gameState.mapId,
+    gameState.units,
+    gameState.castleOwners,
+    viewerSides,
+    centerCameraOnCoord,
+  ]);
 
   const hoveredVisibleUnit = useMemo(() => {
     if (!hoveredHex) return null;

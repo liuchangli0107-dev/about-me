@@ -7,6 +7,7 @@ import {
 import {
   createInitialSkirmishState,
   endTurn,
+  getTurnOrder,
   moveUnit,
   recruitUnit,
   getRecruitableCastleHexes,
@@ -14,10 +15,17 @@ import {
 
 describe('Save/Load serialization and validation', () => {
   it('round-trips a full mid-game state including factions, gold, villages, and recruited units', () => {
-    let state = createInitialSkirmishState(12345, undefined, {
-      player: 'night-elf',
-      enemy: 'tauren',
-    });
+    let state = createInitialSkirmishState(
+      12345,
+      undefined,
+      {
+        player: 'night-elf',
+        enemy: 'tauren',
+      },
+      2,
+      undefined,
+      { randomizeStart: false },
+    );
 
     // Recruit a Druid at blue castle & advance turn
     const castle = getRecruitableCastleHexes(state, 'player')[0];
@@ -89,5 +97,31 @@ describe('Save/Load serialization and validation', () => {
     corrupted.state.units[0].position = { col: 999, row: 999 };
     const result = parseGameSave(JSON.stringify(corrupted));
     expect(result.ok).toBe(false);
+  });
+
+  it('preserves turnOrder on round-trip and cleanly deserializes legacy saves missing turnOrder', () => {
+    const state = createInitialSkirmishState(20261228, 'twin-castles', undefined, 4);
+    expect(state.turnOrder).toHaveLength(4);
+
+    // Round-trip preserves turnOrder
+    const rawJson = serializeGameSave(state, true);
+    const roundTripped = parseGameSave(rawJson);
+    expect(roundTripped.ok).toBe(true);
+    if (roundTripped.ok) {
+      expect(roundTripped.payload.state.turnOrder).toEqual(state.turnOrder);
+      expect(getTurnOrder(roundTripped.payload.state)).toEqual(state.turnOrder);
+    }
+
+    // Legacy save without turnOrder falls back to activeSides
+    const legacyObj = JSON.parse(rawJson);
+    delete legacyObj.state.turnOrder;
+    const legacyParsed = parseGameSave(JSON.stringify(legacyObj));
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.payload.state.turnOrder).toBeUndefined();
+      expect(getTurnOrder(legacyParsed.payload.state)).toEqual(
+        legacyParsed.payload.state.activeSides,
+      );
+    }
   });
 });
