@@ -256,6 +256,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const activeRoomRef = useRef<WesnothRoomDetail | null>(null);
   const isSyncingRoomRef = useRef<boolean>(false);
   const [showGameMenu, setShowGameMenu] = useState<boolean>(false);
+  const [isDesktopDockOpen, setIsDesktopDockOpen] = useState<boolean>(true);
   const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
   const [showCoordinates, setShowCoordinates] = useState<boolean>(false);
@@ -2723,8 +2724,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     <section
       ref={sectionRef}
       id="wesnoth"
-      className="relative w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 select-none"
+      className="relative w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 select-none flex"
     >
+      {/* Main Map Stage (flex-1 so ResizeObserver & canvas coordinates auto-adjust when right sidebar docks/collapses) */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
       {/* Fullscreen Map Canvas Layer (Bottom) */}
       <div ref={containerRef} className="absolute inset-0 w-full h-full">
         <canvas
@@ -3104,6 +3107,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   <button
                     type="button"
                     onClick={() => {
+                      setDrawerTab('units');
+                      setIsDesktopDockOpen(true);
                       setShowStatsDrawer(true);
                       setShowGameMenu(false);
                     }}
@@ -4213,14 +4218,138 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           />
         )}
 
-      {/* Slide-over Drawer: Faction Units, Buildings & Battle Log */}
+        {/* Compact Re-open Pill when Desktop Dock is Collapsed (lg+) */}
+        {!isDesktopDockOpen && (
+          <button
+            type="button"
+            onClick={() => setIsDesktopDockOpen(true)}
+            title="展開我方陣營單位表"
+            aria-label="展開我方陣營單位表"
+            className="hidden lg:inline-flex items-center gap-1 absolute top-1/2 -translate-y-1/2 right-2.5 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors"
+          >
+            <span>«</span>
+            <span>📊 單位表</span>
+          </button>
+        )}
+
+        {/* Compact Floating Drawer Toggle for Narrow/Mobile Screens (< 1024px) */}
+        {!showStatsDrawer && (
+          <button
+            type="button"
+            onClick={() => setShowStatsDrawer(true)}
+            title="開啟我方陣營單位表"
+            aria-label="開啟我方陣營單位表"
+            className="lg:hidden inline-flex items-center gap-1 absolute top-1/2 -translate-y-1/2 right-2 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors"
+          >
+            <span>📊</span>
+          </button>
+        )}
+      </div>
+
+      {/* Desktop Persistent Docked Right Sidebar (lg+: default open, never closed by map click / Esc / normal actions) */}
+      {isDesktopDockOpen && (
+        <aside
+          aria-label="我方陣營單位表常駐側欄"
+          className="hidden lg:flex flex-col shrink-0 w-[348px] xl:w-[376px] h-full z-20 bg-slate-900/95 border-l border-slate-800 shadow-2xl overflow-hidden"
+        >
+          <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-800 shrink-0">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('units')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                  drawerTab === 'units'
+                    ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                📊 我方單位表
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('log')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                  drawerTab === 'log'
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                📜 紀錄 ({gameState.log.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsDesktopDockOpen(false)}
+              title="收合側欄（檢視全圖）"
+              aria-label="收合側欄"
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold"
+            >
+              收合 »
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
+            {drawerTab === 'units' ? (
+              <BattleStatsPanel
+                state={gameState}
+                selectedUnitId={selectedUnitId}
+                isAiTurn={isInteractionLocked}
+                fogView={fogView}
+                viewerSides={viewerSides}
+                recruitableCastleKeys={recruitableCastleKeys}
+                compact
+                onSelectUnit={(unitId) => {
+                  const targetUnit = gameState.units.find((u) => u.id === unitId);
+                  setSelectedUnitId(unitId);
+                  setInspectedTarget({ kind: 'unit', unitId });
+                  if (targetUnit) {
+                    centerCameraOnCoord(targetUnit.position);
+                  }
+                }}
+                onSelectBuilding={(coord) => {
+                  setSelectedUnitId(null);
+                  setSelectedBuildingCoord(coord);
+                  setInspectedTarget({ kind: 'building', coord });
+                  centerCameraOnCoord(coord);
+                }}
+                onUpgradeBuilding={handleUpgradeBuilding}
+                onOpenRecruit={(coord) => {
+                  setSelectedBuildingCoord(null);
+                  setActiveMercCamp(null);
+                  setRecruitCastle(coord);
+                }}
+                onPromoteUnit={(unitId) => {
+                  setPromotingUnitId(unitId);
+                }}
+              />
+            ) : (
+              <ul className="space-y-1.5 text-xs font-mono text-slate-300">
+                {gameState.log.map((entry, idx) => (
+                  <li
+                    key={`${idx}-${entry.slice(0, 12)}`}
+                    className={`p-2 rounded-lg border ${
+                      idx === 0
+                        ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                        : 'bg-slate-950/60 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {entry}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* Narrow/Mobile Slide-over Drawer (< 1024px): Faction Units, Buildings & Battle Log */}
       {showStatsDrawer && (
-        <div className="fixed inset-0 z-30 flex justify-end items-end sm:items-stretch bg-slate-950/45 backdrop-blur-[2px]">
+        <div className="lg:hidden fixed inset-0 z-30 flex justify-end items-end sm:items-stretch bg-slate-950/45 backdrop-blur-[2px]">
           <div
             className="flex-1 hidden sm:block"
             onClick={() => setShowStatsDrawer(false)}
           />
-          <div className="w-full sm:w-[460px] h-[72vh] sm:h-full bg-slate-900/95 border-t sm:border-t-0 sm:border-l border-slate-700 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden rounded-t-2xl sm:rounded-none">
+          <div className="w-full sm:w-[420px] h-[72vh] sm:h-full bg-slate-900/95 border-t sm:border-t-0 sm:border-l border-slate-700 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden rounded-t-2xl sm:rounded-none">
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
               <div className="flex items-center gap-1.5">
                 <button
@@ -4232,7 +4361,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  📊 陣營與單位清單
+                  📊 我方單位表
                 </button>
                 <button
                   type="button"
@@ -4263,7 +4392,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   selectedUnitId={selectedUnitId}
                   isAiTurn={isInteractionLocked}
                   fogView={fogView}
+                  viewerSides={viewerSides}
                   recruitableCastleKeys={recruitableCastleKeys}
+                  compact
                   onSelectUnit={(unitId) => {
                     const targetUnit = gameState.units.find((u) => u.id === unitId);
                     setSelectedUnitId(unitId);

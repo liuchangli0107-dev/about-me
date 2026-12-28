@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { RACES } from '../core/factions';
-import { isUnitVisibleUnderFog, type FactionFogView } from '../core/fog';
+import type { FactionFogView } from '../core/fog';
 import { hexKey, type OffsetCoord } from '../core/hex';
 import { getTerrainAt } from '../core/map';
 import type { PlayableFactionId } from '../core/pathfinding';
@@ -28,7 +28,9 @@ interface BattleStatsPanelProps {
   readonly selectedUnitId: string | null;
   readonly isAiTurn: boolean;
   readonly fogView?: FactionFogView;
+  readonly viewerSides?: readonly PlayableFactionId[];
   readonly recruitableCastleKeys?: ReadonlySet<string>;
+  readonly compact?: boolean;
   readonly onSelectUnit: (unitId: string) => void;
   readonly onSelectBuilding?: (coord: OffsetCoord) => void;
   readonly onUpgradeBuilding?: (coord: OffsetCoord) => void;
@@ -54,7 +56,9 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   selectedUnitId,
   isAiTurn,
   fogView,
+  viewerSides,
   recruitableCastleKeys,
+  compact = false,
   onSelectUnit,
   onSelectBuilding,
   onUpgradeBuilding,
@@ -93,13 +97,10 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
 
   const renderSideTable = (side: PlayableFactionId) => {
     const theme = SIDE_THEMES[side];
-    const allSideUnits = state.units.filter((u) => u.faction === side);
-    const isFogHiddenSide = Boolean(
-      fogView?.enabled && side !== fogView.viewerFaction,
+    const aliveUnits = state.units.filter(
+      (u) => u.faction === side && u.hp > 0,
     );
-    const aliveUnits = isFogHiddenSide && fogView
-      ? allSideUnits.filter((u) => isUnitVisibleUnderFog(fogView, u))
-      : allSideUnits;
+    const readyUnitsCount = aliveUnits.filter((u) => !u.hasAttacked).length;
     const fallenUnits: readonly FallenUnitRecord[] = state.fallenUnits.filter(
       (u) => u.faction === side,
     );
@@ -171,45 +172,40 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
             <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              {isFogHiddenSide ? `視野可見 ${aliveUnits.length}` : `存活 ${aliveUnits.length}`}
+              存活 {aliveUnits.length}
+              {state.activeFaction === side ? ` · 可行動 ${readyUnitsCount}` : ''}
             </span>
             <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
               陣亡 {fallenUnits.length}
             </span>
             <span className="text-amber-300">
-              {isFogHiddenSide
-                ? '🌫️ 迷霧中'
-                : `🪙 ${gold}G (${income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}${income.mercUpkeep > 0 ? ` · 傭兵-${income.mercUpkeep}` : ''})`}
+              {`🪙 ${gold}G (${income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}${income.mercUpkeep > 0 ? ` · 傭兵-${income.mercUpkeep}` : ''})`}
             </span>
-            {!isFogHiddenSide && (
-              <span className="text-slate-400">
-                {castleSummaries.length}堡({castleHexes.length}格) · {income.townCount}鎮 · {income.villageCount}村
-              </span>
-            )}
+            <span className="text-slate-400">
+              {castleSummaries.length}堡({castleHexes.length}格) · {income.townCount}鎮 · {income.villageCount}村
+            </span>
           </div>
         </div>
 
         {/* Gold Economy Bar */}
-        {!isFogHiddenSide && (
-          <div className="px-3.5 py-2 bg-amber-950/25 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-            <div className="flex items-center gap-2">
-              <span className="text-amber-300 font-bold text-xs">
-                🪙 金幣：{gold}G
-              </span>
-              <span
-                className={
-                  income.netIncome >= 0 ? 'text-emerald-300' : 'text-rose-300'
-                }
-              >
-                （每回合 {income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}G）
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400">
-              基礎 +{income.baseIncome} · 城堡 +{income.castleIncome} · 城鎮 +{income.townIncome} · 村落 +{income.villageIncome}
-              {income.mercUpkeep > 0 ? ` · 傭兵維持 -${income.mercUpkeep}` : ''}
-            </div>
+        <div className="px-3.5 py-2 bg-amber-950/25 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex items-center gap-2">
+            <span className="text-amber-300 font-bold text-xs">
+              🪙 金幣：{gold}G
+            </span>
+            <span
+              className={
+                income.netIncome >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }
+            >
+              （每回合 {income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}G）
+            </span>
           </div>
-        )}
+          <div className="text-[10px] text-slate-400">
+            基礎 +{income.baseIncome} · 城堡 +{income.castleIncome} · 城鎮 +{income.townIncome} · 村落 +{income.villageIncome}
+            {income.mercUpkeep > 0 ? ` · 傭兵維持 -${income.mercUpkeep}` : ''}
+          </div>
+        </div>
 
         {/* Owned Buildings Summary */}
         <div className="p-3 border-b border-slate-800/80">
@@ -371,23 +367,24 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
         </div>
 
         {/* Alive Units Table */}
-        <div className="p-3 border-b border-slate-800/80">
-          <div className="text-[11px] font-semibold text-emerald-300/90 mb-2 flex items-center justify-between">
-            <span>🛡️ 存活單位（{aliveUnits.length}）</span>
-            {canPickUnit && aliveUnits.length > 0 && (
+        <div className={`${compact ? 'p-2.5' : 'p-3'} border-b border-slate-800/80`}>
+          <div className="text-[11px] font-semibold text-emerald-300/90 mb-1.5 flex items-center justify-between">
+            <span>
+              🛡️ 我方存活單位（{aliveUnits.length}
+              {state.activeFaction === side ? ` · 可行動 ${readyUnitsCount}` : ''}）
+            </span>
+            {aliveUnits.length > 0 && (
               <span className="text-[10px] text-slate-400 font-normal">
-                點擊單位可直接選取
+                點擊選取定位
               </span>
             )}
           </div>
           {aliveUnits.length === 0 ? (
             <p className="text-xs text-slate-500 py-2 text-center">
-              {isFogHiddenSide
-                ? '🌫️ 目前視野內未偵測到此勢力單位'
-                : '無存活單位（全軍覆沒）'}
+              無存活單位（全軍覆沒）
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className={`overflow-x-auto ${compact ? 'max-h-[42vh] overflow-y-auto' : ''}`}>
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
                   <tr className="text-slate-400 border-b border-slate-800">
@@ -416,13 +413,11 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                     return (
                       <tr
                         key={u.id}
-                        onClick={canPickUnit ? () => onSelectUnit(u.id) : undefined}
-                        className={`transition-colors ${
+                        onClick={() => onSelectUnit(u.id)}
+                        className={`transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-amber-500/15'
-                            : canPickUnit
-                              ? 'hover:bg-slate-800/70 cursor-pointer'
-                              : ''
+                            : 'hover:bg-slate-800/70'
                         }`}
                       >
                         <td
@@ -442,6 +437,22 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                           <span className="ml-1 text-[10px] font-mono text-amber-300">
                             Lv{u.level}
                           </span>
+                          {u.isEnvoy && (
+                            <span
+                              className="ml-1 px-1 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-500/40 text-[9px]"
+                              title="潛行使者"
+                            >
+                              🕵️使者
+                            </span>
+                          )}
+                          {u.isRaidAlly && (
+                            <span
+                              className="ml-1 px-1 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40 text-[9px]"
+                              title="副本通關收編龍族盟友"
+                            >
+                              🐉盟友
+                            </span>
+                          )}
                           {u.isMercenary && (
                             <span
                               className="ml-1 px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-500/40 text-[9px]"
@@ -596,27 +607,45 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
   };
 
   const activeSides = getActiveSides(state);
-  let totalMapBuildings = 0;
-  let totalOwnedBuildings = 0;
+  const filteredViewerSides = (viewerSides ?? []).filter((s) =>
+    activeSides.includes(s),
+  );
+  const fallbackSide: PlayableFactionId =
+    fogView?.viewerFaction && activeSides.includes(fogView.viewerFaction)
+      ? fogView.viewerFaction
+      : state.activeFaction;
+  const displaySides: readonly PlayableFactionId[] =
+    filteredViewerSides.length > 0 ? filteredViewerSides : [fallbackSide];
+  const displaySideSet = new Set<PlayableFactionId>(displaySides);
+
+  const myAliveUnits = state.units.filter(
+    (u) => u.hp > 0 && u.faction !== 'creep' && displaySideSet.has(u.faction),
+  );
+  const myReadyUnits = myAliveUnits.filter(
+    (u) => u.faction === state.activeFaction && !u.hasAttacked,
+  );
+  const myFallenCount = state.fallenUnits.filter(
+    (u) => u.faction !== 'creep' && displaySideSet.has(u.faction),
+  ).length;
+  let myOwnedBuildings = 0;
   for (let col = 0; col < state.map.cols; col++) {
     for (let row = 0; row < state.map.rows; row++) {
       const coord = { col, row };
       const t = getTerrainAt(state.map, coord);
       if (!t) continue;
       if (t.id === 'castle') {
-        totalMapBuildings++;
-        if (state.castleOwners[hexKey(coord)]) totalOwnedBuildings++;
+        const owner = state.castleOwners[hexKey(coord)];
+        if (owner && displaySideSet.has(owner)) myOwnedBuildings++;
       } else if (t.id === 'town' || t.id === 'village') {
-        totalMapBuildings++;
-        if (state.villageOwners[hexKey(coord)]) totalOwnedBuildings++;
+        const owner = state.villageOwners[hexKey(coord)];
+        if (owner && displaySideSet.has(owner)) myOwnedBuildings++;
       }
     }
   }
-  const unownedBuildings = totalMapBuildings - totalOwnedBuildings;
 
   return (
-    <div className="mt-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
+    <div className={compact ? 'mt-0' : 'mt-4'}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${compact ? 'mb-2 px-2.5 py-1.5' : 'mb-2.5 px-3 py-2'} rounded-xl bg-slate-900/80 border border-slate-800`}>
         <button
           type="button"
           onClick={() => setIsExpanded((prev) => !prev)}
@@ -627,15 +656,14 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
             {isExpanded ? '▾' : '▸'}
           </span>
           <span>
-            📊 各方戰況統計（{activeSides.length}人 · 金幣 / 建築 / 存活單位 / 陣亡單位）
+            📊 我方陣營單位表（金幣 / 建築 / 存活單位 / 陣亡單位）
           </span>
           <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-normal text-slate-300">
             {isExpanded ? '收合' : '展開'}
           </span>
         </button>
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
-          {activeSides.map((side) => {
-            const hidden = Boolean(fogView?.enabled && side !== fogView.viewerFaction);
+          {displaySides.map((side) => {
             const inc = getFactionIncome(state, side);
             return (
               <span
@@ -643,20 +671,28 @@ const BattleStatsPanel: React.FC<BattleStatsPanelProps> = ({
                 className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/30 text-amber-200"
               >
                 {getSideLabel(state, side)}:{' '}
-                {hidden
-                  ? '🌫️'
-                  : `🪙${state.gold[side]}G (${inc.netIncome >= 0 ? `+${inc.netIncome}` : inc.netIncome})`}
+                {`🪙${state.gold[side]}G (${inc.netIncome >= 0 ? `+${inc.netIncome}` : inc.netIncome})`}
               </span>
             );
           })}
           <span>
-            存活 {state.units.length} · 陣亡 {state.fallenUnits.length} · 建築 {totalOwnedBuildings}/{totalMapBuildings}（無主 {unownedBuildings}）
+            存活 {myAliveUnits.length}
+            {displaySideSet.has(state.activeFaction)
+              ? ` · 可行動 ${myReadyUnits.length}`
+              : ''}
+            {' · '}陣亡 {myFallenCount} · 建築 {myOwnedBuildings} 格
           </span>
         </div>
       </div>
       {isExpanded && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {activeSides.map((side) => renderSideTable(side))}
+        <div
+          className={
+            !compact && displaySides.length > 1
+              ? 'grid grid-cols-1 lg:grid-cols-2 gap-4'
+              : 'grid grid-cols-1 gap-3'
+          }
+        >
+          {displaySides.map((side) => renderSideTable(side))}
         </div>
       )}
     </div>
