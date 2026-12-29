@@ -1131,7 +1131,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           🏰 戰場建築物、攻城佔領與間距總覽
         </h4>
         <p className="text-slate-300 leading-relaxed">
-          • <strong>攻城與佔領規則</strong>：無主或敵方建築（村落、城鎮、城堡、中立傭兵營地）皆具有建築血量（HP），須先以相鄰單位攻城將其 HP 耗盡至 <strong>0</strong> 後方可進駐佔領；佔領後自動恢復初始修復血量，並於每個己方回合開始持續自動修復建築 HP。
+          • <strong>攻城與佔領規則</strong>：<strong>初始無主村落與城鎮可直接踏入佔領</strong>（免金幣、不消耗城鎮核心）；敵方建築與無主城堡／中立傭兵營地具建築血量（HP），須先以相鄰單位攻城將 HP 耗盡至 <strong>0</strong> 後方可進駐佔領。
+          <br />• <strong>領地擴張規則</strong>：建築升級時領地範圍同步擴大（村落 R1 → 城鎮 R2；城堡 Lv1 R2 → Lv4+ 上限 R5），兩方領地交疊時依「距離較近 ＞ 建築等級較高 ＞ 既有歸屬」判定。
           <br />• <strong>戰略間距規則</strong>：全 12 張內建戰場地圖的所有建築群（城堡、城鎮、村落、傭兵營地、野怪巢穴）之間皆維持至少 <strong>12 格</strong> 距離，確保戰線推進與兵力調度空間。
           <br />• <strong>條約保護</strong>：與己方簽訂「互不侵犯條約」或「互相安保條約」之盟友建築，無法攻打或進駐佔領。
         </p>
@@ -1168,13 +1169,13 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h5 className="font-bold text-amber-300 text-sm">🏰 城堡（Castle · 最高 Lv{MAX_CASTLE_LEVEL}）</h5>
             <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900 text-amber-200">
-              開局主城 3 格三角 · 升級不擴張格數
+              初始 1 主堡 + 2 附屬 · 最高 6 附屬
             </span>
           </div>
           <p className="text-slate-300 leading-relaxed">
             • <strong>核心功能</strong>：可於空城堡格召喚種族兵種、種族英雄、血緣混血英雄、哥布朗（限哥布林勢力）、外交使者，以及<strong>花費金幣復活陣亡英雄（保留等級與吞噬技能）</strong>；亦是科多獸商隊跨城貿易與哥布林商隊委託的據點。<br />
             • <strong>等級產金</strong>：Lv1 每回合產金 <strong>+6G</strong>，之後每升 1 級 <strong>+2G</strong>（Lv7 達 <strong>+18G／回合</strong>）。<br />
-            • <strong>升級成長（不擴張格數）</strong>：升級花費為 <strong>22 + (Lv - 1) × 10 G</strong>（最高 Lv{MAX_CASTLE_LEVEL}），升級不再新增額外城堡格，而是大幅提升每回合產金、城堡最大 HP 與每回合建築自動回血量。<br />
+            • <strong>升級成長（附屬與領地擴張）</strong>：升級花費為 <strong>22 + (Lv - 1) × 10 G</strong>（最高 Lv{MAX_CASTLE_LEVEL}），每升 1 級以主堡為中心增加 <strong>1 個附屬建築（上限 6 個，Lv5 達滿）</strong>、領地半徑 <strong>+1（R2 → R5 封頂）</strong>，並同步提升產金、城堡最大 HP 與自動回血量。<br />
             • <strong>駐軍回血／視野</strong>：回合開始單位回血 +8 HP、提供 3 格視野。
           </p>
         </div>
@@ -1225,7 +1226,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
           <h4 className="font-bold text-emerald-300">🏰 建築經濟、Lv9 升級與 Lv99 英雄</h4>
           <p className="text-slate-300 leading-relaxed">
-            • <strong>三級建築與收入</strong>：村落（1 格 +2G）→ {VILLAGE_TO_TOWN_COST}G 原地升城鎮（1 格 +3G）→ {TOWN_TO_CASTLE_COST}G 原地升城堡（Lv1 +6G、每升 1 級 +2G，最高 Lv{MAX_CASTLE_LEVEL}，不擴張格數並提升最大血量與回血）；無主建築須先攻城耗盡 HP 方可佔領，全地圖建築群間距至少 12 格（詳見「🏰 建築物」分頁）。
+            • <strong>三級建築與收入</strong>：村落（1 格 +2G · 領地 R1）→ {VILLAGE_TO_TOWN_COST}G 升城鎮（1 格 +3G · 領地 R2）→ {TOWN_TO_CASTLE_COST}G 升城堡（Lv1 +6G · 領地 R2；每升 1 級 +2G、附屬 +1 格上限 6 格、領地 +1 最高 R5，最高 Lv{MAX_CASTLE_LEVEL}）；<strong>初始無主村落／城鎮可直接踏入佔領</strong>，敵方建築與無主城堡／傭兵營仍須先攻破 HP（詳見「🏰 建築物」分頁）。
+            <br />• <strong>人口規則</strong>：英雄本體與一般兵種共用等級人口（Lv1–3 佔 1、Lv4–6 佔 2、Lv7+ 佔 3）；雷克薩分身動物夥伴與潛行使者維持佔 <strong>0 人口</strong>。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
             <br />• <strong>種族、混血與轉生英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆有專屬種族英雄；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>；《Re:Monster》轉生英雄「<strong>哥布朗</strong>」<strong>限哥布林勢力召喚</strong>並具【吞噬】擊殺永久習技。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
           </p>

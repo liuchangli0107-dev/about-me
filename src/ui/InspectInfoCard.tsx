@@ -41,8 +41,10 @@ import {
   LAIR_SPAWN_INTERVAL,
   MAJOR_RAID_CLEAR_GOLD,
   MAJOR_RAID_PARTICIPATION_GOLD,
+  MAX_CASTLE_ANNEX_COUNT,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
+  getBuildingTerritoryRadius,
   MERCENARY_BRANCHES,
   MERC_CAMP_SPAWN_INTERVAL,
   MINI_RAID_CLEAR_GOLD,
@@ -1055,7 +1057,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
           <div className="space-y-1.5 text-[11px] text-slate-300">
             {isOwnedByActive && (
               <div className="px-2.5 py-1.5 rounded-lg bg-sky-950/50 border border-sky-500/35 text-sky-100">
-                🏰 己方主城：可於空城格召喚種族兵種、Lv99 英雄與獨立混血英雄；最高可升級至 Lv{MAX_CASTLE_LEVEL}（不擴張格數，每升 1 級金幣 +{GOLD_PER_CASTLE_LEVEL}G、血量上限 +15、回血 +3/回合，目前 +{getCastleGoldIncome(castleInfo?.level ?? 1)}G/回合）。
+                🏰 己方主城（附屬 {Math.max(0, (castleInfo?.cluster.length ?? 1) - 1)}/{MAX_CASTLE_ANNEX_COUNT} 格 · 領地 R{getBuildingTerritoryRadius('castle', castleInfo?.level ?? 1)}）：可於空城格召喚兵種與英雄；最高升至 Lv{MAX_CASTLE_LEVEL}（每升 1 級附屬 +1 格上限 {MAX_CASTLE_ANNEX_COUNT}、領地 +1 最高 R5、金幣 +{GOLD_PER_CASTLE_LEVEL}G、血量 +15、回血 +3/回合，目前 +{getCastleGoldIncome(castleInfo?.level ?? 1)}G/回合）。
               </div>
             )}
             {friendliness !== null && ownerRace && (
@@ -1102,15 +1104,15 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
 
         {terrain.id === 'village' && (
           <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
-            🏡 村落提供每回合 +{GOLD_PER_VILLAGE}G 收入與進駐單位 +{terrain.healAmount} HP 回血解毒；佔領後可花費{' '}
-            <strong className="text-amber-300 font-mono">{VILLAGE_TO_TOWN_COST}G</strong> 升級為 2 格「城鎮」。
+            🏡 村落（領地 R{getBuildingTerritoryRadius('village', 1)}）提供每回合 +{GOLD_PER_VILLAGE}G 收入與進駐單位 +{terrain.healAmount} HP 回血解毒；無主時可直接踏入佔領，佔領後可花費{' '}
+            <strong className="text-amber-300 font-mono">{VILLAGE_TO_TOWN_COST}G</strong> 升級為「城鎮（領地 R{getBuildingTerritoryRadius('town', 1)}）」。
           </div>
         )}
 
         {terrain.id === 'town' && (
           <div className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
-            🏘️ 城鎮提供每回合 +{GOLD_PER_TOWN}G 收入與 +{terrain.healAmount} HP 回血解毒；佔領後可花費{' '}
-            <strong className="text-amber-300 font-mono">{TOWN_TO_CASTLE_COST}G</strong> 升級為 3 格三角形「城堡」。
+            🏘️ 城鎮（領地 R{getBuildingTerritoryRadius('town', 1)}）提供每回合 +{GOLD_PER_TOWN}G 收入與 +{terrain.healAmount} HP 回血解毒；無主時可直接踏入佔領，佔領後可花費{' '}
+            <strong className="text-amber-300 font-mono">{TOWN_TO_CASTLE_COST}G</strong> 升級為「城堡 Lv1（領地 R{getBuildingTerritoryRadius('castle', 1)}）」。
           </div>
         )}
 

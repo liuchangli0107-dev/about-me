@@ -57,6 +57,7 @@ import {
   HORDE_GOBLIN_CASTLE_CARAVAN_COST,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
+  INITIAL_CASTLE_ANNEX_COUNT,
   INITIAL_GOLD,
   LAIR_INITIAL_TERRITORY_RADIUS,
   LAIR_SPAWN_INTERVAL,
@@ -64,6 +65,7 @@ import {
   LEVEL_UP_HP_BONUS,
   MAJOR_RAID_CLEAR_GOLD,
   MAJOR_RAID_PARTICIPATION_GOLD,
+  MAX_CASTLE_ANNEX_COUNT,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
   MAX_HERO_LEVEL,
@@ -93,6 +95,9 @@ import {
   buildVillageWithTownCore,
   calcWildKillReward,
   clearWildNest,
+  computeBuildingTerritoryMap,
+  getBuildingTerritoryHexes,
+  getBuildingTerritoryRadius,
   getGlobalWildCap,
   getMaxWildNestsForMap,
   getNestKinAffinity,
@@ -1084,39 +1089,60 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 1 });
     const villageCoord = { col: 1, row: 0 };
 
-    let state = makeTestState({
+    const state = makeTestState({
       map,
       units: [warrior, enemy],
       buildingHp: buildInitialBuildingHp(map),
       timeOfDay: 'dawn',
     });
 
-    // Unowned village starts at 30 HP and blocks entry
+    // Unowned village can be directly captured without siege (keeps full 30 HP)
     expect(getBuildingHp(state, villageCoord)).toBe(30);
-    expect(isSiegeableBuilding(state, villageCoord)).toBe(true);
-    expect(moveUnit(state, 'p1', villageCoord).moved).toBe(false);
+    expect(isSiegeableBuilding(state, villageCoord)).toBe(false);
+    const directCapture = moveUnit(state, 'p1', villageCoord);
+    expect(directCapture.moved).toBe(true);
+    expect(directCapture.capturedVillage).toBe(true);
+    expect(directCapture.state.villageOwners[hexKey(villageCoord)]).toBe('player');
+    expect(getBuildingHp(directCapture.state, villageCoord)).toBe(30);
 
-    // Siege attack 1: warrior (7x3 = 21 dmg with guaranteed hits) lowers village HP from 30 -> 9
-    const siege1 = attackBuilding(state, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
+    // Enemy-owned village still blocks entry until building HP is depleted to 0 via attackBuilding
+    let enemyVillageState = makeTestState({
+      map,
+      units: [warrior, enemy],
+      villageOwners: { [hexKey(villageCoord)]: 'enemy' },
+      buildingHp: buildInitialBuildingHp(map),
+      timeOfDay: 'dawn',
+    });
+    expect(isSiegeableBuilding(enemyVillageState, villageCoord)).toBe(true);
+    expect(moveUnit(enemyVillageState, 'p1', villageCoord).moved).toBe(false);
+
+    // Siege attack 1: warrior (7x3 = 21 dmg with guaranteed hits) lowers enemy village HP from 30 -> 9
+    const siege1 = attackBuilding(enemyVillageState, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
     expect(siege1.attacked).toBe(true);
     expect(siege1.damageDealt).toBe(21);
     expect(siege1.remainingHp).toBe(9);
     expect(siege1.breached).toBe(false);
-    state = endTurn(endTurn(siege1.state));
+    enemyVillageState = endTurn(endTurn(siege1.state));
 
     // Still 9 HP -> still cannot enter
-    expect(moveUnit(state, 'p1', villageCoord).moved).toBe(false);
+    expect(moveUnit(enemyVillageState, 'p1', villageCoord).moved).toBe(false);
 
     // Siege attack 2: breaches remaining 9 HP -> 0 HP!
-    const siege2 = attackBuilding(state, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
+    const siege2 = attackBuilding(enemyVillageState, 'p1', villageCoord, 'greatsword', createFixedRng([0.1]));
     expect(siege2.attacked).toBe(true);
     expect(siege2.remainingHp).toBe(0);
     expect(siege2.breached).toBe(true);
     expect(isSiegeableBuilding(siege2.state, villageCoord)).toBe(false);
-    state = endTurn(endTurn(siege2.state));
+    // Reset p1's action on the same turn (before enemy's turn regenerates the breached village) and march in
+    const readyToCapture: GameState = {
+      ...siege2.state,
+      units: siege2.state.units.map((u) =>
+        u.id === 'p1' ? { ...u, hasAttacked: false, hasMoved: false, movesLeft: u.maxMoves } : u,
+      ),
+    };
 
-    // Now warrior can march onto the breached village, capture it, and start gradual HP recovery (+4/turn)
-    const capture = moveUnit(state, 'p1', villageCoord);
+    // Now warrior can march onto the breached enemy village, capture it, and start gradual HP recovery (+4/turn)
+    const capture = moveUnit(readyToCapture, 'p1', villageCoord);
     expect(capture.moved).toBe(true);
     expect(capture.capturedVillage).toBe(true);
     expect(capture.state.villageOwners[hexKey(villageCoord)]).toBe('player');
@@ -1171,7 +1197,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(upg2.state.villageOwners[hexKey(villageCoord)]).toBeUndefined();
     expect(upg2.state.gold.player).toBe(500 - VILLAGE_TO_TOWN_COST - TOWN_TO_CASTLE_COST);
 
-    // 2. Castle Lv1 (3 hexes) -> Lv7: stays 3 hexes (NO expansion), HP max & regen increase per level!
+    // 2. Castle Lv1 (1 keep + 2 annexes = 3 hexes) -> Lv5 (1 keep + 6 annexes = 7 hexes) -> Lv7 (capped at 7 hexes)
     let castleState = createInitialSkirmishState(303, 'classic-river');
     castleState = {
       ...castleState,
@@ -1183,7 +1209,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     const classicKeepStart = { col: pCol, row: pRow };
 
     const initialCluster = getOwnedCastleCluster(castleState, classicKeepStart, 'player');
-    expect(initialCluster).toHaveLength(3);
+    expect(initialCluster).toHaveLength(1 + INITIAL_CASTLE_ANNEX_COUNT);
 
     for (let lv = 1; lv < MAX_CASTLE_LEVEL; lv++) {
       const goldBefore = castleState.gold.player;
@@ -1193,11 +1219,15 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       const res = upgradeBuilding(castleState, classicKeepStart);
       expect(res.upgraded).toBe(true);
       expect(res.nextLevel).toBe(lv + 1);
-      expect(res.expandedCoord).toBeUndefined();
       expect(res.state.gold.player).toBe(goldBefore - expectedCost);
       castleState = res.state;
-      // Castle stays 3 hexes (no expansion), while max HP and per-turn regen strictly increase
-      expect(getOwnedCastleCluster(castleState, classicKeepStart, 'player')).toHaveLength(3);
+      const expectedTotalHexes = 1 + Math.min(MAX_CASTLE_ANNEX_COUNT, INITIAL_CASTLE_ANNEX_COUNT + lv);
+      if (lv + 1 <= 5) {
+        expect(res.expandedCoord).toBeDefined();
+      } else {
+        expect(res.expandedCoord).toBeUndefined();
+      }
+      expect(getOwnedCastleCluster(castleState, classicKeepStart, 'player')).toHaveLength(expectedTotalHexes);
       expect(getBuildingMaxHpAt(castleState, classicKeepStart)).toBeGreaterThan(maxHpBefore);
       expect(getBuildingRegenAt(castleState, classicKeepStart)).toBeGreaterThan(regenBefore);
     }
@@ -3473,16 +3503,20 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(getSidePopulationCap(lv3State, 'enemy')).toBe(10);
     });
 
-    it('computes unit population cost: 1 for Lv1-3, 2 for Lv4-6, 3 for Lv7+, and 0 for heroes/companions', () => {
+    it('computes unit population cost: 1 for Lv1-3, 2 for Lv4-6, 3 for Lv7+ (heroes included), and 0 for Rexxar companions/envoys', () => {
       expect(getUnitPopulationCost({ level: 1 })).toBe(1);
       expect(getUnitPopulationCost({ level: 3 })).toBe(1);
       expect(getUnitPopulationCost({ level: 4 })).toBe(2);
       expect(getUnitPopulationCost({ level: 6 })).toBe(2);
       expect(getUnitPopulationCost({ level: 7 })).toBe(3);
       expect(getUnitPopulationCost({ level: 10 })).toBe(3);
-      expect(getUnitPopulationCost({ level: 10, isHero: true })).toBe(0);
-      expect(getUnitPopulationCost({ level: 5, isHybridHero: true })).toBe(0);
+      expect(getUnitPopulationCost({ level: 1, isHero: true })).toBe(1);
+      expect(getUnitPopulationCost({ level: 10, isHero: true })).toBe(3);
+      expect(getUnitPopulationCost({ level: 5, isHybridHero: true })).toBe(2);
       expect(getUnitPopulationCost({ level: 5, summonerId: 'p-rexxar' })).toBe(0);
+      expect(getUnitPopulationCost({ level: 2, typeId: 'rexxar-misha' })).toBe(0);
+      expect(getUnitPopulationCost({ level: 2, typeId: 'rexxar-huffer' })).toBe(0);
+      expect(getUnitPopulationCost({ level: 2, typeId: 'rexxar-leokk' })).toBe(0);
       expect(getUnitPopulationCost({ level: 1, isEnvoy: true })).toBe(0);
     });
 
@@ -3602,7 +3636,9 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         expect(sideUnits).toHaveLength(1);
         expect(sideUnits[0].isHero).toBe(true);
         expect(sideUnits[0].typeId).toBe(FACTION_PRESETS[state.factions[side]].heroId);
-        expect(getSidePopulationUsed(state, side)).toBe(0);
+        // 英雄本體計入人口上限（開局 Lv1 英雄佔 1 / 6 人口）
+        expect(getSidePopulationUsed(state, side)).toBe(1);
+        expect(getSidePopulationCap(state, side)).toBe(6);
         expect(getRecruitableCastleHexes(state, side).length).toBeGreaterThan(0);
       }
 
@@ -4966,6 +5002,262 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(turn2.turn).toBe(2);
       expect(turn2.activeFaction).toBe('enemy');
       expect(turn2.timeOfDay).toBe('day');
+    });
+  });
+
+  describe('Five Core Rule Updates (無主直佔、英雄人口、城堡附屬擴張、建築領地擴大)', () => {
+    it('allows direct capture of unowned villages and towns (0 gold, 0 town cores, immediate pop/income/territory update, AI prioritizes)', () => {
+      const map = createMapFromAscii([
+        'CGGVGGT',
+        'GGGGGGG',
+        'GGGGGGC',
+      ]);
+      const p1 = createGameUnit('p1', 'warrior', 'player', { col: 2, row: 0 });
+      const e1 = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 0 }, { race: 'orc' });
+      const state = makeTestState({
+        map,
+        units: [p1, e1],
+        castleOwners: { '0,0': 'player', '6,2': 'enemy' },
+        buildingHp: buildInitialBuildingHp(map),
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        townCores: { player: 0, enemy: 0 },
+      });
+
+      const villageCoord = { col: 3, row: 0 };
+      const townCoord = { col: 6, row: 0 };
+      expect(isSiegeableBuilding(state, villageCoord, 'player')).toBe(false);
+      expect(isSiegeableBuilding(state, townCoord, 'enemy')).toBe(false);
+
+      // Player directly captures unowned village without spending gold or town cores
+      const capCapBefore = getSidePopulationCap(state, 'player');
+      const incBefore = getFactionIncome(state, 'player').netIncome;
+      const capVillage = moveUnit(state, 'p1', villageCoord);
+      expect(capVillage.moved).toBe(true);
+      expect(capVillage.capturedVillage).toBe(true);
+      expect(capVillage.state.villageOwners[hexKey(villageCoord)]).toBe('player');
+      expect(capVillage.state.gold.player).toBe(100);
+      expect(capVillage.state.townCores?.player ?? 0).toBe(0);
+      expect(getSidePopulationCap(capVillage.state, 'player')).toBe(capCapBefore + 2);
+      expect(getFactionIncome(capVillage.state, 'player').netIncome).toBe(incBefore + GOLD_PER_VILLAGE);
+      expect(computeBuildingTerritoryMap(capVillage.state)[hexKey(villageCoord)]?.owner).toBe('player');
+
+      // Enemy AI prioritizes directly capturing the adjacent unowned town
+      const aiTurnState: GameState = {
+        ...capVillage.state,
+        activeFaction: 'enemy',
+      };
+      const aiChoice = chooseBestUnitAction(aiTurnState, 'e1');
+      expect(aiChoice?.kind).toBe('move');
+      expect(aiChoice?.moveTo).toEqual(townCoord);
+      const capTown = moveUnit(aiTurnState, 'e1', townCoord);
+      expect(capTown.moved).toBe(true);
+      expect(capTown.capturedVillage).toBe(true);
+      expect(capTown.state.villageOwners[hexKey(townCoord)]).toBe('enemy');
+      expect(capTown.state.gold.enemy).toBe(100);
+      expect(capTown.state.townCores?.enemy ?? 0).toBe(0);
+      expect(getSidePopulationCap(capTown.state, 'enemy')).toBe(10); // Castle 6 + Town 4
+    });
+
+    it('counts heroes toward population (Lv1-3=1, Lv4-6=2, Lv7+=3) while Rexxar animal companions cost 0 before/after split & recall', () => {
+      const map = createMapFromAscii([
+        'CGGGG',
+        'GGGGG',
+        'GGGGC',
+      ]);
+      const rexxar = createGameUnit('p-rexxar', 'hero-hybrid-rexxar', 'player', { col: 2, row: 1 }, { level: 4 });
+      const eHero = createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 4, row: 2 }, { level: 7 });
+      const state = makeTestState({
+        map,
+        units: [rexxar, eHero],
+        castleOwners: { '0,0': 'player', '4,2': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+      });
+
+      // Lv4 Rexxar = 2 pop; Lv7 Enemy Hero = 3 pop
+      expect(getSidePopulationUsed(state, 'player')).toBe(2);
+      expect(getSidePopulationUsed(state, 'enemy')).toBe(3);
+
+      // Split Rexxar companions (Misha, Huffer, Leokk) -> all 3 companions cost 0 pop!
+      const splitRes = splitRexxarCompanions(state, 'p-rexxar');
+      expect(splitRes.spawnedUnits.length).toBeGreaterThan(0);
+      expect(getSidePopulationUsed(splitRes.state, 'player')).toBe(2);
+      for (const comp of splitRes.spawnedUnits) {
+        expect(getUnitPopulationCost(comp)).toBe(0);
+      }
+
+      // Recall companions -> total pop stays 2 (no double deduction or drift)
+      const nextTurnState = endTurn(endTurn(splitRes.state));
+      const recalledState = recallRexxarCompanions(nextTurnState, 'p-rexxar');
+      expect(recalledState.units.some((u) => u.summonerId === 'p-rexxar')).toBe(false);
+      expect(getSidePopulationUsed(recalledState, 'player')).toBe(2);
+    });
+
+    it('normalizes starting castles to 1 keep + 2 annexes across maps, expands +1/level up to 6 annexes (capped at Lv6-7), does not double-count pop/income, and persists via save/load', () => {
+      const mapsToCheck = ['twin-castles', 'northrend-tundra', 'azeroth-grand-war'] as const;
+      for (const mapId of mapsToCheck) {
+        const st = createInitialSkirmishState(777, mapId, undefined, 2);
+        for (const side of st.activeSides!) {
+          const ownedKeys = Object.entries(st.castleOwners)
+            .filter(([, o]) => o === side)
+            .map(([k]) => k);
+          expect(ownedKeys).toHaveLength(1 + INITIAL_CASTLE_ANNEX_COUNT);
+          const keepKeys = ownedKeys.filter((k) => st.castleLevels?.[k] !== undefined);
+          expect(keepKeys).toHaveLength(1);
+          expect(st.castleLevels?.[keepKeys[0]]).toBe(1);
+          expect(getSidePopulationCap(st, side)).toBe(6);
+        }
+      }
+
+      // Upgrade Lv1 -> Lv7 on twin-castles and verify annex count, pop cap, income, and save/load persistence
+      let st = createInitialSkirmishState(888, 'twin-castles', undefined, 2);
+      st = { ...st, activeFaction: 'player', gold: createGoldMap({ player: 1000 }) };
+      const playerKeepKey = Object.entries(st.castleOwners).find(
+        ([k, o]) => o === 'player' && st.castleLevels?.[k] !== undefined,
+      )![0];
+      const [kCol, kRow] = playerKeepKey.split(',').map(Number);
+      const keepCoord = { col: kCol, row: kRow };
+
+      const expectedAnnexByLevel: Record<number, number> = {
+        1: 2,
+        2: 3,
+        3: 4,
+        4: 5,
+        5: 6,
+        6: 6,
+        7: 6,
+      };
+      expect(getOwnedCastleCluster(st, keepCoord, 'player').length - 1).toBe(expectedAnnexByLevel[1]);
+
+      for (let targetLv = 2; targetLv <= 7; targetLv++) {
+        const up = upgradeBuilding(st, keepCoord);
+        expect(up.upgraded).toBe(true);
+        st = up.state;
+        const cluster = getOwnedCastleCluster(st, keepCoord, 'player');
+        expect(cluster.length - 1).toBe(expectedAnnexByLevel[targetLv]);
+        // Population cap & income depend strictly on castle level, never double-counted by annex count
+        expect(getSidePopulationCap(st, 'player')).toBe(6 + (targetLv - 1) * 4);
+        expect(getFactionIncome(st, 'player').castleCount).toBe(1);
+      }
+
+      // Save & load preserves all 7 castle hexes (1 keep + 6 annexes) and Lv7
+      const json = serializeGameSave(st, { player: 'manual', enemy: 'ai' });
+      const parsed = parseGameSave(json);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        const loadedCluster = getOwnedCastleCluster(parsed.payload.state, keepCoord, 'player');
+        expect(loadedCluster).toHaveLength(1 + MAX_CASTLE_ANNEX_COUNT);
+        expect(getCastleKeepAndLevel(parsed.payload.state, keepCoord, 'player')?.level).toBe(7);
+      }
+    });
+
+    it('expands building territory radius on upgrade with cap, enforces overlap priority, updates on capture, and never overwrites enemy buildings or wild nest cores', () => {
+      // Check radius progression table
+      expect(getBuildingTerritoryRadius('village', 1)).toBe(1);
+      expect(getBuildingTerritoryRadius('village', 2)).toBe(2);
+      expect(getBuildingTerritoryRadius('village', 4)).toBe(3);
+      expect(getBuildingTerritoryRadius('town', 1)).toBe(2);
+      expect(getBuildingTerritoryRadius('town', 3)).toBe(4);
+      expect(getBuildingTerritoryRadius('castle', 1)).toBe(2);
+      expect(getBuildingTerritoryRadius('castle', 2)).toBe(3);
+      expect(getBuildingTerritoryRadius('castle', 3)).toBe(4);
+      expect(getBuildingTerritoryRadius('castle', 4)).toBe(5);
+      expect(getBuildingTerritoryRadius('castle', 6)).toBe(5);
+
+      const map = createMapFromAscii([
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGCGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+      ]);
+      const keepCoord = { col: 6, row: 5 };
+      const nestCenter = { col: 8, row: 5 }; // distance 2 from keep (inside castle territory radius)
+      const activeNest: WildNest = {
+        id: 'nest-test-1',
+        family: 'lion',
+        center: nestCenter,
+        level: 1,
+        nextUpgradeTurn: 8,
+        nextSpawnTurn: 6,
+        alive: true,
+      };
+      let st = makeTestState({
+        map,
+        castleOwners: { [hexKey(keepCoord)]: 'player' },
+        castleLevels: { [hexKey(keepCoord)]: 1 },
+        nests: [activeNest],
+        gold: createGoldMap({ player: 1000 }),
+        units: [
+          createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 }),
+          createGameUnit('e1', 'warrior', 'enemy', { col: 12, row: 10 }),
+        ],
+      });
+
+      const countLv1 = getBuildingTerritoryHexes(st, keepCoord).length;
+      // Wild nest core is never overwritten by castle territory
+      expect(computeBuildingTerritoryMap(st)[hexKey(nestCenter)]).toBeUndefined();
+
+      st = upgradeBuilding(st, keepCoord).state; // Lv2 -> R3
+      const countLv2 = getBuildingTerritoryHexes(st, keepCoord).length;
+      expect(countLv2).toBeGreaterThan(countLv1);
+
+      st = upgradeBuilding(st, keepCoord).state; // Lv3 -> R4
+      const countLv3 = getBuildingTerritoryHexes(st, keepCoord).length;
+      expect(countLv3).toBeGreaterThan(countLv2);
+
+      st = upgradeBuilding(st, keepCoord).state; // Lv4 -> R5 (cap)
+      const countLv4 = getBuildingTerritoryHexes(st, keepCoord).length;
+      expect(countLv4).toBeGreaterThan(countLv3);
+
+      st = upgradeBuilding(st, keepCoord).state; // Lv5 -> R5 (capped)
+      const countLv5 = getBuildingTerritoryHexes(st, keepCoord).length;
+      expect(countLv5).toBe(countLv4);
+
+      st = upgradeBuilding(st, keepCoord).state; // Lv6 -> R5 (capped)
+      expect(getBuildingTerritoryHexes(st, keepCoord).length).toBe(countLv4);
+      expect(computeBuildingTerritoryMap(st)[hexKey(nestCenter)]).toBeUndefined();
+
+      // Overlap priority: closer wins; at equal distance, higher level wins; enemy building hex itself is never overwritten
+      const overlapMap = createMapFromAscii([
+        'GGGGGGGGGGG',
+        'GGVGGGGGGVG',
+        'GGGGGGGGGGG',
+      ]);
+      // Player town at (2,1) (R2, level 2) vs Enemy village at (6,1) (R1, level 1) -> midpoint (4,1) is dist 2 from player & dist 2 from enemy (outside enemy R1)
+      // Put Enemy village at (4,1) (dist 2 from player town at (2,1)):
+      // - (3,1) is dist 1 from both -> player town (level 2) beats enemy village (level 1)!
+      // - (4,1) is enemy village itself -> NEVER overwritten by player territory!
+      const overlapMap2 = createMapFromAscii([
+        'GGGGGGG',
+        'GGTGVGG',
+        'GGGGGGG',
+      ]);
+      const overlapState = makeTestState({
+        map: overlapMap2,
+        villageOwners: { '2,1': 'player', '4,1': 'enemy' },
+        units: [
+          createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 }),
+          createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 2 }),
+        ],
+      });
+      const claims = computeBuildingTerritoryMap(overlapState);
+      expect(claims['3,1']?.owner).toBe('player'); // equal dist 1, Town Lv2 > Village Lv1
+      expect(claims['4,1']?.owner).toBe('enemy'); // enemy building hex stays enemy
+
+      // Ownership transfer immediately transfers territory to new owner
+      const transferredState: GameState = {
+        ...overlapState,
+        villageOwners: { '2,1': 'enemy', '4,1': 'enemy' },
+      };
+      expect(computeBuildingTerritoryMap(transferredState)['2,1']?.owner).toBe('enemy');
+      expect(computeBuildingTerritoryMap(transferredState)['1,1']?.owner).toBe('enemy');
+      expect(overlapMap.cols).toBe(11);
     });
   });
 });

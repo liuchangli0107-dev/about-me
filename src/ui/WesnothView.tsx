@@ -3297,7 +3297,15 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             </button>
 
             {gameState.turn === 1 &&
-              activePopUsed === 0 &&
+              !gameState.units.some(
+                (u) =>
+                  u.faction === gameState.activeFaction &&
+                  u.hp > 0 &&
+                  !u.isHero &&
+                  !u.isHybridHero &&
+                  !u.isEnvoy &&
+                  !u.summonerId,
+              ) &&
               !isAiTurn &&
               gameState.winner === null && (
                 <div className="px-3 py-1.5 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-center gap-2 text-[11px] text-sky-100">

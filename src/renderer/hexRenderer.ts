@@ -20,6 +20,7 @@ import {
   MERCENARY_BRANCHES,
   MERC_BRANCH_SHORT_LABELS,
   WILD_FAMILY_DEFS,
+  computeBuildingTerritoryMap,
   getNestTerritory,
   type ActiveWildFamilyId,
   type GameState,
@@ -1008,13 +1009,16 @@ export function renderHexGrid(
     { readonly fill: string; readonly stroke: string; readonly pillBg: string }
   >();
   const wildNestByCenterKey = new Map<string, WildNest>();
+  const pseudoState = {
+    map,
+    castleOwners: (castleOwners ?? {}) as Readonly<Record<string, never>>,
+    castleLevels: castleLevels as Readonly<Record<string, number>> | undefined,
+    villageOwners: villageOwners as Readonly<Record<string, never>>,
+    mercCampOwners: mercCampOwners as Readonly<Record<string, never>> | undefined,
+    nests: nests ?? [],
+  } as unknown as GameState;
+  const buildingTerritoryMap = computeBuildingTerritoryMap(pseudoState);
   if (nests && nests.length > 0) {
-    const pseudoState = {
-      map,
-      castleOwners: (castleOwners ?? {}) as Readonly<Record<string, never>>,
-      villageOwners: villageOwners as Readonly<Record<string, never>>,
-      mercCampOwners: mercCampOwners as Readonly<Record<string, never>> | undefined,
-    } as unknown as GameState;
     for (const nest of nests) {
       if (!nest.alive) continue;
       wildNestByCenterKey.set(hexKey(nest.center), nest);
@@ -1115,6 +1119,23 @@ export function renderHexGrid(
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
+      } else {
+        const buildingClaim = buildingTerritoryMap[key];
+        if (buildingClaim) {
+          const fc = FACTION_COLORS[buildingClaim.owner];
+          ctx.save();
+          ctx.globalAlpha = 0.08;
+          ctx.fillStyle = fc.flag;
+          ctx.fill();
+          traceHexPath(ctx, center.x, center.y, hexSize - 1.5);
+          ctx.globalAlpha = 0.28;
+          ctx.strokeStyle = fc.flag;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
       }
 
       if (
