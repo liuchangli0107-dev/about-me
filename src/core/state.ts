@@ -37,12 +37,14 @@ import {
   FACTION_PRESETS,
   RACES,
   adjustRacialFriendliness,
+  getFactionHeroIds,
   getFactionPreset,
   getFriendlinessStatusLabel,
   getRaceFavoredTerrains,
   getRacialFriendliness,
   getSwornEnemyRaces,
   getUnitMoveCost,
+  type FactionPresetDef,
   getUnitTerrainDefense,
   isIrreconcilableFeud,
   type FactionPresetId,
@@ -54,7 +56,9 @@ import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '
 import {
   CASTLE_HP_PER_LEVEL,
   DEFAULT_MAP_PRESET_ID,
+  MAP_PRESETS,
   createMapFromPreset,
+  getBeastTideWaveInfo,
   getBuildingMaxHp,
   getBuildingRegenPerTurn,
   getMapMaxPlayers,
@@ -134,6 +138,8 @@ export interface GameUnit extends CombatUnit {
   readonly hasMoved: boolean;
   readonly isHero?: boolean;
   readonly isHybridHero?: boolean;
+  readonly isStartingLord?: boolean;
+  readonly lordBaseTypeId?: string;
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
@@ -152,6 +158,7 @@ export interface GameUnit extends CombatUnit {
   readonly poisoned?: boolean;
   readonly slowed?: boolean;
   readonly stackedSkills?: readonly string[];
+  readonly awakenedSkillIds?: readonly OgreUpgradeSkillId[];
   readonly homeLair?: OffsetCoord;
   readonly homeMercCamp?: OffsetCoord;
   readonly nestId?: string;
@@ -168,14 +175,16 @@ export interface GameUnit extends CombatUnit {
   readonly companionCooldowns?: Readonly<Partial<Record<string, number>>>;
 }
 
+export type OgreUpgradeSkillId =
+  | 'warrior-berserk'
+  | 'warrior-leadership'
+  | 'mage-frostbolt'
+  | 'mage-pyroblast'
+  | 'priest-holy-heal'
+  | 'priest-shadow-drain';
+
 export interface OgreUpgradeSkillDef {
-  readonly id:
-    | 'warrior-berserk'
-    | 'warrior-leadership'
-    | 'mage-frostbolt'
-    | 'mage-pyroblast'
-    | 'priest-holy-heal'
-    | 'priest-shadow-drain';
+  readonly id: OgreUpgradeSkillId;
   readonly classLabel: '戰士' | '法師' | '牧師';
   readonly name: string;
   readonly description: string;
@@ -253,6 +262,8 @@ export interface UnitTemplate {
   readonly race: RaceId;
   readonly isHero?: boolean;
   readonly isHybridHero?: boolean;
+  readonly isStartingLord?: boolean;
+  readonly lordBaseTypeId?: string;
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
@@ -374,6 +385,9 @@ export interface PrisonerUnitSnapshot {
   readonly maxMoves: number;
   readonly alignment: Alignment;
   readonly isHero?: boolean;
+  readonly isHybridHero?: boolean;
+  readonly isStartingLord?: boolean;
+  readonly lordBaseTypeId?: string;
   readonly isMercenary?: boolean;
   readonly flying?: boolean;
   readonly abilities?: readonly UnitAbility[];
@@ -414,6 +428,24 @@ export const NON_AGGRESSION_MIN_FRIENDLINESS = 50;
 export const MUTUAL_DEFENSE_MIN_FRIENDLINESS = 100;
 export const MUTUAL_DEFENSE_RETALIATION_PENALTY = -60;
 
+export interface PendingAwakening {
+  readonly unitId: string;
+  readonly faction: PlayableFactionId;
+  readonly picksRequired: number;
+}
+
+export interface ChooseAwakeningSkillsResult {
+  readonly state: GameState;
+  readonly applied: boolean;
+  readonly appliedSkills: readonly OgreUpgradeSkillDef[];
+  readonly error?: string;
+}
+
+export interface AdvanceUnitOptions {
+  /** 為 true 時（如 AI 轉職）直接從合法未持有技能池自動挑選，不排入人工待選佇列 */
+  readonly autoResolveAwakening?: boolean;
+}
+
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
@@ -427,6 +459,7 @@ export interface GameState {
   readonly fallenUnits: readonly FallenUnitRecord[];
   readonly fallenHeroes?: readonly FallenHeroRecord[];
   readonly pendingAdvancement?: PendingAdvancement | null;
+  readonly pendingAwakenings?: readonly PendingAwakening[];
   readonly turn: number;
   readonly activeFaction: PlayableFactionId;
   readonly factions: Readonly<Record<PlayableFactionId, FactionPresetId>>;
@@ -1718,12 +1751,254 @@ export function getSideLabel(state: GameState, side: FactionId): string {
   return `${FACTION_LABELS[side]}·${camp.name}·${preset.name}`;
 }
 
+export const MAX_FORMAL_RACIAL_HEROES_PER_SIDE = 1;
+export const MAX_EXTRA_HEROES_PER_SIDE = 1;
+export const STARTING_LORD_HP_BONUS = 8;
+export const STARTING_LORD_DAMAGE_BONUS = 1;
+
+export interface SideHeroCounts {
+  readonly startingLordCount: number;
+  readonly formalRacialHeroCount: number;
+  readonly extraHeroCount: number;
+  readonly maxFormalRacialHeroes: number;
+  readonly maxExtraHeroes: number;
+}
+
+export interface CanRecruitHeroResult {
+  readonly allowed: boolean;
+  readonly reason?: string;
+}
+
+function isCompanionOrEnvoy(u: {
+  readonly summonerId?: string;
+  readonly isEnvoy?: boolean;
+  readonly typeId?: string;
+}): boolean {
+  return Boolean(
+    u.summonerId ||
+      u.isEnvoy ||
+      u.typeId === 'rexxar-misha' ||
+      u.typeId === 'rexxar-huffer' ||
+      u.typeId === 'rexxar-leokk',
+  );
+}
+
+export function isExtraHeroType(
+  tplOrUnit: { readonly typeId?: string; readonly isHybridHero?: boolean },
+): boolean {
+  return Boolean(
+    tplOrUnit.isHybridHero || tplOrUnit.typeId === GOBROU_HERO_TEMPLATE_ID,
+  );
+}
+
+/**
+ * 統計指定勢力目前持有的三軌英雄數（含場上存活與被俘待贖回，明確排除雷克薩分身夥伴與潛行使者）。
+ */
+export function getSideHeroCounts(
+  state: GameState,
+  side: PlayableFactionId,
+): SideHeroCounts {
+  let startingLordCount = 0;
+  let formalRacialHeroCount = 0;
+  let extraHeroCount = 0;
+
+  const countUnit = (u: {
+    readonly typeId?: string;
+    readonly templateId?: string;
+    readonly isHero?: boolean;
+    readonly isHybridHero?: boolean;
+    readonly isStartingLord?: boolean;
+    readonly summonerId?: string;
+    readonly isEnvoy?: boolean;
+  }) => {
+    const tid = u.typeId ?? u.templateId;
+    if (isCompanionOrEnvoy({ ...u, typeId: tid }) || !u.isHero) return;
+    if (u.isStartingLord) {
+      startingLordCount += 1;
+    } else if (isExtraHeroType({ typeId: tid, isHybridHero: u.isHybridHero })) {
+      extraHeroCount += 1;
+    } else {
+      formalRacialHeroCount += 1;
+    }
+  };
+
+  for (const u of state.units) {
+    if (u.faction === side && u.hp > 0) {
+      countUnit(u);
+    }
+  }
+  for (const p of state.prisoners ?? []) {
+    if (p.originalSide === side) {
+      const snap = p.unitSnapshot;
+      const tpl = UNIT_TEMPLATES[snap.templateId];
+      countUnit({
+        templateId: snap.templateId,
+        isHero: snap.isHero ?? tpl?.isHero,
+        isHybridHero: snap.isHybridHero ?? tpl?.isHybridHero,
+        isStartingLord: snap.isStartingLord,
+      });
+    }
+  }
+
+  return {
+    startingLordCount,
+    formalRacialHeroCount,
+    extraHeroCount,
+    maxFormalRacialHeroes: MAX_FORMAL_RACIAL_HEROES_PER_SIDE,
+    maxExtraHeroes: MAX_EXTRA_HEROES_PER_SIDE,
+  };
+}
+
+function isHeroGloballyTaken(state: GameState, heroTemplateId: string): boolean {
+  if (
+    state.units.some(
+      (u) => !u.isStartingLord && u.typeId === heroTemplateId && u.hp > 0,
+    )
+  ) {
+    return true;
+  }
+  if (
+    (state.prisoners ?? []).some(
+      (p) =>
+        !p.unitSnapshot.isStartingLord &&
+        p.unitSnapshot.templateId === heroTemplateId,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 統一檢核某勢力是否可招募指定英雄模板（三軌上限＋本族歸屬＋全場唯一＋含被俘計數）。
+ */
+export function canRecruitHero(
+  state: GameState,
+  side: PlayableFactionId,
+  heroTemplateId: string,
+): CanRecruitHeroResult {
+  const tpl = UNIT_TEMPLATES[heroTemplateId];
+  if (!tpl || !tpl.isHero) {
+    return { allowed: false, reason: '此單位並非可招募英雄' };
+  }
+  const preset = getFactionPreset(state.factions[side]);
+  const counts = getSideHeroCounts(state, side);
+
+  if (tpl.typeId === GOBROU_HERO_TEMPLATE_ID) {
+    if (!isGoblinRace(preset.raceId)) {
+      return {
+        allowed: false,
+        reason: '轉生英雄「哥布朗」僅限哥布林勢力（熱砂企業／污水企業哥布林）方可召喚',
+      };
+    }
+    if (counts.extraHeroCount >= counts.maxExtraHeroes) {
+      return {
+        allowed: false,
+        reason: `額外／混血英雄已達上限（${counts.extraHeroCount}/${counts.maxExtraHeroes}，含被俘中英雄）`,
+      };
+    }
+    if (isHeroGloballyTaken(state, GOBROU_HERO_TEMPLATE_ID)) {
+      return {
+        allowed: false,
+        reason: `轉生英雄「${tpl.name}」已在戰場上或被俘中（陣亡後方可重新召喚）`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (tpl.isHybridHero) {
+    if (!hasParentRaceAffinity(tpl, preset.raceId)) {
+      return {
+        allowed: false,
+        reason: `混血英雄「${tpl.name}」僅限具備血緣關係的種族方可召喚`,
+      };
+    }
+    if (counts.extraHeroCount >= counts.maxExtraHeroes) {
+      return {
+        allowed: false,
+        reason: `額外／混血英雄已達上限（${counts.extraHeroCount}/${counts.maxExtraHeroes}，含被俘中英雄）`,
+      };
+    }
+    if (isHeroGloballyTaken(state, heroTemplateId)) {
+      return {
+        allowed: false,
+        reason: `獨立混血英雄「${tpl.name}」已在戰場上或被俘中（陣亡後方可重新召喚）`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 正式種族英雄：僅限本勢力所屬種族、每勢力上限 1 位且全場唯一
+  const allowedFactionHeroes = getFactionHeroIds(preset);
+  if (!allowedFactionHeroes.includes(heroTemplateId)) {
+    return {
+      allowed: false,
+      reason: `「${tpl.name}」非本勢力所屬種族英雄，無法跨族招募`,
+    };
+  }
+  if (counts.formalRacialHeroCount >= counts.maxFormalRacialHeroes) {
+    return {
+      allowed: false,
+      reason: `正式種族英雄已達上限（${counts.formalRacialHeroCount}/${counts.maxFormalRacialHeroes}，含被俘中英雄）`,
+    };
+  }
+  if (isHeroGloballyTaken(state, heroTemplateId)) {
+    return {
+      allowed: false,
+      reason: `種族英雄「${tpl.name}」已在戰場上或被俘中（陣亡後方可重新召喚）`,
+    };
+  }
+  return { allowed: true };
+}
+
+export function getStartingLordClassCandidates(
+  preset: FactionPresetDef,
+): readonly string[] {
+  return preset.recruitIds.filter((id) => {
+    if (id === ENVOY_TEMPLATE_ID || id === 'kodo-caravan') return false;
+    const tpl = UNIT_TEMPLATES[id];
+    if (!tpl) return false;
+    return !tpl.isHero && !tpl.isHybridHero && !tpl.isEnvoy;
+  });
+}
+
+export function createStartingLordUnit(
+  id: string,
+  baseTypeId: string,
+  faction: PlayableFactionId,
+  position: OffsetCoord,
+  preset: FactionPresetDef,
+): GameUnit {
+  const baseTpl = UNIT_TEMPLATES[baseTypeId] ?? UNIT_TEMPLATES.warrior;
+  const raceName = RACES[preset.raceId]?.name ?? preset.name;
+  const unit = createGameUnit(id, baseTpl.typeId, faction, position, {
+    name: `${raceName}領主·${baseTpl.name}`,
+    race: preset.raceId,
+    alignment: preset.alignment,
+  });
+  const boostedMaxHp = baseTpl.maxHp + STARTING_LORD_HP_BONUS;
+  const boostedWeapons = unit.weapons.map((w) => ({
+    ...w,
+    damage: w.damage + STARTING_LORD_DAMAGE_BONUS,
+  }));
+  return {
+    ...unit,
+    isHero: true,
+    isStartingLord: true,
+    lordBaseTypeId: baseTpl.typeId,
+    maxHp: boostedMaxHp,
+    hp: boostedMaxHp,
+    weapons: boostedWeapons,
+  };
+}
+
 export function getRecruitableUnitIds(
   state: GameState,
   side: PlayableFactionId,
 ): readonly string[] {
   const preset = FACTION_PRESETS[state.factions[side]];
-  const base = preset.heroId ? [...preset.recruitIds, preset.heroId] : [...preset.recruitIds];
+  const factionHeroes = getFactionHeroIds(preset);
+  const base = [...preset.recruitIds, ...factionHeroes];
   const bloodlineHybrids = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
     hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
   );
@@ -2291,20 +2566,16 @@ export function getRevivableHeroes(
   const records = (state.fallenHeroes ?? []).filter(
     (r) => r.unit.faction === faction,
   );
-  const hasAliveRacialHero = state.units.some(
-    (u) =>
-      u.faction === faction &&
-      u.isHero &&
-      !u.isHybridHero &&
-      u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
-      u.hp > 0,
-  );
+  const counts = getSideHeroCounts(state, faction);
   return records.filter((r) => {
     const u = r.unit;
-    if (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) {
-      return !state.units.some((alive) => alive.typeId === u.typeId && alive.hp > 0);
+    if (u.isStartingLord) {
+      return counts.startingLordCount === 0;
     }
-    return !hasAliveRacialHero;
+    if (isExtraHeroType(u)) {
+      return !isHeroGloballyTaken(state, u.typeId);
+    }
+    return counts.formalRacialHeroCount < counts.maxFormalRacialHeroes && !isHeroGloballyTaken(state, u.typeId);
   });
 }
 
@@ -3295,6 +3566,20 @@ export function getNestTerritory(
 }
 
 /** 全圖動態野怪總上限（排除靜態副本巢穴，附絕對上限 42）：Math.min(42, Math.max(12, aliveWildNests * 5)) */
+export const SAPIENT_WILD_FAMILY_IDS: readonly ActiveWildFamilyId[] = [
+  'gnoll',
+  'murloc',
+  'kobold',
+  'troll',
+  'ogre',
+] as const;
+
+export function isSapientWildFamily(family: ActiveWildFamilyId): boolean {
+  return SAPIENT_WILD_FAMILY_IDS.includes(family);
+}
+
+export const CARAVAN_NEST_TRADE_AFFINITY_GAIN = 10;
+
 export function getGlobalWildCap(nests: readonly WildNest[]): number {
   const aliveNests = nests.filter((n) => n.alive && n.nestKind !== 'raid').length;
   return Math.min(WILD_GLOBAL_MAX_CAP, Math.max(12, aliveNests * 5));
@@ -3419,6 +3704,7 @@ export function buildInitialWildNests(
   startUnitSeq: number,
   seed = 0,
   rng?: Rng,
+  mapId?: MapPresetId,
 ): {
   readonly nests: WildNest[];
   readonly guardians: GameUnit[];
@@ -3449,10 +3735,14 @@ export function buildInitialWildNests(
     return familyBag.pop()!;
   };
 
-  const maxWildNests = getMaxWildNestsForMap(map);
+  const beastTide = mapId ? MAP_PRESETS[mapId]?.beastTide : undefined;
+  const maxWildNests = beastTide ? beastTide.initialWildNests : getMaxWildNestsForMap(map);
+  const castleDistSchedule = beastTide
+    ? [beastTide.minCastleNestDistance]
+    : [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST];
   for (let i = 0; i < maxWildNests; i++) {
     let chosen: OffsetCoord | null = null;
-    for (const minDist of [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST]) {
+    for (const minDist of castleDistSchedule) {
       for (const coord of shuffledCandidates) {
         if (
           isValidWildNestSite(
@@ -4052,6 +4342,8 @@ export interface CreateSkirmishOptions {
   readonly fogOfWar?: boolean;
   readonly customMapName?: string;
   readonly randomizeStart?: boolean;
+  /** 可選：指定特定勢力開場預設領主的基礎職業 typeId（未指定時由本局 seeded RNG 從該族一般戰鬥兵種決定） */
+  readonly startingLordClassBySide?: Readonly<Partial<Record<PlayableFactionId, string>>>;
 }
 
 export function createInitialSkirmishState(
@@ -4194,24 +4486,28 @@ export function createInitialSkirmishState(
     return chosen;
   };
 
-  // 開局規則：移除所有預設一般兵種與傭兵，各參戰勢力僅保留主帥英雄駐守主堡（固定金幣由玩家自行招募）
+  // 開局規則：移除所有預設一般兵種與傭兵，各參戰勢力開場僅配置 1 名弱化版「預設領主」（上限 Lv99、不佔正式英雄名額）
+  const lordRng = createSeededRng((effectiveSeed ^ 0x9e3779b9) >>> 0);
   const units: GameUnit[] = [];
   for (const side of activeSides) {
     const preset = getFactionPreset(fullFactions[side]);
-    const heroTemplateId = preset.heroId ?? preset.starterIds[0];
-    if (!heroTemplateId) continue;
-    const heroPos = findClusterStarters(side, 1)[0] ?? { col: 1, row: 1 };
+    const candidates = getStartingLordClassCandidates(preset);
+    if (candidates.length === 0) continue;
+    const fallbackRoll = lordRng.next();
+    const requestedClass = options?.startingLordClassBySide?.[side]?.trim();
+    const pickedBaseTypeId =
+      requestedClass && candidates.includes(requestedClass)
+        ? requestedClass
+        : candidates[Math.floor(fallbackRoll * candidates.length) % candidates.length];
+    const lordPos = findClusterStarters(side, 1)[0] ?? { col: 1, row: 1 };
     const prefix = side === 'player' ? 'p' : side === 'enemy' ? 'e' : side;
     units.push(
-      createGameUnit(
-        `${prefix}-${heroTemplateId}-0`,
-        heroTemplateId,
+      createStartingLordUnit(
+        `${prefix}-lord-${pickedBaseTypeId}-0`,
+        pickedBaseTypeId,
         side,
-        heroPos,
-        {
-          race: preset.raceId,
-          alignment: preset.alignment,
-        },
+        lordPos,
+        preset,
       ),
     );
   }
@@ -4302,6 +4598,7 @@ export function createInitialSkirmishState(
     initialUnitSeq,
     effectiveSeed,
     setupRng,
+    mapId,
   );
   units.push(...wildInit.guardians);
   initialUnitSeq = wildInit.nextUnitSeq;
@@ -4429,26 +4726,45 @@ export function transformUnitToTemplate(
   };
 }
 
-export function transformToTwoHeadedOgre(
-  unit: GameUnit,
-  rng: Rng,
-): { readonly unit: GameUnit; readonly rolledSkills: readonly string[] } {
-  const baseTpl = UNIT_TEMPLATES['two-headed-ogre'];
-  const promoted = transformUnitToTemplate(unit, baseTpl);
+export const OGRE_TWO_HEADED_MAX_PICKS = 3;
 
-  // Deterministic Fisher-Yates shuffle using seeded RNG to pick 3 distinct skills
-  const pool = [...OGRE_UPGRADE_SKILL_POOL];
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(rng.next() * (i + 1));
-    const tmp = pool[i];
-    pool[i] = pool[j];
-    pool[j] = tmp;
+export function getHeldTwoHeadedSkillIds(unit: GameUnit): Set<OgreUpgradeSkillId> {
+  const held = new Set<OgreUpgradeSkillId>(unit.awakenedSkillIds ?? []);
+  if (unit.stackedSkills && unit.stackedSkills.length > 0) {
+    const heldNames = new Set(unit.stackedSkills);
+    for (const def of OGRE_UPGRADE_SKILL_POOL) {
+      if (heldNames.has(def.name)) {
+        held.add(def.id);
+      }
+    }
   }
-  const chosen = pool.slice(0, 3);
+  return held;
+}
 
-  const abilities = new Set<UnitAbility>(promoted.abilities ?? []);
-  let maxHp = promoted.maxHp;
-  let weapons: Weapon[] = promoted.weapons.map((w) => ({
+export function getAvailableTwoHeadedAwakeningSkills(
+  unit: GameUnit,
+): readonly OgreUpgradeSkillDef[] {
+  const held = getHeldTwoHeadedSkillIds(unit);
+  return OGRE_UPGRADE_SKILL_POOL.filter((def) => !held.has(def.id));
+}
+
+export function applyTwoHeadedAwakeningSkills(
+  unit: GameUnit,
+  skillIds: readonly OgreUpgradeSkillId[],
+): { readonly unit: GameUnit; readonly appliedSkills: readonly OgreUpgradeSkillDef[] } {
+  const skillById = new Map<OgreUpgradeSkillId, OgreUpgradeSkillDef>(
+    OGRE_UPGRADE_SKILL_POOL.map((s) => [s.id, s]),
+  );
+  const chosen: OgreUpgradeSkillDef[] = [];
+  for (const id of skillIds) {
+    const def = skillById.get(id);
+    if (def) chosen.push(def);
+  }
+
+  const abilities = new Set<UnitAbility>(unit.abilities ?? []);
+  let maxHp = unit.maxHp;
+  let hp = unit.hp;
+  let weapons: Weapon[] = unit.weapons.map((w) => ({
     ...w,
     specials: w.specials ? [...w.specials] : undefined,
   }));
@@ -4471,6 +4787,7 @@ export function transformToTwoHeadedOgre(
       case 'warrior-leadership':
         abilities.add('leadership');
         maxHp += 6;
+        hp += 6;
         break;
       case 'mage-frostbolt':
         weapons = weapons.map((w) =>
@@ -4493,17 +4810,60 @@ export function transformToTwoHeadedOgre(
     }
   }
 
-  const rolledSkills = chosen.map((s) => s.name);
+  const nextStacked = [
+    ...(unit.stackedSkills ?? []),
+    ...chosen.map((s) => s.name).filter((n) => !(unit.stackedSkills ?? []).includes(n)),
+  ];
+  const nextAwakenedIds = Array.from(
+    new Set<OgreUpgradeSkillId>([
+      ...(unit.awakenedSkillIds ?? []),
+      ...chosen.map((s) => s.id),
+    ]),
+  );
+
   return {
     unit: {
-      ...promoted,
+      ...unit,
       maxHp,
-      hp: maxHp,
+      hp: Math.min(maxHp, hp),
       abilities: abilities.size > 0 ? [...abilities] : undefined,
       weapons,
-      stackedSkills: rolledSkills,
+      stackedSkills: nextStacked,
+      awakenedSkillIds: nextAwakenedIds,
     },
-    rolledSkills,
+    appliedSkills: chosen,
+  };
+}
+
+export function transformToTwoHeadedOgreBase(unit: GameUnit): GameUnit {
+  const baseTpl = UNIT_TEMPLATES['two-headed-ogre'];
+  const promoted = transformUnitToTemplate(unit, baseTpl);
+  // 保留較高移動力（讓 MP 7 的食人魔掠奪者覺醒後不降速，既有 MP 5 兵種維持 MP 5）
+  const preservedMaxMoves = Math.max(unit.maxMoves, baseTpl.maxMoves);
+  return {
+    ...promoted,
+    maxMoves: preservedMaxMoves,
+    movesLeft: Math.min(unit.movesLeft, preservedMaxMoves),
+  };
+}
+
+export function transformToTwoHeadedOgre(
+  unit: GameUnit,
+  rng: Rng,
+): { readonly unit: GameUnit; readonly rolledSkills: readonly string[] } {
+  const promoted = transformToTwoHeadedOgreBase(unit);
+  const pool = [...getAvailableTwoHeadedAwakeningSkills(promoted)];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  const chosenIds = pool.slice(0, Math.min(OGRE_TWO_HEADED_MAX_PICKS, pool.length)).map((s) => s.id);
+  const applied = applyTwoHeadedAwakeningSkills(promoted, chosenIds);
+  return {
+    unit: applied.unit,
+    rolledSkills: applied.appliedSkills.map((s) => s.name),
   };
 }
 
@@ -4567,12 +4927,13 @@ function findNextPendingAdvancement(): PendingAdvancement | null {
 }
 
 /**
- * 第 5 級（含以上）單位消耗金幣執行轉職（食人魔（Ogre）則覺醒變身為雙頭食人魔並隨機疊加 3 項技能）。
+ * 第 5 級（含以上）單位消耗金幣執行轉職（食人魔（Ogre）覺醒變身為雙頭食人魔：人類玩家排入 pendingAwakenings 全池自選 3 招，AI 自動挑選）。
  */
 export function advanceUnit(
   state: GameState,
   unitId: string,
   targetTypeId: string,
+  options?: AdvanceUnitOptions,
 ): GameState {
   const unit = state.units.find((u) => u.id === unitId);
   if (!unit || !canPromoteUnit(state, unit)) {
@@ -4596,14 +4957,36 @@ export function advanceUnit(
 
   let promoted: GameUnit;
   let logText: string;
+  let nextPendingAwakenings: readonly PendingAwakening[] | undefined = state.pendingAwakenings;
 
   if (targetTypeId === 'two-headed-ogre' && unit.race === 'ogre') {
-    const evolved = transformToTwoHeadedOgre(
-      unit,
-      createSeededRng((state.rngSeed + unit.xp + unit.maxHp) >>> 0),
-    );
-    promoted = evolved.unit;
-    logText = `🌟 ${unit.name} 花費 ${cost}G 覺醒轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}），隨機疊加 3 項職業技能：${evolved.rolledSkills.join('、')}！`;
+    if (options?.autoResolveAwakening) {
+      const evolved = transformToTwoHeadedOgre(
+        unit,
+        createSeededRng((state.rngSeed + unit.xp + unit.maxHp) >>> 0),
+      );
+      promoted = evolved.unit;
+      logText = `🌟 ${unit.name} 花費 ${cost}G 覺醒轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}），習得 ${evolved.rolledSkills.length} 項技能：${evolved.rolledSkills.join('、')}！`;
+    } else {
+      promoted = transformToTwoHeadedOgreBase(unit);
+      const available = getAvailableTwoHeadedAwakeningSkills(promoted);
+      const picksRequired = Math.min(OGRE_TWO_HEADED_MAX_PICKS, available.length);
+      const existing = state.pendingAwakenings ?? [];
+      if (picksRequired > 0 && !existing.some((p) => p.unitId === promoted.id)) {
+        nextPendingAwakenings = [
+          ...existing,
+          {
+            unitId: promoted.id,
+            faction: promoted.faction as PlayableFactionId,
+            picksRequired,
+          },
+        ];
+      }
+      logText =
+        picksRequired > 0
+          ? `🌟 ${unit.name} 花費 ${cost}G 覺醒變身為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}），請從完整技能池自選 ${picksRequired} 項職業技能！`
+          : `🌟 ${unit.name} 花費 ${cost}G 覺醒變身為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}）！`;
+    }
   } else {
     promoted = transformUnitToTemplate(unit, targetTpl);
     logText = `🌟 ${unit.name} 花費 ${cost}G 轉職為 Lv${promoted.level} ${promoted.name}（HP 全滿 ${promoted.maxHp}）！`;
@@ -4619,8 +5002,83 @@ export function advanceUnit(
       [faction]: remainingGold,
     },
     pendingAdvancement: null,
+    ...(nextPendingAwakenings !== undefined
+      ? { pendingAwakenings: nextPendingAwakenings }
+      : {}),
     rngSeed: (state.rngSeed + 1) >>> 0,
     log: appendLog(state.log, logText),
+  };
+}
+
+/**
+ * 玩家完成雙頭食人魔「雙頭覺醒」全池自選技能。
+ */
+export function chooseTwoHeadedAwakeningSkills(
+  state: GameState,
+  unitId: string,
+  skillIds: readonly string[],
+): ChooseAwakeningSkillsResult {
+  if (state.winner !== null) {
+    return { state, applied: false, appliedSkills: [], error: '對戰已結束' };
+  }
+  const queue = state.pendingAwakenings ?? [];
+  const entry = queue.find((p) => p.unitId === unitId);
+  if (!entry) {
+    return { state, applied: false, appliedSkills: [], error: '該單位目前沒有待選擇的雙頭覺醒技能' };
+  }
+  const unit = state.units.find((u) => u.id === unitId && u.hp > 0);
+  if (!unit || unit.faction !== entry.faction) {
+    return { state, applied: false, appliedSkills: [], error: '找不到對應的存活覺醒單位' };
+  }
+
+  const available = getAvailableTwoHeadedAwakeningSkills(unit);
+  const availableIdSet = new Set<string>(available.map((s) => s.id));
+  const requiredCount = Math.min(OGRE_TWO_HEADED_MAX_PICKS, available.length);
+
+  if (skillIds.length !== requiredCount) {
+    return {
+      state,
+      applied: false,
+      appliedSkills: [],
+      error: `請選擇剛好 ${requiredCount} 項技能（目前選擇了 ${skillIds.length} 項）`,
+    };
+  }
+
+  const uniqueIds = new Set<string>();
+  const validatedIds: OgreUpgradeSkillId[] = [];
+  for (const rawId of skillIds) {
+    if (uniqueIds.has(rawId)) {
+      return { state, applied: false, appliedSkills: [], error: '不可重複選擇相同技能' };
+    }
+    if (!availableIdSet.has(rawId)) {
+      return {
+        state,
+        applied: false,
+        appliedSkills: [],
+        error: `技能無效或該單位已持有此技能：${rawId}`,
+      };
+    }
+    uniqueIds.add(rawId);
+    validatedIds.push(rawId as OgreUpgradeSkillId);
+  }
+
+  const applied = applyTwoHeadedAwakeningSkills(unit, validatedIds);
+  const nextUnits = state.units.map((u) => (u.id === unitId ? applied.unit : u));
+  const nextQueue = queue.filter((p) => p.unitId !== unitId);
+  const skillNames = applied.appliedSkills.map((s) => s.name).join('、');
+
+  return {
+    state: {
+      ...state,
+      units: nextUnits,
+      pendingAwakenings: nextQueue,
+      log: appendLog(
+        state.log,
+        `⚡ ${applied.unit.name} 完成雙頭覺醒自選技能：${skillNames}！`,
+      ),
+    },
+    applied: true,
+    appliedSkills: applied.appliedSkills,
   };
 }
 
@@ -4649,52 +5107,15 @@ export function recruitUnit(
 
   const factionPreset = getFactionPreset(state.factions[faction]);
 
-  if (tpl.typeId === GOBROU_HERO_TEMPLATE_ID) {
-    if (!isGoblinRace(factionPreset.raceId)) {
+  if (tpl.isHero) {
+    const heroCheck = canRecruitHero(state, faction, templateId);
+    if (!heroCheck.allowed) {
       return {
         state,
         recruitedUnit: null,
-        error: '轉生英雄「哥布朗」僅限哥布林勢力（熱砂企業／污水企業哥布林）方可召喚',
+        error: heroCheck.reason ?? '目前無法召喚此英雄',
       };
     }
-    if (state.units.some((u) => u.typeId === GOBROU_HERO_TEMPLATE_ID && u.hp > 0)) {
-      return {
-        state,
-        recruitedUnit: null,
-        error: `轉生英雄「${tpl.name}」已在戰場上（陣亡後方可重新召喚）`,
-      };
-    }
-  } else if (tpl.isHybridHero) {
-    if (!hasParentRaceAffinity(tpl, factionPreset.raceId)) {
-      return {
-        state,
-        recruitedUnit: null,
-        error: `混血英雄「${tpl.name}」僅限具備血緣關係的種族方可召喚`,
-      };
-    }
-    if (state.units.some((u) => u.typeId === templateId && u.hp > 0)) {
-      return {
-        state,
-        recruitedUnit: null,
-        error: `獨立混血英雄「${tpl.name}」已在戰場上（陣亡後方可重新召喚）`,
-      };
-    }
-  } else if (
-    tpl.isHero &&
-    state.units.some(
-      (u) =>
-        u.faction === faction &&
-        u.isHero &&
-        !u.isHybridHero &&
-        u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
-        u.hp > 0,
-    )
-  ) {
-    return {
-      state,
-      recruitedUnit: null,
-      error: '戰場上已有存活的己方種族英雄（英雄陣亡後方可重新召喚）',
-    };
   }
 
   const effectiveCost = getEffectiveRecruitCost(templateId, factionPreset.raceId);
@@ -4874,7 +5295,12 @@ export function isSiegeableBuilding(
   state: GameState,
   coord: OffsetCoord,
   attackerFaction: FactionId = state.activeFaction,
+  actorUnit?: Pick<GameUnit, 'isEnvoy' | 'isCaravan' | 'faction'>,
 ): boolean {
+  // 外交使者與貿易商隊不可對任何建築發起攻城攻擊
+  if (actorUnit?.isEnvoy || actorUnit?.isCaravan) {
+    return false;
+  }
   const terrain = getTerrainAt(state.map, coord);
   if (!terrain || !isBuildingTerrain(terrain.id)) {
     return false;
@@ -5721,10 +6147,12 @@ export function attackBuilding(
   if (
     !attacker ||
     !terrain ||
+    attacker.isEnvoy ||
+    attacker.isCaravan ||
     attacker.faction !== state.activeFaction ||
     attacker.hasAttacked ||
     hexDistance(attacker.position, targetCoord) !== 1 ||
-    !isSiegeableBuilding(state, targetCoord, attacker.faction)
+    !isSiegeableBuilding(state, targetCoord, attacker.faction, attacker)
   ) {
     return {
       state,
@@ -5899,6 +6327,9 @@ export interface CaravanTradeOption {
   readonly targetCastleCoord: OffsetCoord;
   readonly targetCastleOwner: PlayableFactionId | null;
   readonly targetRace: RaceId | null;
+  readonly targetKind?: 'castle' | 'merc-camp' | 'wild-nest';
+  readonly targetNestId?: string;
+  readonly targetLabel?: string;
   readonly distance: number;
   readonly currentFriendliness: number;
   readonly goldEarned: number;
@@ -6013,20 +6444,122 @@ export function getCaravanTradeOptions(
 
   for (const coord of candidates) {
     const tid = getTerrainAt(state.map, coord)?.id;
-    if (tid === 'merc-camp' && getMercCampOwner(state, coord) === undefined) {
-      const campKey = hexKey(coord);
-      if (seenAnchors.has(campKey)) continue;
-      seenAnchors.add(campKey);
+    const coordKey = hexKey(coord);
+
+    // 1. 中立或友好傭兵營地（含己方或友好度 >= 0 之他方營地）
+    if (tid === 'merc-camp') {
+      if (seenAnchors.has(coordKey)) continue;
+      seenAnchors.add(coordKey);
 
       const routeDist = hexDistance(originAnchor, coord);
       const isValidTradeRoute =
-        campKey !== originAnchorKey && routeDist >= CARAVAN_MIN_ROUTE_DISTANCE;
+        coordKey !== originAnchorKey && routeDist >= CARAVAN_MIN_ROUTE_DISTANCE;
       if (!isValidTradeRoute) continue;
 
-      const hatred = getMercHatred(state, unit.faction);
-      const currentFriendliness = getMercFriendliness(state, unit.faction);
-      const blockedByHostility = hatred >= 60;
+      const campOwner = getMercCampOwner(state, coord) ?? null;
+      if (campOwner === null) {
+        const hatred = getMercHatred(state, unit.faction);
+        const currentFriendliness = getMercFriendliness(state, unit.faction);
+        const blockedByHostility = hatred >= 60;
+        const canTrade = !blockedByHostility;
+        const rawGold =
+          CARAVAN_TRADE_BASE_GOLD +
+          Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
+          CARAVAN_TRADE_CROSS_FACTION_BONUS;
+        const goldEarned =
+          actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
+            ? Math.round(rawGold * 1.2)
+            : rawGold;
+
+        options.push({
+          targetCastleCoord: coord,
+          targetCastleOwner: null,
+          targetRace: null,
+          targetKind: 'merc-camp',
+          targetLabel: '中立傭兵營',
+          distance: routeDist,
+          currentFriendliness,
+          goldEarned,
+          partnerGoldEarned: 0,
+          friendlinessGain: canTrade ? MERC_CAMP_TRADE_HATRED_REDUCTION : 0,
+          canTrade,
+          blockedByFeud: false,
+          blockedByHostility,
+          canMediate: false,
+          hasActiveMediationPact: false,
+          mediationCost: CARAVAN_MEDIATION_COST,
+          mediationFeudRaces: [],
+        });
+      } else {
+        const isCrossFaction = campOwner !== unit.faction;
+        const targetRace = isCrossFaction
+          ? (FACTION_PRESETS[state.factions[campOwner]]?.raceId ?? null)
+          : null;
+        const currentFriendliness =
+          targetRace !== null
+            ? getRacialFriendliness(actorRace, targetRace, state.racialHatred)
+            : 0;
+        const blockedByFeud = Boolean(
+          isCrossFaction && targetRace && isIrreconcilableFeud(currentFriendliness),
+        );
+        const blockedByHostility = Boolean(
+          isCrossFaction && targetRace && !blockedByFeud && currentFriendliness < 0,
+        );
+        const canTrade = !blockedByFeud && !blockedByHostility;
+        const rawGold =
+          CARAVAN_TRADE_BASE_GOLD +
+          Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
+          (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
+        const goldEarned =
+          actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
+            ? Math.round(rawGold * 1.2)
+            : rawGold;
+        options.push({
+          targetCastleCoord: coord,
+          targetCastleOwner: campOwner,
+          targetRace,
+          targetKind: 'merc-camp',
+          targetLabel: isCrossFaction ? `${getSideLabel(state, campOwner)}傭兵營` : '己方傭兵營',
+          distance: routeDist,
+          currentFriendliness,
+          goldEarned,
+          partnerGoldEarned: isCrossFaction && canTrade ? CARAVAN_TRADE_PARTNER_GOLD : 0,
+          friendlinessGain: isCrossFaction && canTrade ? CARAVAN_TRADE_FRIENDLINESS_GAIN : 0,
+          canTrade,
+          blockedByFeud,
+          blockedByHostility,
+          canMediate: false,
+          hasActiveMediationPact: false,
+          mediationCost: CARAVAN_MEDIATION_COST,
+          mediationFeudRaces: [],
+        });
+      }
+      continue;
+    }
+
+    // 2. 智慧種族動態野怪巢穴（豺狼人／魚人／狗頭人／巨魔／食人魔；排除純野獸獅／冰原狼與龍族副本）
+    const sapientNest = (state.nests ?? []).find(
+      (n) =>
+        n.alive &&
+        n.nestKind !== 'raid' &&
+        isSapientWildFamily(n.family) &&
+        hexEquals(n.center, coord),
+    );
+    if (sapientNest) {
+      if (seenAnchors.has(coordKey)) continue;
+      seenAnchors.add(coordKey);
+
+      const routeDist = hexDistance(originAnchor, coord);
+      const isValidTradeRoute =
+        coordKey !== originAnchorKey && routeDist >= CARAVAN_MIN_ROUTE_DISTANCE;
+      if (!isValidTradeRoute) continue;
+
+      const cooldownLeft = getNestPactCooldownRemaining(state, sapientNest.id, unit.faction);
+      const blockedByHostility = cooldownLeft > 0;
       const canTrade = !blockedByHostility;
+      const fam = WILD_FAMILY_DEFS[sapientNest.family];
+      const currentAffinity = getNestKinAffinity(state, unit.faction, sapientNest.id);
+      const supportsAffinity = sapientNest.family === 'troll' || sapientNest.family === 'ogre';
       const rawGold =
         CARAVAN_TRADE_BASE_GOLD +
         Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
@@ -6040,11 +6573,14 @@ export function getCaravanTradeOptions(
         targetCastleCoord: coord,
         targetCastleOwner: null,
         targetRace: null,
+        targetKind: 'wild-nest',
+        targetNestId: sapientNest.id,
+        targetLabel: fam.name,
         distance: routeDist,
-        currentFriendliness,
+        currentFriendliness: currentAffinity,
         goldEarned,
         partnerGoldEarned: 0,
-        friendlinessGain: canTrade ? MERC_CAMP_TRADE_HATRED_REDUCTION : 0,
+        friendlinessGain: canTrade && supportsAffinity ? CARAVAN_NEST_TRADE_AFFINITY_GAIN : 0,
         canTrade,
         blockedByFeud: false,
         blockedByHostility,
@@ -6129,6 +6665,8 @@ export function getCaravanTradeOptions(
       targetCastleCoord: coord,
       targetCastleOwner: owner,
       targetRace,
+      targetKind: 'castle',
+      targetLabel: isCrossFaction && owner ? `${getSideLabel(state, owner)}主城` : '己方主城',
       distance: routeDist,
       currentFriendliness,
       goldEarned,
@@ -6233,12 +6771,25 @@ export function tradeWithCastle(
 
   let nextRacialHatred = state.racialHatred;
   let nextMercHatred = state.mercHatred;
+  let nextKinAffinity = state.kinAffinity;
   let nextFriendliness: number | undefined;
-  const isMercCampTarget =
-    getTerrainAt(state.map, option.targetCastleCoord)?.id === 'merc-camp' &&
-    getMercCampOwner(state, option.targetCastleCoord) === undefined;
+  const isNeutralMercCampTarget =
+    option.targetKind === 'merc-camp' && option.targetCastleOwner === null;
+  const isWildNestTarget = option.targetKind === 'wild-nest' && Boolean(option.targetNestId);
 
-  if (isMercCampTarget && option.friendlinessGain > 0) {
+  if (isWildNestTarget && option.targetNestId && option.friendlinessGain > 0) {
+    const prevSideMap = state.kinAffinity?.[faction] ?? {};
+    const prevVal = prevSideMap[option.targetNestId] ?? 0;
+    const nextVal = Math.min(100, prevVal + option.friendlinessGain);
+    nextKinAffinity = {
+      ...(state.kinAffinity ?? {}),
+      [faction]: {
+        ...prevSideMap,
+        [option.targetNestId]: nextVal,
+      },
+    };
+    nextFriendliness = nextVal;
+  } else if (isNeutralMercCampTarget && option.friendlinessGain > 0) {
     const prevHatred = getMercHatred(state, faction);
     const updatedHatred = Math.max(0, prevHatred - MERC_CAMP_TRADE_HATRED_REDUCTION);
     nextMercHatred = { ...(state.mercHatred ?? {}), [faction]: updatedHatred };
@@ -6290,13 +6841,24 @@ export function tradeWithCastle(
   if (xpRes.leveledUp) {
     newLogs.push(`★ ${xpRes.unit.name} 透過商隊跑商升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}）！`);
   }
-  const diplomacyNote = isMercCampTarget
-    ? `，中立傭兵營地貿易完成（傭兵友好度 +${MERC_CAMP_TRADE_HATRED_REDUCTION}，目前 +${nextFriendliness ?? getMercFriendliness({ mercHatred: nextMercHatred }, faction)}）`
-    : option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
-      ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方主城分紅 +${option.partnerGoldEarned}G`
-      : '（己方主城間商路往返）';
+  const diplomacyNote = isWildNestTarget
+    ? option.friendlinessGain > 0
+      ? `，與智慧種族巢穴「${option.targetLabel ?? '野怪巢穴'}」交易完成（本巢友好度 +${option.friendlinessGain}，目前 ${nextFriendliness ?? 0}/100）`
+      : `，與智慧種族巢穴「${option.targetLabel ?? '野怪巢穴'}」完成物資交換`
+    : isNeutralMercCampTarget
+      ? `，中立傭兵營地貿易完成（傭兵友好度 +${MERC_CAMP_TRADE_HATRED_REDUCTION}，目前 +${nextFriendliness ?? getMercFriendliness({ mercHatred: nextMercHatred }, faction)}）`
+      : option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
+        ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方分紅 +${option.partnerGoldEarned}G`
+        : option.targetKind === 'merc-camp'
+          ? '（己方傭兵營地商路往返）'
+          : '（己方主城間商路往返）';
+  const tradeTargetTypeLabel = isWildNestTarget
+    ? option.targetLabel ?? '智慧種族巢穴'
+    : option.targetKind === 'merc-camp'
+      ? option.targetLabel ?? '傭兵營地'
+      : '主城';
   newLogs.push(
-    `🐪 ${unit.name} 完成${isMercCampTarget ? '中立傭兵營地' : '主城'}貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G、商隊 +${CARAVAN_TRADE_XP_GAIN} XP${diplomacyNote}！`,
+    `🐪 ${unit.name} 完成${tradeTargetTypeLabel}貿易（商路 ${option.distance} 格），${getSideLabel(state, faction)}獲得 +${option.goldEarned}G、商隊 +${CARAVAN_TRADE_XP_GAIN} XP${diplomacyNote}！`,
   );
 
   return {
@@ -6306,6 +6868,7 @@ export function tradeWithCastle(
       gold: nextGold,
       ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
       ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
+      ...(nextKinAffinity ? { kinAffinity: nextKinAffinity } : {}),
       log: appendLog(state.log, ...newLogs),
     },
     traded: true,
@@ -8983,6 +9546,68 @@ export function runCreepPhase(state: GameState): GameState {
 
       return updatedNest;
     });
+
+    // 1.6 獸潮地圖週期性波次（Wave Surge）：僅於具備 beastTide 設定之地圖觸發，不影響任何其他地圖
+    const beastTideWave = getBeastTideWaveInfo(state.mapId, state.turn);
+    if (beastTideWave?.isWaveTurn) {
+      const globalCap = getGlobalWildCap(nextNests);
+      const raidNestIds = new Set(
+        nextNests.filter((n) => n.nestKind === 'raid').map((n) => n.id),
+      );
+      let globalWildCount = nextUnits.filter(
+        (u) =>
+          u.faction === 'creep' &&
+          u.hp > 0 &&
+          u.nestId !== undefined &&
+          !raidNestIds.has(u.nestId),
+      ).length;
+      const aliveWildNests = nextNests.filter(
+        (n) => n.alive && n.nestKind !== 'raid',
+      );
+      let surgeSpawned = 0;
+
+      for (const nest of aliveWildNests) {
+        const fam = WILD_FAMILY_DEFS[nest.family];
+        for (let k = 0; k < beastTideWave.config.extraSpawnsPerNest; k++) {
+          if (globalWildCount >= globalCap) break;
+          const spawnCandidates = [
+            nest.center,
+            ...getNeighbors(nest.center, state.map),
+          ].filter((c) => {
+            const t = getTerrainAt(state.map, c)?.id;
+            if (!t || t === 'river' || t === 'mountain' || t === 'lair' || t === 'castle') {
+              return false;
+            }
+            return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, c));
+          });
+          if (spawnCandidates.length === 0) break;
+          const spawnPos =
+            spawnCandidates[Math.floor(rng.next() * spawnCandidates.length)];
+          const surgeUnit = createGameUnit(
+            `wild-surge-${nest.family}-${nextUnitSeq++}`,
+            fam.basicTemplateId,
+            'creep',
+            spawnPos,
+            {
+              race: 'creep',
+              nestId: nest.id,
+              wildRole: 'wandering',
+              isElite: false,
+              isDetectorElite: false,
+            },
+          );
+          nextUnits.push(surgeUnit);
+          globalWildCount += 1;
+          surgeSpawned += 1;
+        }
+      }
+
+      if (surgeSpawned > 0) {
+        creepLogs.push(
+          `🌊🔥 獸潮第 ${beastTideWave.waveNumber} 波來襲！存活的 ${aliveWildNests.length} 座巢穴湧出 ${surgeSpawned} 支進攻獸群（全圖野怪 ${globalWildCount}/${globalCap}）！`,
+        );
+      }
+    }
   }
 
   // 2. 野怪與營地駐守傭兵行動：鎖定踏入所屬領域／警戒半徑內的入侵者，否則於外圍巡邏
@@ -9386,7 +10011,8 @@ export function runCreepPhase(state: GameState): GameState {
         );
       }
     } else {
-      // 領域內無入侵者：野怪朝領域外緣擴張巡邏，營地駐守傭兵於營地外圍（1～2 格）持續巡邏
+      // 領域內無入侵者：獸潮地圖上的遊蕩獸群主動朝最近玩家／AI 主堡推進，其餘維持巡邏
+      const isBeastTideMap = Boolean(state.mapId && MAP_PRESETS[state.mapId]?.beastTide);
       let bestPatrolPos = creep.position;
       let bestPatrolScore = Number.NEGATIVE_INFINITY;
       for (const pos of legalPositions) {
@@ -9405,9 +10031,16 @@ export function runCreepPhase(state: GameState): GameState {
           isMercGuard && !hexEquals(pos, creep.position)
             ? 8 + rng.next() * 6
             : 0;
-        const ringPref = isMercGuard
+        let ringPref = isMercGuard
           ? (distFromHome === 1 ? 12 : 8)
           : distFromHome * 10;
+        if (isBeastTideMap && isWandering && activeCastleCoords.length > 0) {
+          const minCastleDist = activeCastleCoords.reduce(
+            (m, c) => Math.min(m, hexDistance(pos, c)),
+            Number.POSITIVE_INFINITY,
+          );
+          ringPref = -minCastleDist * 14;
+        }
         const score = ringPref + terrDef * 0.15 + patrolMoveBonus - crowdingPenalty;
         if (score > bestPatrolScore) {
           bestPatrolScore = score;
@@ -9828,6 +10461,9 @@ function createPrisonerRecordFromUnit(
       maxMoves: unit.maxMoves,
       alignment: unit.alignment,
       ...(unit.isHero ? { isHero: true } : {}),
+      ...(unit.isHybridHero ? { isHybridHero: true } : {}),
+      ...(unit.isStartingLord ? { isStartingLord: true } : {}),
+      ...(unit.lordBaseTypeId ? { lordBaseTypeId: unit.lordBaseTypeId } : {}),
       ...(unit.isMercenary ? { isMercenary: true } : {}),
       ...(unit.flying ? { flying: true } : {}),
       ...(unit.abilities ? { abilities: [...unit.abilities] } : {}),
@@ -9866,6 +10502,9 @@ function restoreUnitFromPrisoner(
     slowed: false,
     weapons: snap.weapons.map((w) => ({ ...w })),
     ...(snap.isHero ? { isHero: true } : {}),
+    ...(snap.isHybridHero ? { isHybridHero: true } : {}),
+    ...(snap.isStartingLord ? { isStartingLord: true } : {}),
+    ...(snap.lordBaseTypeId ? { lordBaseTypeId: snap.lordBaseTypeId } : {}),
     ...(snap.isMercenary ? { isMercenary: true } : {}),
     ...(snap.flying ? { flying: true } : {}),
     ...(snap.abilities ? { abilities: [...snap.abilities] } : {}),
@@ -10057,7 +10696,19 @@ function resolvePostCombatPrisonersAndEnvoys(
 }
 
 /**
- * 檢查場上潛行使者是否已抵達目標勢力主堡相鄰 1 格內，可執行外交任務。
+ * 檢查外交使者是否位於目標勢力主堡或任一連通附屬城堡格 1 格內（相容 Lv1～Lv5 附屬擴張）。
+ */
+export function isEnvoyAdjacentToFactionCastle(
+  state: GameState,
+  envoy: Pick<GameUnit, 'position'>,
+  targetSide: PlayableFactionId,
+): boolean {
+  const targetCastles = getOwnedCastleCoords(state, targetSide);
+  return targetCastles.some((c) => hexDistance(envoy.position, c) <= 1);
+}
+
+/**
+ * 檢查場上潛行使者是否已抵達目標勢力主堡（或任一附屬城堡格）相鄰 1 格內，可執行外交任務。
  */
 export function canCompleteEnvoyMission(
   state: GameState,
@@ -10071,8 +10722,7 @@ export function canCompleteEnvoyMission(
   ) {
     return false;
   }
-  const targetCastles = getOwnedCastleCoords(state, envoy.envoyMission.targetSide);
-  return targetCastles.some((c) => hexDistance(envoy.position, c) <= 1);
+  return isEnvoyAdjacentToFactionCastle(state, envoy, envoy.envoyMission.targetSide);
 }
 
 /**

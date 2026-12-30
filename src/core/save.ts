@@ -19,6 +19,7 @@ import {
   type GameUnit,
   type MercenaryBranchId,
   type PendingAdvancement,
+  type PendingAwakening,
   type PrisonerRecord,
 } from './state';
 
@@ -361,6 +362,24 @@ function validateGameState(raw: unknown): raw is GameState {
     }
   }
 
+  // Validate optional pendingAwakenings (backward-compatible with older saves)
+  if (raw.pendingAwakenings !== undefined) {
+    if (!Array.isArray(raw.pendingAwakenings)) return false;
+    for (const item of raw.pendingAwakenings) {
+      if (
+        !isRecord(item) ||
+        typeof item.unitId !== 'string' ||
+        typeof item.faction !== 'string' ||
+        !VALID_SIDE_IDS.has(item.faction) ||
+        typeof item.picksRequired !== 'number' ||
+        !Number.isFinite(item.picksRequired) ||
+        item.picksRequired < 0
+      ) {
+        return false;
+      }
+    }
+  }
+
   return true;
 }
 
@@ -486,6 +505,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       state.pendingAdvancement !== undefined
         ? (state.pendingAdvancement as PendingAdvancement | null)
         : null,
+    ...(Array.isArray(state.pendingAwakenings)
+      ? { pendingAwakenings: state.pendingAwakenings as readonly PendingAwakening[] }
+      : {}),
   };
 
   const label =

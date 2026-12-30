@@ -534,5 +534,397 @@
       { "id": "goblin-javelin", "name": "投擲短矛", "damage": 6, "strikes": 1, "range": "ranged", "type": "blade" }
     ],
     "resistances": { "blade": 10, "pierce": 0, "impact": 10 }
+  },
+  "hero-human-antonidas": {
+    "typeId": "hero-human-antonidas",
+    "name": "大法師安東尼達斯",
+    "race": "human",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "人類大法師英雄（上限 Lv99・不可轉職）：淨化支援＋必中暴風雪控場緩速",
+    "abilities": ["cures"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "dalaran-staff", "name": "達拉然法杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "archmage-blizzard", "name": "大法師暴風雪", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "cold": 30, "fire": 20 }
+  },
+  "hero-night-elf-malfurion": {
+    "typeId": "hero-night-elf-malfurion",
+    "name": "瑪法里恩・怒風",
+    "race": "night-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "夜精靈大德魯伊英雄（上限 Lv99・不可轉職）：群體治療 +8 HP＋纏繞根鬚必中緩速",
+    "abilities": ["heals-8"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "neutral",
+    "maxHp": 52,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "cenarius-claw", "name": "塞納留斯利爪", "damage": 8, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "entangling-roots", "name": "糾纏根鬚", "damage": 9, "strikes": 3, "range": "ranged", "type": "impact", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "cold": 20 }
+  },
+  "hero-dwarf-moira": {
+    "typeId": "hero-dwarf-moira",
+    "name": "茉艾拉・索瑞森",
+    "race": "dwarf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "矮人暗爐牧師英雄（上限 Lv99・不可轉職）：單體聖療 35%＋暗焰懲擊必中",
+    "abilities": ["heal-single-plus"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 48,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "dark-iron-scepter", "name": "黑鐵權杖", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "shadow-smite", "name": "黑鐵暗焰", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "drain"] }
+    ],
+    "resistances": { "blade": 10, "impact": 15, "fire": 30 }
+  },
+  "hero-draenei-maraad": {
+    "typeId": "hero-draenei-maraad",
+    "name": "守備官瑪拉達爾",
+    "race": "draenei",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "德萊尼重裝聖騎英雄（上限 Lv99・不可轉職）：淨化支援＋重裝聖光戰錘突擊",
+    "abilities": ["cures"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 58,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "hammer-of-naaru", "name": "那魯重錘", "damage": 11, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "avenging-shield", "name": "復仇聖盾", "damage": 8, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 20, "impact": 20, "fire": 20 }
+  },
+  "hero-worgen-crowley": {
+    "typeId": "hero-worgen-crowley",
+    "name": "達利烏斯・克羅雷",
+    "race": "worgen",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "狼人神射游擊英雄（上限 Lv99・不可轉職）：游擊無視 ZoC＋神射銀彈連射",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 50,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "crowley-saber", "name": "吉爾尼斯軍刀", "damage": 8, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "silver-rifle", "name": "獵狼長銃", "damage": 10, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 15 }
+  },
+  "hero-gnome-millhouse": {
+    "typeId": "hero-gnome-millhouse",
+    "name": "米爾豪斯・法力風暴",
+    "race": "gnome",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "侏儒奧術爆發英雄（上限 Lv99・不可轉職）：高倍率必中法力風暴",
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 44,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "mana-wand", "name": "法力短杖", "damage": 6, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "arcane-barrage", "name": "法力風暴彈幕", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "fire": 25, "cold": 25 }
+  },
+  "hero-void-elf-umbric": {
+    "typeId": "hero-void-elf-umbric",
+    "name": "魔導師烏布里克",
+    "race": "void-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "虛無精靈術士英雄（上限 Lv99・不可轉職）：虛空裂隙必中吸血＋寒霜抗性",
+    "level": 1,
+    "cost": 34,
+    "alignment": "chaotic",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "rift-blade", "name": "裂隙秘刃", "damage": 7, "strikes": 2, "range": "melee", "type": "blade" },
+      { "id": "void-rift", "name": "虛空裂隙", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "drain"] }
+    ],
+    "resistances": { "cold": 30, "fire": 15 }
+  },
+  "hero-kul-tiran-tandred": {
+    "typeId": "hero-kul-tiran-tandred",
+    "name": "坦德雷・普羅德摩爾",
+    "race": "kul-tiran",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "庫爾提拉斯艦隊重裝英雄（上限 Lv99・不可轉職）：重裝海戰前鋒＋艦砲神射",
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 58,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "admiral-cutlass", "name": "提督戰刀", "damage": 11, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "broadside-pistol", "name": "艦載重火銃", "damage": 9, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 15, "impact": 15 }
+  },
+  "hero-orc-grommash": {
+    "typeId": "hero-orc-grommash",
+    "name": "葛羅瑪許・地獄吼",
+    "race": "orc",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "獸人狂暴戰神英雄（上限 Lv99・不可轉職）：血吼狂暴巨斧近戰極致爆發",
+    "level": 1,
+    "cost": 34,
+    "alignment": "chaotic",
+    "maxHp": 58,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "gorehowl", "name": "血吼巨斧", "damage": 11, "strikes": 3, "range": "melee", "type": "blade", "specials": ["berserk"] },
+      { "id": "warsong-axe", "name": "戰歌擲斧", "damage": 8, "strikes": 2, "range": "ranged", "type": "blade" }
+    ],
+    "resistances": { "blade": 15, "impact": 20 }
+  },
+  "hero-tauren-hamuul": {
+    "typeId": "hero-tauren-hamuul",
+    "name": "哈繆爾・符文圖騰",
+    "race": "tauren",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "牛頭人大德魯伊英雄（上限 Lv99・不可轉職）：群體治療 +8 HP＋星火必中支援",
+    "abilities": ["heals-8"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "runetotem-staff", "name": "符文自然杖", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "sunfire-wrath", "name": "烈陽星火", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "impact": 20, "fire": 15 }
+  },
+  "hero-undead-putress": {
+    "typeId": "hero-undead-putress",
+    "name": "大藥劑師普崔斯",
+    "race": "undead",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "亡靈瘟疫術士英雄（上限 Lv99・不可轉職）：劇毒瘟疫彈必中＋暗影吸血",
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "plague-scalpel", "name": "瘟疫短刃", "damage": 7, "strikes": 2, "range": "melee", "type": "blade", "specials": ["poison"] },
+      { "id": "blight-flask", "name": "皇家瘟疫彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "poison"] }
+    ],
+    "resistances": { "cold": 30, "pierce": 15 }
+  },
+  "hero-blood-elf-liadrin": {
+    "typeId": "hero-blood-elf-liadrin",
+    "name": "莉雅德倫女士",
+    "race": "blood-elf",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "血精靈血騎士英雄（上限 Lv99・不可轉職）：領袖光環＋淨化支援＋聖光重劍前鋒",
+    "abilities": ["leadership", "cures"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 56,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "bloodknight-blade", "name": "血騎士聖劍", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "sunwell-judgement", "name": "太陽之井審判", "damage": 9, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "impact": 15, "fire": 25 }
+  },
+  "hero-troll-rokhan": {
+    "typeId": "hero-troll-rokhan",
+    "name": "暗影獵手洛坎",
+    "race": "troll",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "食人妖暗影獵手英雄（上限 Lv99・不可轉職）：群體治療 +6 HP＋游擊高機動巫毒標槍",
+    "abilities": ["heals", "skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "rokhan-glaive", "name": "暗影戰刃", "damage": 8, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "voodoo-spear", "name": "巫毒貫穿矛", "damage": 9, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 10 }
+  },
+  "hero-nightborne-oculeth": {
+    "typeId": "hero-nightborne-oculeth",
+    "name": "首席傳送師歐庫雷斯",
+    "race": "nightborne",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "夜裔精靈高機動游擊英雄（上限 Lv99・不可轉職）：游擊無視 ZoC＋MP 7 秘法閃擊",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "telemancer-dagger", "name": "傳送秘匕", "damage": 9, "strikes": 3, "range": "melee", "type": "pierce", "specials": ["marksman"] },
+      { "id": "blink-bolt", "name": "折躍秘箭", "damage": 8, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical"] }
+    ],
+    "resistances": { "cold": 25, "pierce": 10 }
+  },
+  "hero-bilgewater-gallywix": {
+    "typeId": "hero-bilgewater-gallywix",
+    "name": "貿易親王加里維克斯",
+    "race": "bilgewater-goblin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "污水哥布林領袖砲火英雄（上限 Lv99・不可轉職）：領袖光環＋必中艾澤萊晶岩砲",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "chaotic",
+    "maxHp": 50,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "gilded-cane", "name": "黃金動力杖", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "azerite-cannon", "name": "艾澤萊晶岩砲", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 10, "fire": 25 }
+  },
+  "hero-zandalari-rastakhan": {
+    "typeId": "hero-zandalari-rastakhan",
+    "name": "拉斯塔哈大王",
+    "race": "zandalari-troll",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "贊達拉黃金帝王前鋒（上限 Lv99・不可轉職）：高血量狂暴近戰＋邦桑迪吸血",
+    "level": 1,
+    "cost": 34,
+    "alignment": "lawful",
+    "maxHp": 60,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "bwonsamdi-blade", "name": "邦桑迪御劍", "damage": 11, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "golden-spear", "name": "帝國黃金投矛", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 20, "impact": 15, "fire": 15 }
+  },
+  "hero-pandaren-lili": {
+    "typeId": "hero-pandaren-lili",
+    "name": "莉莉・風暴烈酒",
+    "race": "pandaren",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "熊貓人雲霧療癒英雄（上限 Lv99・不可轉職）：群體治療 +8 HP＋游擊 MP 7 靈活支援",
+    "abilities": ["heals-8", "skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "mist-staff", "name": "雲霧竹杖", "damage": 7, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "cloud-serpent", "name": "雲蛟閃電", "damage": 9, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical"] }
+    ],
+    "resistances": { "cold": 20, "impact": 15 }
+  },
+  "hero-goblin-noggenfogger": {
+    "typeId": "hero-goblin-noggenfogger",
+    "name": "諾格弗格男爵",
+    "race": "goblin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "熱砂哥布林煉金術師英雄（上限 Lv99・不可轉職）：游擊劇毒藥劑＋緩速控場",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 46,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "alchemist-blade", "name": "毒劑匕首", "damage": 8, "strikes": 3, "range": "melee", "type": "blade", "specials": ["poison"] },
+      { "id": "elixir-bomb", "name": "諾格弗格藥劑彈", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["poison", "slow"] }
+    ],
+    "resistances": { "fire": 25, "cold": 15 }
+  },
+  "hero-earthen-brinthe": {
+    "typeId": "hero-earthen-brinthe",
+    "name": "語石者布林特",
+    "race": "earthen",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "土靈雷霆符文英雄（上限 Lv99・不可轉職）：群體治療 +6 HP＋必中雷霆法術",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 32,
+    "alignment": "lawful",
+    "maxHp": 50,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "runestone-mace", "name": "符文石錘", "damage": 8, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "storm-resonance", "name": "雷霆共鳴", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "fire": 25 }
+  },
+  "hero-ogre-margok": {
+    "typeId": "hero-ogre-margok",
+    "name": "高里亞大帝馬爾高克",
+    "race": "ogre",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "食人魔秘法帝王英雄（上限 Lv99・不可轉職）：領袖光環＋必中秘法緩速轟擊",
+    "abilities": ["leadership"],
+    "level": 1,
+    "cost": 34,
+    "alignment": "neutral",
+    "maxHp": 56,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "imperator-staff", "name": "帝王符文巨杖", "damage": 9, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "arcane-wrath", "name": "高里亞秘法轟擊", "damage": 11, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 10, "impact": 15, "fire": 30, "cold": 20 }
+  },
+  "hero-dragonkin-kalecgos": {
+    "typeId": "hero-dragonkin-kalecgos",
+    "name": "藍龍王卡雷苟斯",
+    "race": "dragonkin",
+    "isHero": true,
+    "unique": true,
+    "specialSummary": "半龍人奧術龍王英雄（上限 Lv99・不可轉職）：無視地形、不受日夜、奧術必中緩速高爆發",
+    "level": 1,
+    "cost": 40,
+    "alignment": "neutral",
+    "maxHp": 62,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "spellweaver-claw", "name": "織法龍爪", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "arcane-breath", "name": "魔網奧術吐息", "damage": 13, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "cold": 50, "fire": 25 }
   }
 }

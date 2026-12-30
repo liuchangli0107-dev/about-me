@@ -606,6 +606,24 @@
     ],
     "resistances": { "impact": 15 }
   },
+  "ogre-raider": {
+    "typeId": "ogre-raider",
+    "name": "食人魔掠奪者",
+    "race": "ogre",
+    "unique": true,
+    "specialSummary": "食人魔高機動重裝掠奪主力：高攻高防配 MP 7 突擊機動與神射重型投槍（60% 保底命中），造價 28G；Lv5 可覺醒為雙頭食人魔並自選 3 招",
+    "level": 1,
+    "cost": 28,
+    "alignment": "neutral",
+    "maxHp": 46,
+    "maxMoves": 7,
+    "advancesTo": ["two-headed-ogre"],
+    "weapons": [
+      { "id": "raider-cleaver", "name": "掠奪巨斧", "damage": 9, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "raider-javelin", "name": "重型投槍", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 20, "fire": 10 }
+  },
   "dragonkin-vanguard": {
     "typeId": "dragonkin-vanguard",
     "name": "半龍人龍衛",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseBestUnitAction, runAiTurn } from '../../src/core/ai';
+import { chooseBestUnitAction, runAiTurn, stepAiPromote } from '../../src/core/ai';
 import {
   HYBRID_AFFINITY_DAMAGE_BONUS,
   SHRINE_COMBAT_BONUS,
@@ -15,6 +15,7 @@ import {
   adjustRacialFriendliness,
   getDefaultRacialFriendliness,
   getEffectiveUnitHatred,
+  getFactionHeroIds,
   getFactionsByCamp,
   getRacialFriendliness,
   getRacialHatred,
@@ -22,13 +23,14 @@ import {
   getUnitTerrainDefense,
   isIrreconcilableFeud,
 } from '../../src/core/factions';
-import { getNeighbors, hexDistance, hexKey, isInBounds, type OffsetCoord } from '../../src/core/hex';
+import { getNeighbors, hexDistance, hexEquals, hexKey, isInBounds, type OffsetCoord } from '../../src/core/hex';
 import {
   MAP_PRESETS,
   MAP_PRESET_IDS,
   MIN_BUILDING_SPACING,
   createMapFromAscii,
   createMapFromPreset,
+  getBeastTideWaveInfo,
   getMinBuildingDistance,
   getTerrainAt,
 } from '../../src/core/map';
@@ -73,10 +75,12 @@ import {
   MINI_RAID_CLEAR_GOLD,
   MINI_RAID_PARTICIPATION_GOLD,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
+  OGRE_UPGRADE_SKILL_POOL,
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
   PROMOTION_LEVEL,
   REXXAR_COMPANION_COOLDOWN_TURNS,
+  SAPIENT_WILD_FAMILY_IDS,
   SINGLE_HEAL_PERCENT,
   SINGLE_HEAL_PLUS_PERCENT,
   TOWN_TO_CASTLE_COST,
@@ -94,8 +98,10 @@ import {
   WILD_NEST_WANDERING_CAP_PER_NEST,
   buildVillageWithTownCore,
   calcWildKillReward,
+  chooseTwoHeadedAwakeningSkills,
   clearWildNest,
   computeBuildingTerritoryMap,
+  getAvailableTwoHeadedAwakeningSkills,
   getBuildingTerritoryHexes,
   getBuildingTerritoryRadius,
   getGlobalWildCap,
@@ -118,15 +124,22 @@ import {
   calculatePrisonerRansomCost,
   canCompleteEnvoyMission,
   canPromoteUnit,
+  canRecruitHero,
   canRecruitUnitByPopulation,
   canSignNestKinPact,
   canSubjugateCreep,
   completeEnvoyMission,
   dispatchEnvoy,
+  getSideHeroCounts,
   getSidePopulationCap,
   getSidePopulationUsed,
+  getStartingLordClassCandidates,
+  getUnitMaxLevel,
   getUnitPopulationCost,
+  getUnitPromotionOptions,
   isDetectorUnit,
+  isEnvoyAdjacentToFactionCastle,
+  isSapientWildFamily,
   isUnitVisibleToSides,
   recalculateStealthDetection,
   type PrisonerRecord,
@@ -233,10 +246,10 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
     const enemyUnits = state.units.filter((u) => u.faction === 'enemy');
     expect(playerUnits).toHaveLength(1);
     expect(enemyUnits).toHaveLength(1);
-    expect(playerUnits.every((u) => u.isHero && u.race === 'human' && u.alignment === 'lawful')).toBe(true);
-    expect(enemyUnits.every((u) => u.isHero && u.race === 'orc' && u.alignment === 'chaotic')).toBe(true);
-    expect(playerUnits.map((u) => u.typeId)).toEqual(['hero-human']);
-    expect(enemyUnits.map((u) => u.typeId)).toEqual(['hero-orc']);
+    expect(playerUnits.every((u) => u.isHero && u.isStartingLord && u.race === 'human' && u.alignment === 'lawful')).toBe(true);
+    expect(enemyUnits.every((u) => u.isHero && u.isStartingLord && u.race === 'orc' && u.alignment === 'chaotic')).toBe(true);
+    expect(getStartingLordClassCandidates(FACTION_PRESETS.human)).toContain(playerUnits[0].typeId);
+    expect(getStartingLordClassCandidates(FACTION_PRESETS.orc)).toContain(enemyUnits[0].typeId);
   });
 
   it('supports custom WoW faction matchups (Night Elf vs Tauren / Undead) and racial terrain affinity', () => {
@@ -278,10 +291,10 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
 
     const nightElves = state.units.filter((u) => u.faction === 'player');
     const taurens = state.units.filter((u) => u.faction === 'enemy');
-    expect(nightElves.every((u) => u.isHero && u.race === 'night-elf')).toBe(true);
-    expect(taurens.every((u) => u.isHero && u.race === 'tauren')).toBe(true);
-    expect(nightElves.map((u) => u.typeId)).toEqual(['hero-night-elf']);
-    expect(taurens.map((u) => u.typeId)).toEqual(['hero-tauren']);
+    expect(nightElves.every((u) => u.isHero && u.isStartingLord && u.race === 'night-elf')).toBe(true);
+    expect(taurens.every((u) => u.isHero && u.isStartingLord && u.race === 'tauren')).toBe(true);
+    expect(getStartingLordClassCandidates(FACTION_PRESETS['night-elf'])).toContain(nightElves[0].typeId);
+    expect(getStartingLordClassCandidates(FACTION_PRESETS.tauren)).toContain(taurens[0].typeId);
 
     // Racial terrain overrides across Alliance, Horde, and Neutral races
     const terrainMap = createMapFromAscii(['GFHRCV']);
@@ -687,7 +700,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     for (const factionId of FACTION_PRESET_IDS) {
       const preset = FACTION_PRESETS[factionId];
       if (factionId === 'ogre') {
-        expect(preset.recruitIds).toEqual(['warrior', 'mage', 'priest']);
+        expect(preset.recruitIds).toEqual(['warrior', 'mage', 'priest', 'ogre-raider']);
       } else if (factionId === 'dragonkin') {
         expect(preset.recruitIds).toEqual([
           'dragonkin-vanguard',
@@ -710,7 +723,9 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           unitId === 'goblin-sapper' ||
           unitId === 'goblin-engineer' ||
           unitId === 'goblin-zeppelin';
-        if (!isSpecialistWithoutAdvancement) {
+        if (unitId === 'ogre-raider') {
+          expect(options).toEqual(['two-headed-ogre']);
+        } else if (!isSpecialistWithoutAdvancement) {
           expect(options).toHaveLength(2);
         }
         for (const lv2Id of options) {
@@ -721,8 +736,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(16);
-    expect(allLv2Specs.size).toBe(24);
+    expect(allRecruitableClasses.size).toBe(17);
+    expect(allLv2Specs.size).toBe(25);
   });
 
   it('applies Lv2 upgraded healing tiers (heals-8 +8 HP AoE and heal-single-plus 35% MaxHP)', () => {
@@ -823,7 +838,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(CURE_ABILITY_AMOUNT).toBe(3);
   });
 
-  it('awakens Ogre Lv5 Warrior/Mage/Priest into Two-Headed Ogre with 3 randomly stacked cross-class skills via gold promotion', () => {
+  it('awakens Ogre Lv5 Warrior/Mage/Priest into Two-Headed Ogre and enqueues full-pool 3-skill player selection', () => {
     const map = createMapFromAscii([
       'GGGG',
       'GGGG',
@@ -852,10 +867,24 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(evolved?.name).toBe('雙頭食人魔');
     expect(evolved?.race).toBe('ogre');
     expect(evolved?.level).toBe(PROMOTION_LEVEL);
-    expect(evolved?.stackedSkills).toHaveLength(3);
-    expect(new Set(evolved?.stackedSkills).size).toBe(3);
     expect(evolved?.hp).toBe(evolved?.maxHp);
-    expect(promoted.log.some((entry) => entry.includes('雙頭食人魔') && entry.includes('隨機疊加 3 項職業技能'))).toBe(true);
+    // Human player promotion queues manual selection without randomly pre-applying skills
+    expect(evolved?.stackedSkills ?? []).toHaveLength(0);
+    expect(promoted.pendingAwakenings).toEqual([
+      { unitId: 'p-ogre', faction: 'player', picksRequired: 3 },
+    ]);
+
+    const chosenRes = chooseTwoHeadedAwakeningSkills(promoted, 'p-ogre', [
+      'warrior-berserk',
+      'mage-pyroblast',
+      'priest-holy-heal',
+    ]);
+    expect(chosenRes.applied).toBe(true);
+    expect(chosenRes.state.pendingAwakenings).toEqual([]);
+    const finalUnit = chosenRes.state.units.find((u) => u.id === 'p-ogre');
+    expect(finalUnit?.stackedSkills).toHaveLength(3);
+    expect(finalUnit?.abilities).toContain('heal-single-plus');
+    expect(chosenRes.state.log.some((entry) => entry.includes('完成雙頭覺醒自選技能'))).toBe(true);
   });
 
   it('supports all 12 battlefield map presets with valid dimensions, >=12 hex building spacing, non-overlapping starters, and castles', () => {
@@ -864,6 +893,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'bridge-crossing': [54, 34],
       'forest-ambush': [52, 34],
       'twin-castles': [54, 38],
+      'beast-tide-pass': [54, 38],
       'six-kingdoms': [66, 44],
       'eight-realms': [76, 52],
       'sixteen-castles': [96, 66],
@@ -874,7 +904,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'azeroth-grand-war': [124, 82],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(12);
+    expect(MAP_PRESET_IDS).toHaveLength(13);
     for (const mapId of MAP_PRESET_IDS) {
       const presetMap = createMapFromPreset(mapId);
       expect(getMinBuildingDistance(presetMap)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
@@ -1490,8 +1520,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
   });
 
   it('places uncapturable monster lairs that periodically spawn territorial creeps and expand outward', () => {
-    // 1. Every map preset has monster lairs that cannot be captured, entered, or sieged
+    // 1. Legacy map presets have monster lairs that cannot be captured, entered, or sieged
+    // (beast-tide-pass uses pure dynamic state.nests with 7 wild families instead of legacy lairs)
     for (const mapId of MAP_PRESET_IDS) {
+      if (mapId === 'beast-tide-pass') continue;
       const st = createInitialSkirmishState(700, mapId);
       const lairs = getLairCoords(st.map);
       expect(lairs.length).toBeGreaterThanOrEqual(2);
@@ -3635,9 +3667,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         const sideUnits = state.units.filter((u) => u.faction === side);
         expect(sideUnits).toHaveLength(1);
         expect(sideUnits[0].isHero).toBe(true);
-        expect(sideUnits[0].typeId).toBe(FACTION_PRESETS[state.factions[side]].heroId);
-        // 英雄本體計入人口上限（開局 Lv1 英雄佔 1 / 6 人口）
+        expect(sideUnits[0].isStartingLord).toBe(true);
+        expect(getStartingLordClassCandidates(FACTION_PRESETS[state.factions[side]])).toContain(sideUnits[0].typeId);
+        // 預設領主計入人口上限（開局 Lv1 領主佔 1 / 6 人口），且不佔正式英雄名額
         expect(getSidePopulationUsed(state, side)).toBe(1);
+        expect(getSideHeroCounts(state, side).formalRacialHeroCount).toBe(0);
         expect(getSidePopulationCap(state, side)).toBe(6);
         expect(getRecruitableCastleHexes(state, side).length).toBeGreaterThan(0);
       }
@@ -5258,6 +5292,705 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(computeBuildingTerritoryMap(transferredState)['2,1']?.owner).toBe('enemy');
       expect(computeBuildingTerritoryMap(transferredState)['1,1']?.owner).toBe('enemy');
       expect(overlapMap.cols).toBe(11);
+    });
+  });
+
+  describe('Ogre Raider, Race/Alignment Inheritance & Two-Headed Full-Pool Awakening', () => {
+    it('inherits faction race and alignment on recruited regular units, envoys, and Ogre Raider for non-human factions', () => {
+      const map = createMapFromAscii([
+        'CCCGG',
+        'GGGGG',
+        'GGCCC',
+      ]);
+      const state = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'orc' },
+        castleOwners: {
+          '0,0': 'player',
+          '1,0': 'player',
+          '2,0': 'player',
+          '2,2': 'enemy',
+          '3,2': 'enemy',
+          '4,2': 'enemy',
+        },
+        gold: createGoldMap({ player: 200, enemy: 200 }),
+        units: [
+          createGameUnit('p-hero', 'hero-ogre', 'player', { col: 0, row: 1 }, { race: 'ogre', alignment: 'neutral' }),
+          createGameUnit('e-hero', 'hero-orc', 'enemy', { col: 4, row: 1 }, { race: 'orc', alignment: 'chaotic' }),
+        ],
+      });
+
+      const recWarrior = recruitUnit(state, 'warrior', { col: 0, row: 0 });
+      expect(recWarrior.recruitedUnit?.race).toBe('ogre');
+      expect(recWarrior.recruitedUnit?.alignment).toBe('neutral');
+
+      const recEnvoy = recruitUnit(recWarrior.state, ENVOY_TEMPLATE_ID, { col: 1, row: 0 });
+      expect(recEnvoy.recruitedUnit?.race).toBe('ogre');
+      expect(recEnvoy.recruitedUnit?.alignment).toBe('neutral');
+      expect(recEnvoy.recruitedUnit?.name).toBe('食人魔使者');
+
+      const recRaider = recruitUnit(recEnvoy.state, 'ogre-raider', { col: 2, row: 0 });
+      expect(recRaider.recruitedUnit?.race).toBe('ogre');
+      expect(recRaider.recruitedUnit?.alignment).toBe('neutral');
+      expect(recRaider.recruitedUnit?.maxMoves).toBe(7);
+      expect(getUnitPopulationCost(recRaider.recruitedUnit!)).toBe(1);
+
+      // Orc enemy recruiting shared warrior also inherits orc / chaotic
+      const orcTurn = { ...recRaider.state, activeFaction: 'enemy' as const };
+      const orcWarrior = recruitUnit(orcTurn, 'warrior', { col: 2, row: 2 });
+      expect(orcWarrior.recruitedUnit?.race).toBe('orc');
+      expect(orcWarrior.recruitedUnit?.alignment).toBe('chaotic');
+    });
+
+    it('adds Ogre Raider (MP 7, high stats/cost like Dragonkin, 1 pop) while keeping existing Ogre units at MP 5, and preserves MP 7 on awakening', () => {
+      const raiderTpl = UNIT_TEMPLATES['ogre-raider'];
+      const vanguardTpl = UNIT_TEMPLATES['dragonkin-vanguard'];
+      expect(raiderTpl).toBeDefined();
+      expect(raiderTpl.level).toBe(1);
+      expect(raiderTpl.maxMoves).toBe(7);
+      expect(raiderTpl.cost).toBeGreaterThanOrEqual(vanguardTpl.cost);
+      expect(raiderTpl.maxHp).toBeGreaterThanOrEqual(42);
+      expect(getUnitPopulationCost(raiderTpl)).toBe(1);
+      expect(FACTION_PRESETS.ogre.recruitIds).toContain('ogre-raider');
+
+      // Existing Ogre combat units remain MP 5
+      expect(UNIT_TEMPLATES['hero-ogre'].maxMoves).toBe(5);
+      expect(UNIT_TEMPLATES.warrior.maxMoves).toBe(5);
+      expect(UNIT_TEMPLATES.mage.maxMoves).toBe(5);
+      expect(UNIT_TEMPLATES.priest.maxMoves).toBe(5);
+
+      // Ogre Raider can move and awaken into Two-Headed Ogre keeping MP 7
+      const map = createMapFromAscii([
+        'GGGGGGG',
+        'GGGGGGG',
+      ]);
+      const raider = createGameUnit('p-raider', 'ogre-raider', 'player', { col: 0, row: 0 }, {
+        race: 'ogre',
+        alignment: 'neutral',
+        level: PROMOTION_LEVEL,
+      });
+      const state = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'orc' },
+        gold: createGoldMap({ player: PROMOTION_GOLD_COST }),
+        units: [raider, createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 1 })],
+      });
+      const moved = moveUnit(state, 'p-raider', { col: 5, row: 0 });
+      expect(moved.moved).toBe(true);
+      const awakened = advanceUnit(moved.state, 'p-raider', 'two-headed-ogre');
+      const evolved = awakened.units.find((u) => u.id === 'p-raider');
+      expect(evolved?.typeId).toBe('two-headed-ogre');
+      expect(evolved?.maxMoves).toBe(7);
+    });
+
+    it('validates Two-Headed Awakening choices, handles <3 remaining skills, persists across turns & saves, and auto-resolves for AI', () => {
+      const map = createMapFromAscii([
+        'CGGGC',
+        'GGGGG',
+      ]);
+      const ogreMage = createGameUnit('p-ogre-mage', 'mage', 'player', { col: 1, row: 0 }, {
+        race: 'ogre',
+        alignment: 'neutral',
+        level: PROMOTION_LEVEL,
+      });
+      const aiOgre = createGameUnit('e-ogre-war', 'warrior', 'enemy', { col: 3, row: 0 }, {
+        race: 'ogre',
+        alignment: 'neutral',
+        level: PROMOTION_LEVEL,
+      });
+      const state = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'ogre' },
+        castleOwners: { '0,0': 'player', '4,0': 'enemy' },
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        units: [ogreMage, aiOgre],
+      });
+
+      const promoted = advanceUnit(state, 'p-ogre-mage', 'two-headed-ogre');
+      expect(promoted.pendingAwakenings).toHaveLength(1);
+
+      // Rejects invalid ID, duplicate ID, wrong count
+      expect(chooseTwoHeadedAwakeningSkills(promoted, 'p-ogre-mage', ['bad-id', 'warrior-berserk', 'mage-frostbolt']).applied).toBe(false);
+      expect(chooseTwoHeadedAwakeningSkills(promoted, 'p-ogre-mage', ['warrior-berserk', 'warrior-berserk', 'mage-frostbolt']).applied).toBe(false);
+      expect(chooseTwoHeadedAwakeningSkills(promoted, 'p-ogre-mage', ['warrior-berserk', 'mage-frostbolt']).applied).toBe(false);
+      expect(chooseTwoHeadedAwakeningSkills(promoted, 'p-ogre-mage', ['warrior-berserk', 'warrior-leadership', 'mage-frostbolt', 'mage-pyroblast']).applied).toBe(false);
+
+      // Persists across endTurn and save/load
+      const afterEndTurn = endTurn(promoted);
+      expect(afterEndTurn.pendingAwakenings).toHaveLength(1);
+      const savedJson = serializeGameSave(afterEndTurn, { player: 'manual', enemy: 'ai' });
+      const loaded = parseGameSave(savedJson);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        expect(loaded.payload.state.pendingAwakenings).toEqual([
+          { unitId: 'p-ogre-mage', faction: 'player', picksRequired: 3 },
+        ]);
+      }
+
+      // Old saves missing pendingAwakenings load cleanly with []
+      const legacyParsed = JSON.parse(savedJson) as { state: Record<string, unknown> };
+      delete legacyParsed.state.pendingAwakenings;
+      const legacyLoaded = parseGameSave(JSON.stringify(legacyParsed));
+      expect(legacyLoaded.ok).toBe(true);
+      if (legacyLoaded.ok) {
+        expect(legacyLoaded.payload.state.pendingAwakenings ?? []).toEqual([]);
+      }
+
+      // AI promotion via stepAiPromote auto-selects 3 skills and leaves no AI pendingAwakenings
+      const aiPromoted = stepAiPromote(afterEndTurn);
+      const aiEvolved = aiPromoted.units.find((u) => u.id === 'e-ogre-war');
+      expect(aiEvolved?.typeId).toBe('two-headed-ogre');
+      expect(aiEvolved?.stackedSkills).toHaveLength(3);
+      expect(aiPromoted.pendingAwakenings?.some((p) => p.unitId === 'e-ogre-war')).toBe(false);
+
+      // When fewer than 3 skills remain unheld (e.g. already holds 4 skills), choosing all remaining 2 completes cleanly
+      const alreadyHeldIds = OGRE_UPGRADE_SKILL_POOL.slice(0, 4).map((s) => s.id);
+      const scarceState: GameState = {
+        ...promoted,
+        units: promoted.units.map((u) =>
+          u.id === 'p-ogre-mage' ? { ...u, awakenedSkillIds: alreadyHeldIds } : u,
+        ),
+        pendingAwakenings: [{ unitId: 'p-ogre-mage', faction: 'player', picksRequired: 2 }],
+      };
+      const remaining = getAvailableTwoHeadedAwakeningSkills(
+        scarceState.units.find((u) => u.id === 'p-ogre-mage')!,
+      );
+      expect(remaining).toHaveLength(2);
+      // Rejects picking an already-held skill
+      expect(
+        chooseTwoHeadedAwakeningSkills(scarceState, 'p-ogre-mage', [alreadyHeldIds[0], remaining[0].id]).applied,
+      ).toBe(false);
+      // Accepts picking all 2 remaining skills
+      const scarceDone = chooseTwoHeadedAwakeningSkills(
+        scarceState,
+        'p-ogre-mage',
+        remaining.map((s) => s.id),
+      );
+      expect(scarceDone.applied).toBe(true);
+      expect(scarceDone.state.pendingAwakenings).toEqual([]);
+    });
+  });
+
+  describe('Starting Lord, >=2 Racial Heroes per Faction & 3-Track Hero Quota', () => {
+    it('spawns a deterministic weakened Lv99 Starting Lord from combat base classes (no envoy), skips promotion/awakening, and is save-compatible', () => {
+      const s1 = createInitialSkirmishState(20261229, 'twin-castles', { player: 'ogre', enemy: 'human' }, 2);
+      const s2 = createInitialSkirmishState(20261229, 'twin-castles', { player: 'ogre', enemy: 'human' }, 2);
+
+      const lord1 = s1.units.find((u) => u.faction === 'player')!;
+      const lord2 = s2.units.find((u) => u.faction === 'player')!;
+      expect(lord1.isStartingLord).toBe(true);
+      expect(lord1.typeId).toBe(lord2.typeId);
+      expect(lord1.typeId).not.toBe(ENVOY_TEMPLATE_ID);
+      expect(lord1.race).toBe('ogre');
+      expect(lord1.alignment).toBe('neutral');
+      expect(getUnitMaxLevel(lord1)).toBe(99);
+      expect(getUnitPromotionOptions({ ...lord1, level: PROMOTION_LEVEL })).toEqual([]);
+      expect(getUnitPopulationCost(lord1)).toBe(1);
+      expect(getSideHeroCounts(s1, 'player')).toMatchObject({
+        startingLordCount: 1,
+        formalRacialHeroCount: 0,
+        extraHeroCount: 0,
+      });
+
+      const baseTpl = UNIT_TEMPLATES[lord1.lordBaseTypeId!];
+      expect(lord1.maxHp).toBeGreaterThan(baseTpl.maxHp);
+      expect(lord1.weapons[0].damage).toBe(baseTpl.weapons[0].damage + 1);
+
+      // Legacy save missing isStartingLord loads cleanly as false/undefined
+      const json = serializeGameSave(s1, { player: 'manual', enemy: 'ai' });
+      const raw = JSON.parse(json) as { state: { units: Array<Record<string, unknown>> } };
+      for (const u of raw.state.units) {
+        delete u.isStartingLord;
+      }
+      const legacyParsed = parseGameSave(JSON.stringify(raw));
+      expect(legacyParsed.ok).toBe(true);
+      if (legacyParsed.ok) {
+        expect(Boolean(legacyParsed.payload.state.units[0].isStartingLord)).toBe(false);
+      }
+    });
+
+    it('provides >= 2 distinct formal racial heroes for all 21 factions', () => {
+      expect(FACTION_PRESET_IDS).toHaveLength(21);
+      for (const factionId of FACTION_PRESET_IDS) {
+        const preset = FACTION_PRESETS[factionId];
+        const heroIds = getFactionHeroIds(preset);
+        expect(heroIds.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(heroIds).size).toBe(heroIds.length);
+        for (const hid of heroIds) {
+          const tpl = UNIT_TEMPLATES[hid];
+          expect(tpl).toBeDefined();
+          expect(tpl.isHero).toBe(true);
+          expect(tpl.isHybridHero).toBeFalsy();
+        }
+      }
+    });
+
+    it('enforces 3-track hero cap (1 formal racial + 1 extra/hybrid per side, including captured prisoners, excluding Rexxar companions) and prevents draining other players', () => {
+      const map = createMapFromAscii([
+        'CCCGG',
+        'GGGGG',
+        'GGCCC',
+      ]);
+      const state = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'orc' },
+        castleOwners: {
+          '0,0': 'player',
+          '1,0': 'player',
+          '2,0': 'player',
+          '2,2': 'enemy',
+          '3,2': 'enemy',
+          '4,2': 'enemy',
+        },
+        gold: createGoldMap({ player: 500, enemy: 500 }),
+        units: [
+          createGameUnit('p-lord', 'warrior', 'player', { col: 0, row: 1 }, { race: 'orc', alignment: 'chaotic', isHero: true }),
+          createGameUnit('e-lord', 'warrior', 'enemy', { col: 4, row: 1 }, { race: 'orc', alignment: 'chaotic', isHero: true }),
+        ],
+      });
+      // Mark both as starting lords
+      let st: GameState = {
+        ...state,
+        units: state.units.map((u) => ({ ...u, isHero: true, isStartingLord: true })),
+      };
+
+      // Player recruits 1st formal Orc hero (Thrall) -> succeeds
+      const r1 = recruitUnit(st, 'hero-orc', { col: 0, row: 0 });
+      expect(r1.recruitedUnit).not.toBeNull();
+      st = r1.state;
+
+      // Player tries to recruit 2nd formal Orc hero (Grommash) -> blocked by 1/1 cap!
+      const r2 = recruitUnit(st, 'hero-orc-grommash', { col: 1, row: 0 });
+      expect(r2.recruitedUnit).toBeNull();
+      expect(canRecruitHero(st, 'player', 'hero-orc-grommash').allowed).toBe(false);
+
+      // Player tries to recruit cross-faction hero (Human) -> blocked!
+      expect(canRecruitHero(st, 'player', 'hero-human').allowed).toBe(false);
+
+      // Player recruits 1st hybrid hero (Rexxar) -> succeeds
+      const r3 = recruitUnit(st, 'hero-hybrid-rexxar', { col: 1, row: 0 });
+      expect(r3.recruitedUnit).not.toBeNull();
+      st = r3.state;
+
+      // Split Rexxar companions -> companions do NOT count toward hero cap
+      const rexxarUnit = r3.recruitedUnit!;
+      const splitState = splitRexxarCompanions(
+        {
+          ...st,
+          units: st.units.map((u) =>
+            u.id === rexxarUnit.id ? { ...u, hasAttacked: false, movesLeft: u.maxMoves } : u,
+          ),
+        },
+        rexxarUnit.id,
+      ).state;
+      expect(getSideHeroCounts(splitState, 'player')).toMatchObject({
+        startingLordCount: 1,
+        formalRacialHeroCount: 1,
+        extraHeroCount: 1,
+      });
+
+      // Player tries to recruit 2nd hybrid hero (Garona) -> blocked by 1/1 extra hero cap!
+      const r4 = recruitUnit(st, 'hero-hybrid-garona', { col: 2, row: 0 });
+      expect(r4.recruitedUnit).toBeNull();
+
+      // Enemy Orc player can STILL recruit the remaining formal hero (Grommash) AND remaining hybrid hero (Garona)!
+      const enemyTurn: GameState = { ...st, activeFaction: 'enemy' };
+      expect(canRecruitHero(enemyTurn, 'enemy', 'hero-orc').allowed).toBe(false); // Thrall already taken
+      expect(canRecruitHero(enemyTurn, 'enemy', 'hero-orc-grommash').allowed).toBe(true);
+      expect(canRecruitHero(enemyTurn, 'enemy', 'hero-hybrid-garona').allowed).toBe(true);
+
+      // Captured hero in prisoners STILL counts toward player's formal hero cap (prevents bypass!)
+      const capturedState: GameState = {
+        ...st,
+        units: st.units.filter((u) => u.typeId !== 'hero-orc'),
+        prisoners: [
+          {
+            id: 'pris-thrall',
+            originalSide: 'player',
+            captorSide: 'enemy',
+            capturedTurn: 2,
+            ransomCost: 30,
+            unitSnapshot: {
+              templateId: 'hero-orc',
+              name: '大酋長索爾',
+              race: 'orc',
+              level: 1,
+              xp: 0,
+              maxXp: 16,
+              maxHp: 54,
+              maxMoves: 6,
+              alignment: 'chaotic',
+              isHero: true,
+              weapons: [],
+            },
+          },
+        ],
+      };
+      expect(getSideHeroCounts(capturedState, 'player').formalRacialHeroCount).toBe(1);
+      expect(canRecruitHero(capturedState, 'player', 'hero-orc-grommash').allowed).toBe(false);
+    });
+
+    it('honors valid startingLordClassBySide (e.g. ogre -> ogre-raider) and safely falls back on invalid/cross-faction/envoy without shifting other sides RNG', () => {
+      const explicitState = createInitialSkirmishState(
+        20261229,
+        'twin-castles',
+        { player: 'ogre', enemy: 'human' },
+        2,
+        undefined,
+        { startingLordClassBySide: { player: 'ogre-raider' } },
+      );
+      const ogreLord = explicitState.units.find((u) => u.faction === 'player')!;
+      const raiderTpl = UNIT_TEMPLATES['ogre-raider'];
+      expect(ogreLord.isStartingLord).toBe(true);
+      expect(ogreLord.typeId).toBe('ogre-raider');
+      expect(ogreLord.lordBaseTypeId).toBe('ogre-raider');
+      expect(ogreLord.maxHp).toBe(raiderTpl.maxHp + 8);
+      expect(ogreLord.maxMoves).toBe(raiderTpl.maxMoves);
+      expect(ogreLord.weapons[0].damage).toBe(raiderTpl.weapons[0].damage + 1);
+      expect(getUnitMaxLevel(ogreLord)).toBe(99);
+      expect(getUnitPromotionOptions({ ...ogreLord, level: PROMOTION_LEVEL })).toEqual([]);
+
+      // Invalid / envoy / cross-faction IDs fall back safely without throwing or perturbing enemy's random lord
+      const baselineState = createInitialSkirmishState(
+        20261229,
+        'twin-castles',
+        { player: 'ogre', enemy: 'human' },
+        2,
+      );
+      const invalidCases = [ENVOY_TEMPLATE_ID, 'dragonkin-vanguard', '', 'nonexistent-id'];
+      for (const badId of invalidCases) {
+        const fallbackState = createInitialSkirmishState(
+          20261229,
+          'twin-castles',
+          { player: 'ogre', enemy: 'human' },
+          2,
+          undefined,
+          { startingLordClassBySide: { player: badId } },
+        );
+        const fbOgreLord = fallbackState.units.find((u) => u.faction === 'player')!;
+        const fbEnemyLord = fallbackState.units.find((u) => u.faction === 'enemy')!;
+        const baseEnemyLord = baselineState.units.find((u) => u.faction === 'enemy')!;
+        expect(getStartingLordClassCandidates(FACTION_PRESETS.ogre)).toContain(fbOgreLord.typeId);
+        expect(fbEnemyLord.typeId).toBe(baseEnemyLord.typeId);
+      }
+      // Valid override on player also does NOT perturb enemy's random lord
+      expect(explicitState.units.find((u) => u.faction === 'enemy')!.typeId).toBe(
+        baselineState.units.find((u) => u.faction === 'enemy')!.typeId,
+      );
+    });
+  });
+
+  describe('Beast Tide Pass Map (獸潮隘口)', () => {
+    it('supports 2-player and 4-player setups with 1 keep + 2 annexes, full Lv5 6-annex expansion room, 7 distinct wild families >= 7 hexes from castles, and save/load round-trip', () => {
+      for (const playerCount of [2, 4] as const) {
+        const st = createInitialSkirmishState(20261229, 'beast-tide-pass', undefined, playerCount);
+        expect(st.mapId).toBe('beast-tide-pass');
+        expect(st.map.cols).toBe(54);
+        expect(st.map.rows).toBe(38);
+        expect(st.activeSides).toHaveLength(playerCount);
+
+        const allCastleCoords: OffsetCoord[] = [];
+        for (const side of st.activeSides!) {
+          const ownedKeys = Object.entries(st.castleOwners)
+            .filter(([, o]) => o === side)
+            .map(([k]) => k);
+          expect(ownedKeys).toHaveLength(3);
+          for (const k of ownedKeys) {
+            const [c, r] = k.split(',').map(Number);
+            allCastleCoords.push({ col: c, row: r });
+          }
+        }
+
+        const wildNests = (st.nests ?? []).filter((n) => n.nestKind !== 'raid' && n.alive);
+        expect(wildNests).toHaveLength(7);
+        expect(new Set(wildNests.map((n) => n.family)).size).toBe(7);
+        for (let i = 0; i < wildNests.length; i++) {
+          for (const cc of allCastleCoords) {
+            expect(hexDistance(wildNests[i].center, cc)).toBeGreaterThanOrEqual(7);
+          }
+          for (let j = i + 1; j < wildNests.length; j++) {
+            expect(hexDistance(wildNests[i].center, wildNests[j].center)).toBeGreaterThanOrEqual(4);
+          }
+        }
+      }
+
+      // Verify Lv1 -> Lv5 reaches full 6 annexes without hitting rivers/mountains
+      let upgSt = createInitialSkirmishState(20261229, 'beast-tide-pass', undefined, 4);
+      upgSt = { ...upgSt, activeFaction: 'player', gold: createGoldMap({ player: 1000 }) };
+      const keepKey = Object.entries(upgSt.castleOwners).find(
+        ([k, o]) => o === 'player' && upgSt.castleLevels?.[k] !== undefined,
+      )![0];
+      const [kc, kr] = keepKey.split(',').map(Number);
+      const keepCoord = { col: kc, row: kr };
+      for (let lv = 2; lv <= 5; lv++) {
+        upgSt = upgradeBuilding(upgSt, keepCoord).state;
+      }
+      expect(getOwnedCastleCluster(upgSt, keepCoord, 'player')).toHaveLength(7);
+
+      // Save & load preserves beast-tide-pass cleanly
+      const json = serializeGameSave(upgSt, { player: 'manual', enemy: 'ai' });
+      const parsed = parseGameSave(json);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.payload.state.mapId).toBe('beast-tide-pass');
+        expect(parsed.payload.state.nests?.filter((n) => n.nestKind !== 'raid')).toHaveLength(7);
+      }
+    });
+
+    it('triggers periodic beast tide waves on turn 3, 7, ... within getGlobalWildCap, stops spawning from cleared nests, and never triggers on twin-castles', () => {
+      expect(getBeastTideWaveInfo('twin-castles', 3)).toBeNull();
+      expect(getBeastTideWaveInfo('beast-tide-pass', 2)).toMatchObject({ isWaveTurn: false, nextWaveTurn: 3 });
+      expect(getBeastTideWaveInfo('beast-tide-pass', 3)).toMatchObject({ isWaveTurn: true, waveNumber: 1, nextWaveTurn: 7 });
+      expect(getBeastTideWaveInfo('beast-tide-pass', 7)).toMatchObject({ isWaveTurn: true, waveNumber: 2, nextWaveTurn: 11 });
+
+      const base = createInitialSkirmishState(20261229, 'beast-tide-pass', undefined, 2);
+      const raidIds = new Set((base.nests ?? []).filter((n) => n.nestKind === 'raid').map((n) => n.id));
+      const clearedNest = (base.nests ?? []).find((n) => n.nestKind !== 'raid' && n.alive)!;
+      const turn2Ending: GameState = {
+        ...base,
+        turn: 2,
+        nests: (base.nests ?? []).map((n) =>
+          n.id === clearedNest.id ? { ...n, alive: false } : n,
+        ),
+        units: base.units.filter((u) => u.nestId !== clearedNest.id),
+      };
+      const beforeSurge = turn2Ending.units.filter(
+        (u) => u.faction === 'creep' && u.hp > 0 && u.nestId && !raidIds.has(u.nestId),
+      ).length;
+
+      const order = getTurnOrder(turn2Ending);
+      const lastSideState: GameState = {
+        ...turn2Ending,
+        activeFaction: order[order.length - 1],
+      };
+      // Ending turn 2 advances into turn 3 and executes runCreepPhase(turn=3) -> Wave 1!
+      const afterWave = endTurn(lastSideState);
+      expect(afterWave.turn).toBe(3);
+      const afterSurgeUnits = afterWave.units.filter(
+        (u) => u.faction === 'creep' && u.hp > 0 && u.nestId && !raidIds.has(u.nestId),
+      );
+      expect(afterSurgeUnits.length).toBeGreaterThan(beforeSurge);
+      expect(afterSurgeUnits.length).toBeLessThanOrEqual(getGlobalWildCap(afterWave.nests ?? []));
+      expect(afterSurgeUnits.some((u) => u.nestId === clearedNest.id)).toBe(false);
+      expect(afterWave.log.some((l) => l.includes('獸潮第 1 波來襲'))).toBe(true);
+
+      const twin = createInitialSkirmishState(20261229, 'twin-castles', undefined, 2);
+      const twinOrder = getTurnOrder(twin);
+      const twinAfterTurn3 = endTurn({
+        ...twin,
+        turn: 3,
+        activeFaction: twinOrder[twinOrder.length - 1],
+      });
+      expect(twinAfterTurn3.log.some((l) => l.includes('獸潮第'))).toBe(false);
+    });
+
+    it('prevents Envoy from sieging any building, supports Lv5 annexed castle diplomacy at dist 2 from keep, and keeps regular combat siege intact', () => {
+      // Build a Lv5 enemy castle (1 keep + 6 annexes surrounding it) + neutral merc camp + enemy village/town
+      const map = createMapFromAscii([
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGMCGGGGG',
+        'GGGVCCGGGGG',
+        'GGGGCCGGGGG',
+        'GGGGTCGGGGG',
+        'GGGGGGGGGGG',
+      ]);
+      // Start with enemy Lv1 castle at (5,3) on a clean open map and upgrade to Lv5 (1 keep + 6 annexes)
+      const openMap = createMapFromAscii([
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGCGGGGM',
+        'GGGGGGGGGGV',
+        'GGGGGGGGGGT',
+        'GGGGGGGGGGG',
+      ]);
+      const keepCoord = { col: 5, row: 3 };
+      const mercCoord = { col: 10, row: 3 };
+      const villageCoord = { col: 10, row: 4 };
+      const townCoord = { col: 10, row: 5 };
+      let st = makeTestState({
+        map: openMap,
+        activeFaction: 'enemy',
+        castleOwners: { [hexKey(keepCoord)]: 'enemy' },
+        castleLevels: { [hexKey(keepCoord)]: 1 },
+        villageOwners: { [hexKey(villageCoord)]: 'enemy', [hexKey(townCoord)]: 'enemy' },
+        buildingHp: buildInitialBuildingHp(openMap),
+        gold: createGoldMap({ player: 100, enemy: 1000 }),
+        units: [
+          createGameUnit('p-war', 'warrior', 'player', { col: 9, row: 4 }),
+          createGameUnit('e-war', 'warrior', 'enemy', { col: 0, row: 0 }),
+        ],
+      });
+      for (let lv = 2; lv <= 5; lv++) {
+        st = upgradeBuilding(st, keepCoord).state;
+      }
+      const enemyCluster = getOwnedCastleCluster(st, keepCoord, 'enemy');
+      expect(enemyCluster).toHaveLength(7); // 1 keep + 6 annexes
+
+      // Pick a hex at distance 2 from keepCoord that is adjacent (dist 1) to an outer annex
+      const outerAnnex = enemyCluster.find((c) => hexDistance(c, keepCoord) === 1)!;
+      const envoyPosAtOuterAnnex = getNeighbors(outerAnnex, st.map).find(
+        (nb) =>
+          hexDistance(nb, keepCoord) === 2 &&
+          !enemyCluster.some((c) => hexEquals(c, nb)),
+      )!;
+      expect(envoyPosAtOuterAnnex).toBeDefined();
+
+      const envoy: GameUnit = {
+        ...createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', envoyPosAtOuterAnnex, {
+          race: 'human',
+          alignment: 'lawful',
+        }),
+        isEnvoy: true,
+        envoyMission: { type: 'ransom', targetSide: 'enemy', prisonerId: 'p-1', goldAmount: 10 },
+      };
+
+      const testState: GameState = {
+        ...st,
+        activeFaction: 'player',
+        units: [...st.units, envoy],
+      };
+
+      // 1. Envoy standing at distance 2 from keep (adjacent to Lv5 outer annex) satisfies faction diplomacy range!
+      expect(isEnvoyAdjacentToFactionCastle(testState, envoy, 'enemy')).toBe(true);
+      expect(canCompleteEnvoyMission(testState, envoy)).toBe(true);
+
+      // 2. Envoy is NEVER allowed to siege enemy castle/annex, neutral merc-camp, enemy village, or enemy town
+      expect(isSiegeableBuilding(testState, outerAnnex, 'player', envoy)).toBe(false);
+      expect(isSiegeableBuilding(testState, keepCoord, 'player', envoy)).toBe(false);
+      expect(isSiegeableBuilding(testState, mercCoord, 'player', envoy)).toBe(false);
+      expect(isSiegeableBuilding(testState, villageCoord, 'player', envoy)).toBe(false);
+      expect(isSiegeableBuilding(testState, townCoord, 'player', envoy)).toBe(false);
+      expect(attackBuilding(testState, 'p-envoy', outerAnnex).attacked).toBe(false);
+
+      // 3. Regular combat unit ('p-war' adjacent to enemy villageCoord & mercCoord) still sieges normally!
+      expect(isSiegeableBuilding(testState, villageCoord, 'player', testState.units[0])).toBe(true);
+      expect(isSiegeableBuilding(testState, mercCoord, 'player', testState.units[0])).toBe(true);
+      const regularSiege = attackBuilding(testState, 'p-war', villageCoord, 'greatsword', createFixedRng([0.1]));
+      expect(regularSiege.attacked).toBe(true);
+      expect(regularSiege.damageDealt).toBeGreaterThan(0);
+      expect(map.cols).toBe(11);
+    });
+
+    it('lets Caravan attack enemy/creep units, blocks Caravan from sieging buildings, and supports trade with merc camps, sapient nests (excluding beasts/raids), and Lv5 castle annexes', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGGGGG',
+        'GGGGMGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGCV',
+      ]);
+      const originCoord = { col: 0, row: 0 };
+      const mercCoord = { col: 4, row: 1 };
+      const gnollNestCenter = { col: 6, row: 1 };
+      const trollNestCenter = { col: 6, row: 3 };
+      const lionNestCenter = { col: 8, row: 1 };
+      const raidNestCenter = { col: 8, row: 3 };
+      const enemyKeepCoord = { col: 9, row: 4 };
+      const enemyVillageCoord = { col: 10, row: 4 };
+
+      const nests: WildNest[] = [
+        { id: 'nest-gnoll', family: 'gnoll', center: gnollNestCenter, level: 1, nextUpgradeTurn: 8, nextSpawnTurn: 5, alive: true, nestKind: 'wild' },
+        { id: 'nest-troll', family: 'troll', center: trollNestCenter, level: 1, nextUpgradeTurn: 8, nextSpawnTurn: 5, alive: true, nestKind: 'wild' },
+        { id: 'nest-lion', family: 'lion', center: lionNestCenter, level: 1, nextUpgradeTurn: 8, nextSpawnTurn: 6, alive: true, nestKind: 'wild' },
+        { id: 'nest-raid', family: 'gnoll', center: raidNestCenter, level: 2, nextUpgradeTurn: 999, nextSpawnTurn: 999, alive: true, nestKind: 'raid', raidTier: 'mini', dragonColor: 'red' },
+      ];
+
+      // Sapient vs pure beast classification check
+      expect(SAPIENT_WILD_FAMILY_IDS).toEqual(['gnoll', 'murloc', 'kobold', 'troll', 'ogre']);
+      expect(isSapientWildFamily('gnoll')).toBe(true);
+      expect(isSapientWildFamily('troll')).toBe(true);
+      expect(isSapientWildFamily('lion')).toBe(false);
+      expect(isSapientWildFamily('frost-wolf')).toBe(false);
+
+      const caravan: GameUnit = {
+        ...createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 5, row: 1 }, { race: 'goblin', alignment: 'neutral' }),
+        caravanOrigin: originCoord,
+      };
+      const creepTarget = createGameUnit('c-1', 'gnoll-raider', 'creep', { col: 5, row: 2 }, { race: 'creep' });
+      const enemyGuard = createGameUnit('e-1', 'warrior', 'enemy', { col: 10, row: 3 }, { race: 'human' });
+
+      const baseState = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'goblin', enemy: 'human' },
+        castleOwners: { [hexKey(originCoord)]: 'player', [hexKey(enemyKeepCoord)]: 'enemy' },
+        castleLevels: { [hexKey(originCoord)]: 1, [hexKey(enemyKeepCoord)]: 1 },
+        villageOwners: { [hexKey(enemyVillageCoord)]: 'enemy' },
+        buildingHp: buildInitialBuildingHp(map),
+        mercHatred: { player: 20 },
+        nests,
+        gold: createGoldMap({ player: 100, enemy: 100 }),
+        units: [caravan, creepTarget, enemyGuard],
+      });
+
+      // 1. Caravan CAN attack adjacent creep/enemy units normally
+      const atkRes = attackUnit(baseState, 'p-caravan', 'c-1', 'kodo-trample', createFixedRng([0.1, 0.1, 0.9, 0.9]));
+      expect(atkRes.resolution).not.toBeNull();
+      expect(atkRes.resolution!.defenderHpAfter).toBeLessThan(creepTarget.hp);
+
+      // 2. Caravan CANNOT siege any building (neutral merc camp, enemy castle, enemy village)
+      expect(isSiegeableBuilding(baseState, mercCoord, 'player', caravan)).toBe(false);
+      expect(isSiegeableBuilding(baseState, enemyKeepCoord, 'player', caravan)).toBe(false);
+      expect(isSiegeableBuilding(baseState, enemyVillageCoord, 'player', caravan)).toBe(false);
+      expect(attackBuilding(baseState, 'p-caravan', mercCoord).attacked).toBe(false);
+
+      // 3. Caravan trades with neutral merc camp (gold + XP + hatred reduction) and persists via save/load
+      const optsAtMid = getCaravanTradeOptions(baseState, caravan);
+      expect(optsAtMid.some((o) => o.targetKind === 'merc-camp' && o.canTrade)).toBe(true);
+      expect(optsAtMid.some((o) => o.targetKind === 'wild-nest' && o.targetNestId === 'nest-gnoll' && o.canTrade)).toBe(true);
+      const mercTrade = tradeWithCastle(baseState, 'p-caravan', mercCoord);
+      expect(mercTrade.traded).toBe(true);
+      expect(mercTrade.goldEarned).toBeGreaterThan(0);
+      expect(mercTrade.state.mercHatred?.player).toBeLessThan(20);
+      const tradedCaravan = mercTrade.state.units.find((u) => u.id === 'p-caravan')!;
+      expect(tradedCaravan.hasAttacked).toBe(true);
+      expect(tradedCaravan.movesLeft).toBe(0);
+      const saved = serializeGameSave(mercTrade.state, { player: 'manual', enemy: 'ai' });
+      const parsed = parseGameSave(saved);
+      expect(parsed.ok).toBe(true);
+
+      // 4. Caravan trades with friendly owned merc camp too
+      const ownedMercState: GameState = {
+        ...baseState,
+        mercCampOwners: { [hexKey(mercCoord)]: 'player' },
+      };
+      const ownedMercTrade = tradeWithCastle(ownedMercState, 'p-caravan', mercCoord);
+      expect(ownedMercTrade.traded).toBe(true);
+      expect(ownedMercTrade.goldEarned).toBeGreaterThan(0);
+
+      // 5. Caravan trades with sapient Troll nest (+10 kinAffinity), blocked when under pact breach cooldown
+      const nearTrollState: GameState = {
+        ...baseState,
+        units: baseState.units.map((u) =>
+          u.id === 'p-caravan' ? { ...u, position: { col: 5, row: 3 } } : u,
+        ),
+      };
+      const trollTrade = tradeWithCastle(nearTrollState, 'p-caravan', trollNestCenter);
+      expect(trollTrade.traded).toBe(true);
+      expect(getNestKinAffinity(trollTrade.state, 'player', 'nest-troll')).toBe(10);
+
+      const breachCooldownState: GameState = {
+        ...nearTrollState,
+        nestPactCooldownUntil: { 'nest-troll': { player: 5 } },
+      };
+      expect(tradeWithCastle(breachCooldownState, 'p-caravan', trollNestCenter).traded).toBe(false);
+
+      // 6. Pure beast nest (lion) and dragon raid nest are strictly excluded from caravan trade
+      const nearBeastAndRaidState: GameState = {
+        ...baseState,
+        units: baseState.units.map((u) =>
+          u.id === 'p-caravan' ? { ...u, position: { col: 8, row: 2 } } : u,
+        ),
+      };
+      const beastRaidOpts = getCaravanTradeOptions(
+        nearBeastAndRaidState,
+        nearBeastAndRaidState.units.find((u) => u.id === 'p-caravan')!,
+      );
+      expect(beastRaidOpts.some((o) => o.targetNestId === 'nest-lion')).toBe(false);
+      expect(beastRaidOpts.some((o) => o.targetNestId === 'nest-raid')).toBe(false);
+      expect(tradeWithCastle(nearBeastAndRaidState, 'p-caravan', lionNestCenter).traded).toBe(false);
+      expect(tradeWithCastle(nearBeastAndRaidState, 'p-caravan', raidNestCenter).traded).toBe(false);
     });
   });
 });

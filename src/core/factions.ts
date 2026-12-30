@@ -67,6 +67,14 @@ export interface FactionPresetDef {
   readonly recruitIds: readonly string[];
   readonly starterIds: readonly string[];
   readonly heroId?: string;
+  readonly heroIds?: readonly string[];
+}
+
+export function getFactionHeroIds(preset: FactionPresetDef): readonly string[] {
+  if (preset.heroIds && preset.heroIds.length > 0) {
+    return preset.heroIds;
+  }
+  return preset.heroId ? [preset.heroId] : [];
 }
 
 interface RawFactionsFile {

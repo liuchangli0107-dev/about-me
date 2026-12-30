@@ -17,6 +17,7 @@ import {
   RACES,
   getUnitMoveCost,
   getUnitTerrainDefense,
+  FACTION_PRESETS,
   type FactionPresetId,
   type RacialHatredMap,
 } from '../core/factions';
@@ -38,6 +39,7 @@ import {
   MAP_PRESETS,
   MAP_PRESET_IDS,
   TERRAINS,
+  getBeastTideWaveInfo,
   getBuildingMaxHp,
   getMapMaxPlayers,
   getTerrainAt,
@@ -80,6 +82,7 @@ import {
   canSignNestKinPact,
   canSubjugateCreep,
   canUndo,
+  chooseTwoHeadedAwakeningSkills,
   commitState,
   completeEnvoyMission,
   computeReachableForUnit,
@@ -92,6 +95,7 @@ import {
   getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getActiveSides,
+  getAvailableTwoHeadedAwakeningSkills,
   getBuildingHp,
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
@@ -109,14 +113,17 @@ import {
   getRecruitableCastleHexes,
   getRevivableHeroes,
   getShrineBonus,
+  getSideHeroCounts,
   getSideLabel,
   getSidePopulationCap,
   getSidePopulationUsed,
+  getStartingLordClassCandidates,
   getUnitMaxLevel,
   getUnitPromotionOptions,
   hasMercNonAggressionTreaty,
   hasNonAggressionTreaty,
   hireMercenary,
+  isSapientWildFamily,
   isSiegeableBuilding,
   isUnitVisibleToSides,
   isUnownedBuilding,
@@ -184,7 +191,9 @@ import {
   syncRoom,
   type WesnothRoomDetail,
 } from '../utils/wesnothRoomApi';
+import type { OgreUpgradeSkillId } from '../core/state';
 import AdvancementModal from './AdvancementModal';
+import { AwakeningChoiceModal } from './AwakeningChoiceModal';
 import BattleStatsPanel from './BattleStatsPanel';
 import CombatModal from './CombatModal';
 import FactionSetupModal from './FactionSetupModal';
@@ -234,6 +243,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const [factionDraft, setFactionDraft] = useState<
     Record<PlayableFactionId, FactionPresetId>
   >({ ...DEFAULT_FACTION_MATCHUP });
+  const [startingLordClassDraft, setStartingLordClassDraft] = useState<
+    Partial<Record<PlayableFactionId, string>>
+  >({});
   const [mapDraft, setMapDraft] = useState<MapPresetId>(DEFAULT_MAP_PRESET_ID);
   const [playerCountDraft, setPlayerCountDraft] = useState<PlayerCount>(2);
   const [racialHatredDraft, setRacialHatredDraft] = useState<RacialHatredMap>({});
@@ -332,6 +344,28 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           activeRoom?.seats[pendingAdvancement.faction]?.userId === user?.id
         : sideControl[pendingAdvancement.faction] === 'manual'),
   );
+  const [awakeningMinimizedUnitId, setAwakeningMinimizedUnitId] = useState<string | null>(null);
+  const [awakeningError, setAwakeningError] = useState<string | null>(null);
+  const localPendingAwakenings = useMemo(() => {
+    const queue = gameState.pendingAwakenings ?? [];
+    return queue
+      .map((entry) => {
+        const unit = gameState.units.find((u) => u.id === entry.unitId && u.hp > 0) ?? null;
+        if (!unit) return null;
+        const isLocalHuman = isMultiplayer
+          ? activeRoom?.seats[entry.faction]?.type === 'human' &&
+            activeRoom?.seats[entry.faction]?.userId === user?.id
+          : sideControl[entry.faction] === 'manual';
+        return isLocalHuman ? { entry, unit } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [gameState.pendingAwakenings, gameState.units, isMultiplayer, activeRoom, user?.id, sideControl]);
+  const activeAwakening = localPendingAwakenings[0] ?? null;
+  const showAwakeningModal = Boolean(
+    activeAwakening &&
+      gameState.winner === null &&
+      awakeningMinimizedUnitId !== activeAwakening.entry.unitId,
+  );
   const aiProcessedRef = useRef<Set<string>>(new Set());
   const aiPromotedTurnRef = useRef<string>('');
   const animStateRef = useRef<BattleAnimationState>(createEmptyAnimationState());
@@ -400,13 +434,15 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       isInteractionLocked ||
       gameState.winner !== null ||
       !selectedUnit ||
+      selectedUnit.isEnvoy ||
+      selectedUnit.isCaravan ||
       selectedUnit.faction !== gameState.activeFaction ||
       selectedUnit.hasAttacked
     ) {
       return keys;
     }
     for (const nb of getNeighbors(selectedUnit.position, gameState.map)) {
-      if (isSiegeableBuilding(gameState, nb)) {
+      if (isSiegeableBuilding(gameState, nb, selectedUnit.faction, selectedUnit)) {
         keys.add(hexKey(nb));
       }
     }
@@ -770,6 +806,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       {
         fogOfWar: Boolean(gameState.fogOfWar),
         customMapName: gameState.customMapName,
+        startingLordClassBySide: startingLordClassDraft,
       },
     );
     setHistory(createHistoryState(fresh));
@@ -814,6 +851,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       {
         fogOfWar: nextFogOfWar,
         customMapName,
+        startingLordClassBySide: startingLordClassDraft,
       },
     );
     setHistory(createHistoryState(fresh));
@@ -846,7 +884,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       gameState.factions,
       activeCount,
       gameState.racialHatred,
-      { fogOfWar: Boolean(gameState.fogOfWar) },
+      {
+        fogOfWar: Boolean(gameState.fogOfWar),
+        startingLordClassBySide: startingLordClassDraft,
+      },
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -875,6 +916,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       {
         fogOfWar: Boolean(gameState.fogOfWar),
         customMapName: gameState.customMapName,
+        startingLordClassBySide: startingLordClassDraft,
       },
     );
     setHistory(createHistoryState(fresh));
@@ -898,7 +940,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       factionDraft,
       playerCountDraft,
       racialHatredDraft,
-      { fogOfWar: Boolean(gameState.fogOfWar) },
+      {
+        fogOfWar: Boolean(gameState.fogOfWar),
+        startingLordClassBySide: startingLordClassDraft,
+      },
     );
     setHistory(createHistoryState(fresh));
     setSelectedUnitId(
@@ -1082,7 +1127,25 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     if (promoted !== gameState) {
       setHistory((prev) => commitState(prev, promoted));
       setPromotingUnitId(null);
+      setAwakeningMinimizedUnitId(null);
+      setAwakeningError(null);
     }
+  };
+
+  const handleConfirmAwakeningSkills = (skillIds: readonly OgreUpgradeSkillId[]) => {
+    if (!activeAwakening) return;
+    const res = chooseTwoHeadedAwakeningSkills(
+      gameState,
+      activeAwakening.entry.unitId,
+      skillIds,
+    );
+    if (!res.applied) {
+      setAwakeningError(res.error ?? '無法套用覺醒技能');
+      return;
+    }
+    setAwakeningError(null);
+    setAwakeningMinimizedUnitId(null);
+    setHistory((prev) => commitState(prev, res.state));
   };
 
   const handleEndTurn = () => {
@@ -1141,6 +1204,39 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     activeRoom,
     sideControl,
     gameState,
+  ]);
+
+  // Safety net: auto-resolve any pending Two-Headed Awakening belonging to an AI side
+  useEffect(() => {
+    if (!isUnlocked || gameState.winner !== null) return;
+    const queue = gameState.pendingAwakenings ?? [];
+    if (queue.length === 0) return;
+    const aiEntry = queue.find((entry) => {
+      const isAi = isMultiplayer
+        ? activeRoom?.seats[entry.faction]?.type !== 'human'
+        : sideControl[entry.faction] === 'ai';
+      return isAi;
+    });
+    if (!aiEntry || (isMultiplayer && !isRoomHost && !isManualAiTakeover)) return;
+    const targetUnit = gameState.units.find((u) => u.id === aiEntry.unitId && u.hp > 0);
+    if (!targetUnit) return;
+    const timer = window.setTimeout(() => {
+      const available = getAvailableTwoHeadedAwakeningSkills(targetUnit);
+      const picks = available.slice(0, Math.min(aiEntry.picksRequired, available.length)).map((s) => s.id);
+      const res = chooseTwoHeadedAwakeningSkills(gameState, aiEntry.unitId, picks);
+      if (res.applied) {
+        setHistory((prev) => ({ past: prev.past, present: res.state }));
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [
+    isUnlocked,
+    gameState,
+    isMultiplayer,
+    isRoomHost,
+    isManualAiTakeover,
+    activeRoom,
+    sideControl,
   ]);
 
   const kickAnimationLoop = useCallback(() => {
@@ -2232,9 +2328,204 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       return;
     }
 
+    // 2.4 Selected Envoy clicking an adjacent building or nearby alive WildNest:
+    // route to diplomacy / clear feedback, NEVER fall back to siege attack!
+    if (
+      selectedUnit &&
+      selectedUnit.isEnvoy &&
+      selectedUnit.faction === gameState.activeFaction
+    ) {
+      const distToPicked = hexDistance(selectedUnit.position, picked);
+      const pickedKey = hexKey(picked);
+      const pickedWildNest = (gameState.nests ?? []).find(
+        (n) => n.alive && hexEquals(n.center, picked),
+      );
+
+      // (a) Alive WildNest within pact range (<= 2 hexes)
+      if (pickedWildNest && distToPicked <= NEST_PACT_SIGN_MAX_DIST) {
+        const pactCheck = canSignNestKinPact(
+          gameState,
+          gameState.activeFaction,
+          selectedUnit.id,
+          pickedWildNest.id,
+        );
+        if (pactCheck.ok) {
+          handleSignNestKinPact(selectedUnit.id, pickedWildNest.id);
+        } else {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          setSaveNotice(`📜 無法締結同族巢穴契約：${pactCheck.reason ?? '條件未符合'}`);
+        }
+        return;
+      }
+
+      if (distToPicked === 1 && pickedTerrain && isBuildingTerrain(pickedTerrain.id)) {
+        const castleOwner = gameState.castleOwners[pickedKey];
+        const villageOwner = gameState.villageOwners[pickedKey];
+        const mercOwner = getMercCampOwner(gameState, picked);
+
+        // (b) Enemy castle (keep or any connected annex) -> mission delivery or treaty diplomacy
+        if (
+          pickedTerrain.id === 'castle' &&
+          castleOwner !== undefined &&
+          castleOwner !== selectedUnit.faction
+        ) {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          if (
+            selectedUnit.envoyMission?.targetSide === castleOwner &&
+            canCompleteEnvoyMission(gameState, selectedUnit)
+          ) {
+            handleCompleteEnvoyMission(selectedUnit.id);
+            return;
+          }
+          if (selectedUnit.hasAttacked) {
+            setSaveNotice('🕊️ 此使者本回合已執行過行動，無法進行外交談判。');
+            return;
+          }
+          const opt = getEnvoyTreatyOptions(gameState, selectedUnit.id).find(
+            (o) => o.targetFaction === castleOwner,
+          );
+          if (!opt) {
+            setSaveNotice('🕊️ 目標勢力目前無法進行外交談判。');
+            return;
+          }
+          const hasActionableTreaty =
+            opt.canSignNonAggression ||
+            opt.canSignMutualDefense ||
+            opt.canCancelNonAggression ||
+            opt.canCancelMutualDefense;
+          if (hasActionableTreaty) {
+            setSaveNotice(
+              `🕊️ 已靠近 ${opt.targetLabel} 城堡（友好 ${opt.friendliness >= 0 ? `+${opt.friendliness}` : opt.friendliness}），請於下方外交條約列點擊締結／取消條約。`,
+            );
+          } else {
+            setSaveNotice(
+              `🕊️ 無法與 ${opt.targetLabel} 簽約：需友好度 ≥ 50（目前 ${opt.friendliness >= 0 ? `+${opt.friendliness}` : opt.friendliness}），使者不可攻打建築。`,
+            );
+          }
+          return;
+        }
+
+        // (c) Neutral Mercenary Camp -> mercenary treaty check / notice
+        if (pickedTerrain.id === 'merc-camp' && mercOwner === undefined) {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          if (selectedUnit.hasAttacked) {
+            setSaveNotice('🕊️ 此使者本回合已執行過行動，無法與中立傭兵營談判。');
+            return;
+          }
+          const mercOpt = getEnvoyMercTreatyOption(gameState, selectedUnit.id);
+          if (
+            mercOpt &&
+            (mercOpt.canSignNonAggression ||
+              mercOpt.canSignMutualDefense ||
+              mercOpt.canCancelNonAggression ||
+              mercOpt.canCancelMutualDefense)
+          ) {
+            setSaveNotice(
+              `🕊️ 已靠近中立傭兵營地（友好 +${mercOpt.friendliness}），請於下方外交條約列締結／取消條約。`,
+            );
+          } else {
+            setSaveNotice(
+              `🕊️ 無法與中立傭兵營簽約：需友好度 ≥ 50（目前 +${mercOpt?.friendliness ?? 0}），使者不可攻打營地。`,
+            );
+          }
+          return;
+        }
+
+        // (d) Enemy-owned village / town / merc-camp -> explicit non-diplomatic notice (never attack)
+        const hostileOwner =
+          pickedTerrain.id === 'merc-camp' ? mercOwner : villageOwner;
+        if (hostileOwner !== undefined && hostileOwner !== selectedUnit.faction) {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          setSaveNotice(
+            '🕊️ 外交使者不可攻城，且村莊／城鎮／已佔領營地不支援外交；請前往對方城堡、中立傭兵營或同族野巢。',
+          );
+          return;
+        }
+      }
+    }
+
+    // 2.45 Selected Caravan clicking an adjacent building or WildNest:
+    // execute trade / mediation or show clear notice, NEVER fall back to siege attack!
+    if (
+      selectedUnit &&
+      selectedUnit.isCaravan &&
+      selectedUnit.faction === gameState.activeFaction
+    ) {
+      const distToPicked = hexDistance(selectedUnit.position, picked);
+      const pickedKey = hexKey(picked);
+      const pickedWildNest = (gameState.nests ?? []).find(
+        (n) => n.alive && hexEquals(n.center, picked),
+      );
+
+      if (distToPicked <= 1 && (pickedWildNest || (pickedTerrain && isBuildingTerrain(pickedTerrain.id)))) {
+        const tradeOpts = getCaravanTradeOptions(gameState, selectedUnit);
+        const matchedOpt = tradeOpts.find(
+          (o) =>
+            hexEquals(o.targetCastleCoord, picked) ||
+            (pickedTerrain?.id === 'castle' &&
+              o.targetKind === 'castle' &&
+              gameState.castleOwners[pickedKey] !== undefined &&
+              gameState.castleOwners[pickedKey] === o.targetCastleOwner),
+        );
+
+        if (matchedOpt) {
+          if (matchedOpt.canTrade) {
+            handleCaravanTrade(selectedUnit.id, matchedOpt.targetCastleCoord);
+            return;
+          }
+          if (matchedOpt.canMediate) {
+            handleCaravanMediate(selectedUnit.id, matchedOpt.targetCastleCoord);
+            return;
+          }
+          setInspectedTarget({ kind: 'building', coord: picked });
+          setSaveNotice(
+            matchedOpt.blockedByFeud
+              ? '🐪 雙方為不可調和世仇（-100），拒絕與商隊通商或協調。'
+              : '🐪 目標目前處於敵對或違約冷卻狀態，暫時無法與商隊交易。',
+          );
+          return;
+        }
+
+        if (pickedWildNest) {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          if (pickedWildNest.nestKind === 'raid' || !isSapientWildFamily(pickedWildNest.family)) {
+            setSaveNotice(
+              '🐪 商隊僅能與智慧種族巢穴（豺狼人／魚人／狗頭人／巨魔／食人魔）交易，無法與野獸或龍族副本交易。',
+            );
+          } else if (selectedUnit.hasAttacked) {
+            setSaveNotice('🐪 此商隊本回合已執行過行動，無法再次交易。');
+          } else {
+            setSaveNotice('🐪 該智慧種族巢穴距離上次商隊起點不足 3 格，請前往其他據點往返跑商。');
+          }
+          return;
+        }
+
+        const isUnownedVillageOrTown =
+          (pickedTerrain?.id === 'village' || pickedTerrain?.id === 'town') &&
+          gameState.villageOwners[pickedKey] === undefined;
+        if (!isUnownedVillageOrTown) {
+          setInspectedTarget({ kind: 'building', coord: picked });
+          if (selectedUnit.hasAttacked) {
+            setSaveNotice('🐪 此商隊本回合已執行過行動，無法再次交易或攻城。');
+          } else if (pickedTerrain?.id === 'castle' || pickedTerrain?.id === 'merc-camp') {
+            setSaveNotice(
+              '🐪 距離上次商隊起點不足 3 格（或為原起點），請前往其他主城、傭兵營或智慧種族巢穴交易。',
+            );
+          } else {
+            setSaveNotice(
+              '🐪 商隊不可攻打建築（僅可攻擊敵方單位，或與城堡／傭兵營／智慧種族巢穴交易）。',
+            );
+          }
+          return;
+        }
+      }
+    }
+
     // 2.5 Clicking an adjacent unowned fortified building executes siege attack
     if (
       selectedUnit &&
+      !selectedUnit.isEnvoy &&
+      !selectedUnit.isCaravan &&
       selectedUnit.faction === gameState.activeFaction &&
       !selectedUnit.hasAttacked &&
       siegeableBuildingKeys.has(hexKey(picked))
@@ -3293,6 +3584,24 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   🔥{getMercHatred(gameState, gameState.activeFaction)}
                 </span>
               )}
+              {(() => {
+                const waveInfo = getBeastTideWaveInfo(gameState.mapId, gameState.turn);
+                if (!waveInfo) return null;
+                return (
+                  <span
+                    className={`hidden md:inline px-1.5 py-0.5 rounded border text-[11px] font-bold ${
+                      waveInfo.isWaveTurn
+                        ? 'bg-rose-500/25 text-rose-200 border-rose-400/60 animate-pulse'
+                        : 'bg-violet-500/20 text-violet-200 border-violet-400/45'
+                    }`}
+                    title={`獸潮隘口：自第 ${waveInfo.config.startTurn} 回合起每 ${waveInfo.config.interval} 回合由存活巢穴湧出進攻獸群（清巢可停刷）`}
+                  >
+                    {waveInfo.isWaveTurn
+                      ? `🌊 獸潮第 ${waveInfo.waveNumber} 波進行中`
+                      : `🌊 下波獸潮：T${waveInfo.nextWaveTurn}`}
+                  </span>
+                );
+              })()}
               <span className="text-slate-400 text-[11px]">📊</span>
             </button>
 
@@ -3310,7 +3619,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               gameState.winner === null && (
                 <div className="px-3 py-1.5 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-center gap-2 text-[11px] text-sky-100">
                   <span>
-                    🏰 開局僅配置主帥英雄，請自行招募開局兵種（本回合招募後即可立即行動）
+                    👑 開局僅配置預設領主（弱化版英雄 Lv99，不佔正式英雄名額），請自行招募開局兵種（本回合招募後即可立即行動）
                   </span>
                   {availableCastles.length > 0 && (
                     <button
@@ -3323,6 +3632,21 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   )}
                 </div>
               )}
+
+            {localPendingAwakenings.length > 0 && !showAwakeningModal && gameState.winner === null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAwakeningMinimizedUnitId(null);
+                  setAwakeningError(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-violet-950/92 hover:bg-violet-900 border border-violet-400/75 shadow-xl backdrop-blur-md flex items-center gap-2 text-[11px] font-bold text-violet-100 animate-pulse transition-colors"
+              >
+                <span>
+                  ⚡ 待覺醒選擇（{localPendingAwakenings.length}）：{activeAwakening?.unit.name} — 點擊自選 {activeAwakening?.entry.picksRequired} 招
+                </span>
+              </button>
+            )}
 
             {/* Multiplayer Active Room HUD Banner */}
             {activeRoom && (
@@ -3711,7 +4035,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                           onClick={() => handleCaravanTrade(selectedUnit.id, opt.targetCastleCoord)}
                           className="px-2.5 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950"
                         >
-                          🐪 貿易 +{opt.goldEarned}G
+                          🐪 貿易{opt.targetLabel ? `·${opt.targetLabel}` : ''} +{opt.goldEarned}G
                         </button>
                       );
                     }
@@ -4598,14 +4922,18 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           turn={gameState.turn}
           populationUsed={activePopUsed}
           populationCap={activePopCap}
-          hasAliveHero={gameState.units.some(
-            (u) =>
-              u.faction === gameState.activeFaction &&
-              u.isHero &&
-              !u.isHybridHero &&
-              u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
-              u.hp > 0,
-          )}
+          heroCounts={getSideHeroCounts(gameState, gameState.activeFaction)}
+          hasAliveHero={
+            getSideHeroCounts(gameState, gameState.activeFaction).formalRacialHeroCount > 0
+          }
+          takenHeroIds={[
+            ...gameState.units
+              .filter((u) => u.isHero && !u.isStartingLord && u.hp > 0)
+              .map((u) => u.typeId),
+            ...(gameState.prisoners ?? [])
+              .filter((p) => p.unitSnapshot.isHero && !p.unitSnapshot.isStartingLord)
+              .map((p) => p.unitSnapshot.templateId),
+          ]}
           livingHybridHeroIds={gameState.units
             .filter(
               (u) =>
@@ -4633,11 +4961,31 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           playerCount={playerCountDraft}
           selectedMapId={mapDraft}
           factions={factionDraft}
+          startingLordClassBySide={startingLordClassDraft}
           racialHatred={racialHatredDraft}
           onSelectPlayerCount={setPlayerCountDraft}
           onSelectMapId={setMapDraft}
-          onSelectFaction={(side, id) =>
-            setFactionDraft((prev) => ({ ...prev, [side]: id }))
+          onSelectFaction={(side, id) => {
+            setFactionDraft((prev) => ({ ...prev, [side]: id }));
+            setStartingLordClassDraft((prev) => {
+              const cur = prev[side];
+              if (!cur) return prev;
+              const valid = getStartingLordClassCandidates(FACTION_PRESETS[id]);
+              if (valid.includes(cur)) return prev;
+              const next = { ...prev };
+              delete next[side];
+              return next;
+            });
+          }}
+          onSelectStartingLordClass={(side, baseTypeId) =>
+            setStartingLordClassDraft((prev) => {
+              if (!baseTypeId) {
+                const next = { ...prev };
+                delete next[side];
+                return next;
+              }
+              return { ...prev, [side]: baseTypeId };
+            })
           }
           onChangeRacialHatred={setRacialHatredDraft}
           onApply={handleApplyFactions}
@@ -4686,6 +5034,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           />
         );
       })()}
+      {/* Ogre Two-Headed Awakening Full-Pool Skill Selection Modal */}
+      {showAwakeningModal && activeAwakening && (
+        <AwakeningChoiceModal
+          key={activeAwakening.entry.unitId}
+          unit={activeAwakening.unit}
+          picksRequired={activeAwakening.entry.picksRequired}
+          error={awakeningError}
+          onConfirm={handleConfirmAwakeningSkills}
+          onMinimize={() => setAwakeningMinimizedUnitId(activeAwakening.entry.unitId)}
+        />
+      )}
       {/* Unit Codex / Encyclopedia Modal */}
       {showCodexModal && (
         <UnitCodexModal

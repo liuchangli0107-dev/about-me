@@ -150,6 +150,7 @@ export type MapPresetId =
   | 'bridge-crossing'
   | 'forest-ambush'
   | 'twin-castles'
+  | 'beast-tide-pass'
   | 'northrend-tundra'
   | 'uldum-canyon'
   | 'maelstrom-islands'
@@ -159,12 +160,28 @@ export type MapPresetId =
   | 'sixteen-castles'
   | 'azeroth-grand-war';
 
+export interface BeastTideConfig {
+  readonly initialWildNests: number;
+  readonly minCastleNestDistance: number;
+  readonly startTurn: number;
+  readonly interval: number;
+  readonly extraSpawnsPerNest: number;
+}
+
+export interface BeastTideWaveInfo {
+  readonly isWaveTurn: boolean;
+  readonly waveNumber: number;
+  readonly nextWaveTurn: number;
+  readonly config: BeastTideConfig;
+}
+
 export interface MapPresetDef {
   readonly id: MapPresetId;
   readonly name: string;
   readonly sizeLabel: string;
   readonly castleCount: number;
   readonly description: string;
+  readonly beastTide?: BeastTideConfig;
   readonly asciiRows: readonly string[];
   readonly westStarters: readonly OffsetCoord[];
   readonly eastStarters: readonly OffsetCoord[];
@@ -1159,10 +1176,89 @@ function buildAzerothGrandWar(): BuiltPreset {
   };
 }
 
+function buildBeastTidePass(): BuiltPreset {
+  const cols = 54;
+  const rows = 38;
+  const grid = createBaseGrid(cols, rows, 'G');
+  const placed: PlacedBuilding[] = [];
+
+  // 中環天然河道與隘口石橋（東西兩條縱河 + 南北兩條橫河，形成防線隘口）
+  for (let r = 6; r <= 31; r++) {
+    const isBridge = r === 12 || r === 19 || r === 26;
+    grid[r][11] = isBridge ? 'B' : 'R';
+    grid[r][42] = isBridge ? 'B' : 'R';
+  }
+  for (let c = 11; c <= 42; c++) {
+    const isBridge = c === 19 || c === 27 || c === 35;
+    if (grid[6][c] !== 'B') grid[6][c] = isBridge ? 'B' : 'R';
+    if (grid[31][c] !== 'B') grid[31][c] = isBridge ? 'B' : 'R';
+  }
+
+  // 散佈森林與丘陵構成天然掩護與外環荒原
+  scatterNaturalTerrain(grid, { forestThreshold: 4, hillsThreshold: 8, seedOffset: 73 });
+
+  // 內環 4 座對稱主堡（彼此間距 >= 13，四周留出寬廣外環獸潮荒原）
+  const nw = placeCastleOnGrid(grid, placed, 19, 12, 'G');
+  const ne = placeCastleOnGrid(grid, placed, 34, 12, 'G');
+  const sw = placeCastleOnGrid(grid, placed, 19, 25, 'G');
+  const se = placeCastleOnGrid(grid, placed, 34, 25, 'G');
+
+  // 確保 4 座主堡距離 <= 2 周邊全為平坦可通行地形（Lv1..Lv5 擴滿 6 格附屬絕不卡河卡山）
+  const castleAnchors = [nw[0], ne[0], sw[0], se[0]];
+  for (const anchor of castleAnchors) {
+    for (let r = Math.max(0, anchor.row - 2); r <= Math.min(rows - 1, anchor.row + 3); r++) {
+      for (let c = Math.max(0, anchor.col - 2); c <= Math.min(cols - 1, anchor.col + 3); c++) {
+        if (grid[r][c] !== 'C' && hexDistance({ col: c, row: r }, anchor) <= 2) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
+
+  // 內環聯絡平路（串聯 4 座主堡形成內線防禦）
+  for (let c = 21; c <= 33; c++) {
+    if (grid[12][c] !== 'C') grid[12][c] = 'G';
+    if (grid[25][c] !== 'C') grid[25][c] = 'G';
+  }
+  for (let r = 14; r <= 24; r++) {
+    if (grid[r][19] !== 'C') grid[r][19] = 'G';
+    if (grid[r][34] !== 'C') grid[r][34] = 'G';
+  }
+
+  // 側翼雙中立傭兵營地（M）
+  placePointBuilding(grid, placed, 6, 19, 'M', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 47, 19, 'M', MIN_BUILDING_SPACING, 'G');
+
+  // 外環高風險無主城鎮（T，出城高報酬誘因）
+  placePointBuilding(grid, placed, 27, 2, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 27, 35, 'T', MIN_BUILDING_SPACING, 'G');
+
+  // 四角外環無主村莊（V，可直接佔領）
+  placePointBuilding(grid, placed, 5, 4, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 48, 4, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 5, 34, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 48, 34, 'V', MIN_BUILDING_SPACING, 'G');
+
+  const nwS = startersFromCastle(nw, cols, rows, grid);
+  const neS = startersFromCastle(ne, cols, rows, grid);
+  const swS = startersFromCastle(sw, cols, rows, grid);
+  const seS = startersFromCastle(se, cols, rows, grid);
+  return {
+    asciiRows: finalizeRows(grid),
+    westStarters: nwS,
+    eastStarters: seS,
+    northWestStarters: nwS,
+    northEastStarters: neS,
+    southWestStarters: swS,
+    southEastStarters: seS,
+  };
+}
+
 const BUILT_CLASSIC_RIVER = buildClassicRiver();
 const BUILT_BRIDGE_CROSSING = buildBridgeCrossing();
 const BUILT_FOREST_AMBUSH = buildForestAmbush();
 const BUILT_TWIN_CASTLES = buildTwinCastles();
+const BUILT_BEAST_TIDE_PASS = buildBeastTidePass();
 const BUILT_NORTHREND_TUNDRA = buildNorthrendTundra();
 const BUILT_ULDUM_CANYON = buildUldumCanyon();
 const BUILT_MAELSTROM_ISLANDS = buildMaelstromIslands();
@@ -1208,6 +1304,22 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
     description:
       '2,052 格四方會戰戰場（最多 4 人，建築間距 ≥ 12 格）！四角三角形城堡群、跨河石橋、中央神殿、雙傭兵營地與雙巢穴。',
     ...BUILT_TWIN_CASTLES,
+  },
+  'beast-tide-pass': {
+    id: 'beast-tide-pass',
+    name: '獸潮隘口',
+    sizeLabel: '54×38 · 獸潮',
+    castleCount: 4,
+    description:
+      '2,052 格中型獸潮防禦戰場（最多 4 人）！內環 4 城道路互連、中環河橋隘口與側翼雙傭兵營，外環滿編 7 族野怪巢穴合圍並自第 3 回合起每 4 回合發動獸潮波次（清巢即停刷）。',
+    beastTide: {
+      initialWildNests: 7,
+      minCastleNestDistance: 7,
+      startTurn: 3,
+      interval: 4,
+      extraSpawnsPerNest: 1,
+    },
+    ...BUILT_BEAST_TIDE_PASS,
   },
   'northrend-tundra': {
     id: 'northrend-tundra',
@@ -1288,6 +1400,7 @@ export const MAP_PRESET_IDS: readonly MapPresetId[] = [
   'bridge-crossing',
   'forest-ambush',
   'twin-castles',
+  'beast-tide-pass',
   'northrend-tundra',
   'uldum-canyon',
   'maelstrom-islands',
@@ -1300,6 +1413,33 @@ export const MAP_PRESET_IDS: readonly MapPresetId[] = [
 
 export function getMapPreset(id: MapPresetId): MapPresetDef {
   return MAP_PRESETS[id];
+}
+
+export function getBeastTideWaveInfo(
+  mapId: MapPresetId | undefined,
+  turn: number,
+): BeastTideWaveInfo | null {
+  if (!mapId) return null;
+  const config = MAP_PRESETS[mapId]?.beastTide;
+  if (!config) return null;
+  const isWaveTurn =
+    turn >= config.startTurn && (turn - config.startTurn) % config.interval === 0;
+  const waveNumber = isWaveTurn
+    ? Math.floor((turn - config.startTurn) / config.interval) + 1
+    : 0;
+  const nextWaveTurn =
+    turn < config.startTurn
+      ? config.startTurn
+      : isWaveTurn
+        ? turn + config.interval
+        : config.startTurn +
+          (Math.floor((turn - config.startTurn) / config.interval) + 1) * config.interval;
+  return {
+    isWaveTurn,
+    waveNumber,
+    nextWaveTurn,
+    config,
+  };
 }
 
 export function createMapFromPreset(id: MapPresetId): GameMap {

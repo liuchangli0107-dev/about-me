@@ -26,16 +26,27 @@ import {
   type PlayableFactionId,
   type PlayerCount,
 } from '../core/pathfinding';
-import { FACTION_LABELS, UNIT_TEMPLATES } from '../core/state';
+import {
+  FACTION_LABELS,
+  STARTING_LORD_DAMAGE_BONUS,
+  STARTING_LORD_HP_BONUS,
+  UNIT_TEMPLATES,
+  getStartingLordClassCandidates,
+} from '../core/state';
 
 interface FactionSetupModalProps {
   readonly playerCount: PlayerCount;
   readonly selectedMapId: MapPresetId;
   readonly factions: Readonly<Record<PlayableFactionId, FactionPresetId>>;
+  readonly startingLordClassBySide?: Readonly<Partial<Record<PlayableFactionId, string>>>;
   readonly racialHatred: RacialHatredMap;
   readonly onSelectPlayerCount: (count: PlayerCount) => void;
   readonly onSelectMapId: (mapId: MapPresetId) => void;
   readonly onSelectFaction: (side: PlayableFactionId, id: FactionPresetId) => void;
+  readonly onSelectStartingLordClass?: (
+    side: PlayableFactionId,
+    baseTypeId: string | undefined,
+  ) => void;
   readonly onChangeRacialHatred: (next: RacialHatredMap) => void;
   readonly onApply: () => void;
   readonly onCancel: () => void;
@@ -82,10 +93,12 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
   playerCount,
   selectedMapId,
   factions,
+  startingLordClassBySide = {},
   racialHatred,
   onSelectPlayerCount,
   onSelectMapId,
   onSelectFaction,
+  onSelectStartingLordClass,
   onChangeRacialHatred,
   onApply,
   onCancel,
@@ -123,18 +136,76 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
     }
   };
 
+  const selectFactionWithLordReset = (
+    side: PlayableFactionId,
+    nextFactionId: FactionPresetId,
+  ) => {
+    onSelectFaction(side, nextFactionId);
+    if (onSelectStartingLordClass) {
+      const currentLord = startingLordClassBySide[side];
+      if (currentLord) {
+        const nextCandidates = getStartingLordClassCandidates(
+          FACTION_PRESETS[nextFactionId],
+        );
+        if (!nextCandidates.includes(currentLord)) {
+          onSelectStartingLordClass(side, undefined);
+        }
+      }
+    }
+  };
+
   const handleLaunchAll21RacesPreset = () => {
     onSelectMapId('azeroth-grand-war');
     onSelectPlayerCount(21);
     ALL_FACTION_IDS.forEach((side, idx) => {
-      onSelectFaction(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
+      selectFactionWithLordReset(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
     });
   };
 
   const handleAssignAllDistinct = () => {
     activeSides.forEach((side, idx) => {
-      onSelectFaction(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
+      selectFactionWithLordReset(side, FACTION_PRESET_IDS[idx % FACTION_PRESET_IDS.length]);
     });
+  };
+
+  const renderLordClassSelect = (side: PlayableFactionId) => {
+    if (!onSelectStartingLordClass) return null;
+    const preset = FACTION_PRESETS[factions[side]];
+    const candidates = getStartingLordClassCandidates(preset);
+    const currentValue =
+      startingLordClassBySide[side] && candidates.includes(startingLordClassBySide[side]!)
+        ? startingLordClassBySide[side]!
+        : '';
+    return (
+      <div className="mt-2 p-2 rounded-lg bg-slate-900/80 border border-amber-500/35 space-y-1">
+        <label
+          htmlFor={`lord-class-${side}`}
+          className="block text-[10px] font-bold text-amber-200"
+        >
+          👑 預設領主職業（Lv99 弱化英雄 · 佔 1 人口）
+        </label>
+        <select
+          id={`lord-class-${side}`}
+          aria-label={`${FACTION_LABELS[side]}預設領主職業`}
+          value={currentValue}
+          onChange={(e) =>
+            onSelectStartingLordClass(side, e.target.value || undefined)
+          }
+          className="w-full px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-950 text-slate-100 border border-slate-600 outline-none focus:border-amber-400"
+        >
+          <option value="">🎲 隨機（由本局種子決定）</option>
+          {candidates.map((cid) => {
+            const tpl = UNIT_TEMPLATES[cid];
+            if (!tpl) return null;
+            return (
+              <option key={cid} value={cid}>
+                {tpl.name}（HP {tpl.maxHp + STARTING_LORD_HP_BONUS} · MP {tpl.maxMoves} · 傷+{STARTING_LORD_DAMAGE_BONUS}）
+              </option>
+            );
+          })}
+        </select>
+      </div>
+    );
   };
 
   const setCampPairFriendliness = (
@@ -188,9 +259,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
 
     return (
       <div key={side}>
-        <div className={`text-xs font-bold mb-3 ${style.text}`}>
+        <div className={`text-xs font-bold mb-2 ${style.text}`}>
           {FACTION_LABELS[side]}（初始 1 座城堡）
         </div>
+        <div className="mb-3">{renderLordClassSelect(side)}</div>
         <div className="space-y-4">
           {CAMP_IDS.map((campId) => {
             const camp = CAMPS[campId];
@@ -223,7 +295,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() => onSelectFaction(side, preset.id)}
+                        onClick={() => selectFactionWithLordReset(side, preset.id)}
                         className={`w-full text-left p-3 rounded-xl border transition-all ${
                           isSelected
                             ? style.border
@@ -680,7 +752,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       aria-label={`${FACTION_LABELS[side]}種族選擇`}
                       value={factions[side]}
                       onChange={(e) =>
-                        onSelectFaction(side, e.target.value as FactionPresetId)
+                        selectFactionWithLordReset(side, e.target.value as FactionPresetId)
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-100 border border-slate-600 outline-none"
                     >
@@ -697,6 +769,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                         </optgroup>
                       ))}
                     </select>
+                    {renderLordClassSelect(side)}
                     <div className="text-[10px] text-amber-300/90 leading-snug">
                       ✦ {race.traitSummary}
                     </div>

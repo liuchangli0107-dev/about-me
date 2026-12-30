@@ -11,6 +11,7 @@ import {
   FACTION_PRESETS,
   FACTION_PRESET_IDS,
   RACES,
+  getFactionHeroIds,
   type FactionPresetId,
 } from '../core/factions';
 import {
@@ -266,60 +267,66 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <p className="text-xs text-slate-300">{preset.description}</p>
         </div>
 
-        {/* Racial Hero Card (Lv99 Cap, Unpromotable) */}
-        {preset.heroId && UNIT_TEMPLATES[preset.heroId] && (() => {
-          const hero = UNIT_TEMPLATES[preset.heroId];
-          return (
-            <div className="p-4 rounded-xl bg-gradient-to-r from-amber-950/45 via-yellow-950/30 to-amber-950/45 border border-amber-400/60 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-extrabold text-yellow-200">
-                    👑 種族英雄：{hero.name}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/25 text-yellow-200 border border-yellow-400/50">
-                    上限 Lv99 · 不可轉職 · 同陣營限 1 名
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 text-amber-200">
-                    {hero.cost}G
-                  </span>
-                  <span className="text-xs font-mono text-slate-200">
-                    HP {hero.maxHp} · MP {hero.maxMoves}
+        {/* Racial Hero Cards (Lv99 Cap, Unpromotable, >=2 per faction, 1 per side) */}
+        <div className="space-y-2.5">
+          {getFactionHeroIds(preset).map((hid) => {
+            const hero = UNIT_TEMPLATES[hid];
+            if (!hero) return null;
+            return (
+              <div
+                key={hid}
+                className="p-4 rounded-xl bg-gradient-to-r from-amber-950/45 via-yellow-950/30 to-amber-950/45 border border-amber-400/60 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-yellow-200">
+                      👑 種族英雄：{hero.name}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/25 text-yellow-200 border border-yellow-400/50">
+                      上限 Lv99 · 不可轉職 · 每勢力限 1 位正式英雄（含被俘）
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 text-amber-200">
+                      {hero.cost}G
+                    </span>
+                    <span className="text-xs font-mono text-slate-200">
+                      HP {hero.maxHp} · MP {hero.maxMoves}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-300">
+                    抗性：{formatResistances(hero)}
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-slate-300">
-                  抗性：{formatResistances(hero)}
-                </span>
-              </div>
-              {hero.specialSummary && (
-                <p className="text-xs text-amber-200/95">{hero.specialSummary}</p>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {hero.abilities?.map((ab) => (
-                  <span
-                    key={ab}
-                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/25 text-indigo-200 border border-indigo-400/40"
-                  >
-                    ✦ {UNIT_ABILITY_LABELS[ab]}
-                  </span>
-                ))}
-                {hero.weapons.map((w) => (
-                  <span
-                    key={w.id}
-                    className="px-2.5 py-0.5 rounded bg-slate-900/90 border border-amber-500/35 text-[11px] font-mono text-slate-100"
-                  >
-                    {w.name}（{RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type] ?? w.type}）{' '}
-                    <span className="text-amber-300 font-bold">
-                      {w.damage}×{w.strikes}
+                {hero.specialSummary && (
+                  <p className="text-xs text-amber-200/95">{hero.specialSummary}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {hero.abilities?.map((ab) => (
+                    <span
+                      key={ab}
+                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/25 text-indigo-200 border border-indigo-400/40"
+                    >
+                      ✦ {UNIT_ABILITY_LABELS[ab]}
                     </span>
-                    {w.specials?.length
-                      ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
-                      : ''}
-                  </span>
-                ))}
+                  ))}
+                  {hero.weapons.map((w) => (
+                    <span
+                      key={w.id}
+                      className="px-2.5 py-0.5 rounded bg-slate-900/90 border border-amber-500/35 text-[11px] font-mono text-slate-100"
+                    >
+                      {w.name}（{RANGE_LABELS[w.range]}/{DAMAGE_TYPE_LABELS[w.type] ?? w.type}）{' '}
+                      <span className="text-amber-300 font-bold">
+                        {w.damage}×{w.strikes}
+                      </span>
+                      {w.specials?.length
+                        ? ` [${w.specials.map((s) => WEAPON_SPECIAL_LABELS[s]).join('+')}]`
+                        : ''}
+                    </span>
+                  ))}
+                </div>
               </div>
-            </div>
-          );
-        })()}
+            );
+          })}
+        </div>
 
         {/* Hybrid Heroes with Affinity to this Race */}
         {(() => {
@@ -386,7 +393,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-amber-300">
-                Lv5 花費 20G 覺醒 · 隨機疊加 3 項技能（食人魔（Ogre）另可招降相鄰野怪「荒野食人魔」）
+                Lv5 花費 20G 覺醒 · 玩家於完整技能池自選 3 項技能（食人魔（Ogre）另可決鬥招降相鄰野怪「荒野食人魔」）
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

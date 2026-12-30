@@ -19,12 +19,12 @@ import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from '
 import { TERRAINS, getTerrainAt } from './map';
 import type { Rng } from './rng';
 import {
-  GOBROU_HERO_TEMPLATE_ID,
   UNIT_TEMPLATES,
   advanceUnit,
   attackBuilding,
   attackUnit,
   canPromoteUnit,
+  canRecruitHero,
   canRecruitUnitByPopulation,
   canSubjugateCreep,
   computeReachableForUnit,
@@ -629,7 +629,9 @@ export function stepAiUnit(
       const promoting = nextState.units.find((u) => u.id === pending.unitId);
       if (!promoting) break;
       const chosen = chooseBestAdvancement(nextState, promoting, pending.options);
-      const advanced = advanceUnit(nextState, pending.unitId, chosen);
+      const advanced = advanceUnit(nextState, pending.unitId, chosen, {
+        autoResolveAwakening: true,
+      });
       if (advanced === nextState) break;
       nextState = advanced;
     }
@@ -655,36 +657,13 @@ export function stepAiRecruit(state: GameState): AiStepResult {
 
   const gold = state.gold[faction];
   const factionRaceId = FACTION_PRESETS[state.factions[faction]].raceId;
-  const hasAliveRacialHero = state.units.some(
-    (u) =>
-      u.faction === faction &&
-      u.isHero &&
-      !u.isHybridHero &&
-      u.typeId !== GOBROU_HERO_TEMPLATE_ID &&
-      u.hp > 0,
-  );
-  const livingUniqueSpecialHeroIds = new Set(
-    state.units
-      .filter(
-        (u) =>
-          (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) && u.hp > 0,
-      )
-      .map((u) => u.typeId),
-  );
 
   const recruitIds = getRecruitableUnitIds(state, faction);
   const affordable = recruitIds.filter((id) => {
     const tpl = UNIT_TEMPLATES[id];
     if (!tpl) return false;
     if (tpl.isEnvoy) return false;
-    if (id === GOBROU_HERO_TEMPLATE_ID) {
-      if (livingUniqueSpecialHeroIds.has(id)) return false;
-    } else if (tpl.isHybridHero) {
-      if (livingUniqueSpecialHeroIds.has(id)) return false;
-      if (!hasParentRaceAffinity(tpl, factionRaceId)) {
-        return false;
-      }
-    } else if (tpl.isHero && hasAliveRacialHero) {
+    if (tpl.isHero && !canRecruitHero(state, faction, id).allowed) {
       return false;
     }
     return (
@@ -795,7 +774,9 @@ export function stepAiPromote(state: GameState): GameState {
       options.length === 1
         ? options[0]
         : chooseBestAdvancement(current, unit, options);
-    current = advanceUnit(current, unit.id, chosen);
+    current = advanceUnit(current, unit.id, chosen, {
+      autoResolveAwakening: true,
+    });
   }
   return current;
 }

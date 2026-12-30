@@ -233,6 +233,7 @@ const TYPE_TO_PROTOTYPE: Readonly<Record<string, PiecePrototypeId>> = {
   'dragonkin-chronomancer': 'dragon-aspect',
 
   // 2 食人魔／巨魔
+  'ogre-raider': 'ogre',
   'wild-ogre-bruiser': 'ogre',
   'wild-ogre-youngling': 'ogre',
   'wild-ogre-overlord': 'ogre',
@@ -293,6 +294,28 @@ const TYPE_TO_PROTOTYPE: Readonly<Record<string, PiecePrototypeId>> = {
   'hero-hybrid-arator': 'paladin',
   'hero-hybrid-medan': 'mage',
   'hero-gobrou': 'goblin-sapper',
+  // 新增 21 位種族第二英雄（重用既有 28 核心原型）
+  'hero-human-antonidas': 'mage',
+  'hero-night-elf-malfurion': 'druid',
+  'hero-dwarf-moira': 'priest',
+  'hero-draenei-maraad': 'paladin',
+  'hero-worgen-crowley': 'hunter',
+  'hero-gnome-millhouse': 'mage',
+  'hero-void-elf-umbric': 'warlock',
+  'hero-kul-tiran-tandred': 'warrior',
+  'hero-orc-grommash': 'warrior',
+  'hero-tauren-hamuul': 'druid',
+  'hero-undead-putress': 'warlock',
+  'hero-blood-elf-liadrin': 'paladin',
+  'hero-troll-rokhan': 'shaman',
+  'hero-nightborne-oculeth': 'rogue',
+  'hero-bilgewater-gallywix': 'goblin-engineer',
+  'hero-zandalari-rastakhan': 'troll',
+  'hero-pandaren-lili': 'priest',
+  'hero-goblin-noggenfogger': 'goblin-sapper',
+  'hero-earthen-brinthe': 'shaman',
+  'hero-ogre-margok': 'ogre',
+  'hero-dragonkin-kalecgos': 'dragon-aspect',
 
   // 7 傭兵分支＋群潮／龍軍團傭兵
   'merc-ethereal-arcanist': 'merc-ethereal',
