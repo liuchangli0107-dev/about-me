@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class RemoteDnsQuotaTest extends TestCase
@@ -216,6 +217,106 @@ class RemoteDnsQuotaTest extends TestCase
                 ->assertStatus(200)
                 ->assertJsonCount(2, 'groups')
                 ->assertJsonPath('groups.1.group_name', 'czbooks.net');
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_remote_extend_plus_10_uses_used_minutes_baseline_when_over_or_at_limit(): void
+    {
+        $user = User::factory()->create([
+            'username' => 'remote_ext_admin',
+            'role' => 'admin',
+            'is_active' => true,
+            'can_access_dns' => true,
+            'can_access_quota' => true,
+            'can_access_wesnoth' => true,
+        ]);
+        $token = $user->createToken('test')->plainTextToken;
+
+        // 2026-12-24 週四（平日）
+        Carbon::setTestNow(Carbon::parse('2026-12-24 14:00:00'));
+
+        try {
+            // 1. 已超時（used=75, limit=60）-> +10 後 limit=85, remaining=10, is_blocked=false
+            $overRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/dns-quota/groups', [
+                    'device_name' => 'Mac-Ext',
+                    'group_name' => 'YouTube',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'domains' => ['*.youtube.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $overId = (int) $overRes->json('groups.0.id');
+
+            DB::table('dns_quota_groups')->where('id', $overId)->update([
+                'used_minutes' => 75.0,
+                'used_date' => '2026-12-24',
+                'is_blocked' => true,
+            ]);
+
+            $afterOver = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/dns-quota/groups/{$overId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(85, $afterOver->json('groups.0.total_limit'));
+            $this->assertSame(25, $afterOver->json('groups.0.extra_minutes'));
+            $this->assertEquals(10.0, (float) $afterOver->json('groups.0.remaining_minutes'));
+            $this->assertFalse((bool) $afterOver->json('groups.0.is_blocked'));
+            $this->assertSame('active', $afterOver->json('groups.0.status'));
+
+            // 2. 剛好用完（used=60, limit=60）-> +10 後 limit=70, remaining=10, is_blocked=false
+            $exactRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/dns-quota/groups', [
+                    'device_name' => 'Mac-Ext',
+                    'group_name' => 'Instagram',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'domains' => ['*.instagram.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $exactId = (int) $exactRes->json('groups.1.id');
+
+            DB::table('dns_quota_groups')->where('id', $exactId)->update([
+                'used_minutes' => 60.0,
+                'used_date' => '2026-12-24',
+                'is_blocked' => true,
+            ]);
+
+            $afterExact = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/dns-quota/groups/{$exactId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(70, $afterExact->json('groups.1.total_limit'));
+            $this->assertEquals(10.0, (float) $afterExact->json('groups.1.remaining_minutes'));
+            $this->assertFalse((bool) $afterExact->json('groups.1.is_blocked'));
+
+            // 3. 尚未用完（used=20, limit=60）-> +10 後 limit=70（不把未用額度縮短）
+            $underRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/dns-quota/groups', [
+                    'device_name' => 'Mac-Ext',
+                    'group_name' => 'Pinterest',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'domains' => ['*.pinterest.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $underId = (int) $underRes->json('groups.2.id');
+
+            DB::table('dns_quota_groups')->where('id', $underId)->update([
+                'used_minutes' => 20.0,
+                'used_date' => '2026-12-24',
+                'is_blocked' => false,
+            ]);
+
+            $afterUnder = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/dns-quota/groups/{$underId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(70, $afterUnder->json('groups.2.total_limit'));
+            $this->assertEquals(50.0, (float) $afterUnder->json('groups.2.remaining_minutes'));
+            $this->assertFalse((bool) $afterUnder->json('groups.2.is_blocked'));
         } finally {
             Carbon::setTestNow();
         }

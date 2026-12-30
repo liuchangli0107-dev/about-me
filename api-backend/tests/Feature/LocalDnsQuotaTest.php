@@ -241,4 +241,108 @@ class LocalDnsQuotaTest extends TestCase
             Carbon::setTestNow();
         }
     }
+
+    public function test_extend_plus_10_uses_used_minutes_baseline_when_over_or_at_limit_and_unblocks(): void
+    {
+        $user = User::factory()->create([
+            'username' => 'quotaextend',
+            'role' => 'admin',
+            'is_active' => true,
+            'can_access_dns' => true,
+            'can_access_quota' => true,
+            'can_access_wesnoth' => true,
+        ]);
+        $token = $user->createToken('test')->plainTextToken;
+
+        // 2026-12-24 為週四（平日）
+        Carbon::setTestNow(Carbon::parse('2026-12-24 12:00:00'));
+
+        try {
+            $pdo = new PDO('sqlite:' . $this->tempDbPath);
+
+            // 情境 1：已超時（used = 75, limit = 60）-> 按 +10 後 limit = 85、剩餘 10 分鐘且解除封鎖
+            $overRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/local/dns-quota/groups', [
+                    'group_name' => 'YouTube',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'gap_threshold' => 10,
+                    'domains' => ['*.youtube.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $overId = (int) $overRes->json('groups.0.id');
+
+            $ins = $pdo->prepare("INSERT INTO dns_logs (timestamp, domain, client_ip) VALUES (?, ?, '127.0.0.1')");
+            for ($m = 0; $m <= 70; $m += 5) {
+                $ts = Carbon::parse('2026-12-24 10:00:00')->addMinutes($m)->format('Y-m-d H:i:s');
+                $ins->execute([$ts, 'www.youtube.com']);
+            }
+            // 10:00 .. 11:14 -> 1 + 74 = 75.0 分鐘
+            $ins->execute(['2026-12-24 11:14:00', 'www.youtube.com']);
+
+            $beforeOver = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->getJson('/api/local/dns-quota')
+                ->assertStatus(200);
+            $this->assertSame(75, (int) round((float) $beforeOver->json('groups.0.used_minutes')));
+            $this->assertTrue((bool) $beforeOver->json('groups.0.is_blocked'));
+
+            $afterOver = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/local/dns-quota/groups/{$overId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(85, $afterOver->json('groups.0.total_limit'));
+            $this->assertSame(25, $afterOver->json('groups.0.extra_minutes'));
+            $this->assertEquals(10.0, (float) $afterOver->json('groups.0.remaining_minutes'));
+            $this->assertFalse((bool) $afterOver->json('groups.0.is_blocked'));
+            $this->assertSame('active', $afterOver->json('groups.0.status'));
+
+            // 情境 2：剛好用完（used = 60, limit = 60）-> 按 +10 後 limit = 70、剩餘 10 分鐘且解除封鎖
+            $exactRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/local/dns-quota/groups', [
+                    'group_name' => 'Instagram',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'gap_threshold' => 10,
+                    'domains' => ['*.instagram.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $exactId = (int) $exactRes->json('groups.1.id');
+
+            for ($m = 0; $m <= 55; $m += 5) {
+                $ts = Carbon::parse('2026-12-24 10:00:00')->addMinutes($m)->format('Y-m-d H:i:s');
+                $ins->execute([$ts, 'www.instagram.com']);
+            }
+            // 10:00 .. 10:59 -> 1 + 59 = 60.0 分鐘
+            $ins->execute(['2026-12-24 10:59:00', 'www.instagram.com']);
+
+            $afterExact = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/local/dns-quota/groups/{$exactId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(70, $afterExact->json('groups.1.total_limit'));
+            $this->assertEquals(10.0, (float) $afterExact->json('groups.1.remaining_minutes'));
+            $this->assertFalse((bool) $afterExact->json('groups.1.is_blocked'));
+
+            // 情境 3：尚未用完（used = 0, limit = 60）-> 按 +10 後 limit = 70（不把原上限縮短）
+            $underRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson('/api/local/dns-quota/groups', [
+                    'group_name' => 'Pinterest',
+                    'weekday_limit' => 60,
+                    'weekend_limit' => 120,
+                    'gap_threshold' => 10,
+                    'domains' => ['*.pinterest.com'],
+                    'force_mode' => 'auto',
+                ])
+                ->assertStatus(201);
+            $underId = (int) $underRes->json('groups.2.id');
+
+            $afterUnder = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->postJson("/api/local/dns-quota/groups/{$underId}/extend", ['minutes' => 10])
+                ->assertStatus(200);
+            $this->assertSame(70, $afterUnder->json('groups.2.total_limit'));
+            $this->assertEquals(70.0, (float) $afterUnder->json('groups.2.remaining_minutes'));
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
 }

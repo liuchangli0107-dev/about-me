@@ -727,7 +727,11 @@ class LocalDnsQuotaController extends Controller
 
         try {
             $pdo = $this->connectDnsMonitorDb();
-            $stmt = $pdo->prepare('SELECT group_name FROM quota_groups WHERE id = ?');
+            $stmt = $pdo->prepare('
+                SELECT group_name, weekday_limit, weekend_limit, gap_threshold, domains_json
+                FROM quota_groups
+                WHERE id = ?
+            ');
             $stmt->execute([$id]);
             $row = $stmt->fetch();
 
@@ -736,14 +740,39 @@ class LocalDnsQuotaController extends Controller
             }
 
             $groupName = (string) $row['group_name'];
-            $todayStr = Carbon::now()->format('Y-m-d');
+            $now = Carbon::now();
+            $todayStr = $now->format('Y-m-d');
 
             if (!empty($validated['reset'])) {
                 $del = $pdo->prepare('DELETE FROM quota_extensions WHERE date_str = ? AND group_name = ?');
                 $del->execute([$todayStr, $groupName]);
             } elseif (isset($validated['minutes']) && (int) $validated['minutes'] !== 0) {
-                $ins = $pdo->prepare('INSERT INTO quota_extensions (date_str, group_name, extra_minutes) VALUES (?, ?, ?)');
-                $ins->execute([$todayStr, $groupName, (int) $validated['minutes']]);
+                $requestedMinutes = (int) $validated['minutes'];
+                $effectiveDelta = $requestedMinutes;
+
+                if ($requestedMinutes > 0) {
+                    $settings = $this->loadSettings($pdo);
+                    $decoded = json_decode((string) ($row['domains_json'] ?? '[]'), true);
+                    $domains = is_array($decoded)
+                        ? array_values(array_filter(array_map(fn ($d) => strtolower(trim((string) $d)), $decoded)))
+                        : [];
+                    $gapThreshold = max(1, (int) ($row['gap_threshold'] ?: $settings['default_gap_threshold']));
+                    $baseLimit = $now->isWeekend()
+                        ? max(0, (int) $row['weekend_limit'])
+                        : max(0, (int) $row['weekday_limit']);
+                    $currentExtra = $this->getExtraMinutesToday($pdo, $groupName, $todayStr);
+                    $rawLimit = $baseLimit + $currentExtra;
+                    $currentLimit = max(0, $rawLimit);
+                    $usedMinutes = $this->calculateGroupUsedMinutes($pdo, $domains, $todayStr . ' 00:00:00', $gapThreshold);
+                    // 以 max(目前上限, ceil(已用時間)) + requestedMinutes 為新上限，確保超時立即補足完整可用時間且不縮短未用額度
+                    $newLimit = max($currentLimit, (int) ceil(max(0.0, $usedMinutes))) + $requestedMinutes;
+                    $effectiveDelta = $newLimit - $rawLimit;
+                }
+
+                if ($effectiveDelta !== 0) {
+                    $ins = $pdo->prepare('INSERT INTO quota_extensions (date_str, group_name, extra_minutes) VALUES (?, ?, ?)');
+                    $ins->execute([$todayStr, $groupName, $effectiveDelta]);
+                }
             } else {
                 return response()->json(['error' => '請指定延長分鐘數或重設旗標'], 422);
             }

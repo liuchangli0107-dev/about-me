@@ -614,7 +614,8 @@ class RemoteDnsQuotaController extends Controller
 
             $deviceName = (string) $existing->device_name;
             $groupName = (string) $existing->group_name;
-            $todayStr = Carbon::now()->format('Y-m-d');
+            $now = Carbon::now();
+            $todayStr = $now->format('Y-m-d');
 
             if (!empty($validated['reset'])) {
                 DB::table('dns_quota_extensions')
@@ -623,14 +624,47 @@ class RemoteDnsQuotaController extends Controller
                     ->where('group_name', $groupName)
                     ->delete();
             } elseif (isset($validated['minutes']) && (int) $validated['minutes'] !== 0) {
-                DB::table('dns_quota_extensions')->insert([
-                    'device_name' => $deviceName,
-                    'date_str' => $todayStr,
-                    'group_name' => $groupName,
-                    'extra_minutes' => (int) $validated['minutes'],
-                    'source' => 'remote',
-                    'created_at' => Carbon::now(),
-                ]);
+                $requestedMinutes = (int) $validated['minutes'];
+                $effectiveDelta = $requestedMinutes;
+
+                if ($requestedMinutes > 0) {
+                    $baseLimit = $now->isWeekend()
+                        ? max(0, (int) $existing->weekend_limit)
+                        : max(0, (int) $existing->weekday_limit);
+                    $currentExtra = (int) DB::table('dns_quota_extensions')
+                        ->where('device_name', $deviceName)
+                        ->where('date_str', $todayStr)
+                        ->where('group_name', $groupName)
+                        ->sum('extra_minutes');
+                    $rawLimit = $baseLimit + $currentExtra;
+                    $currentLimit = max(0, $rawLimit);
+                    $usedMinutes = ($existing->used_date === $todayStr)
+                        ? max(0.0, (float) $existing->used_minutes)
+                        : 0.0;
+                    // 以 max(目前上限, ceil(已用時間)) + requestedMinutes 為新上限，確保超時狀態立即補足可用時間且不縮短未用額度
+                    $newLimit = max($currentLimit, (int) ceil($usedMinutes)) + $requestedMinutes;
+                    $effectiveDelta = $newLimit - $rawLimit;
+
+                    if ($existing->force_mode === 'auto' && $usedMinutes < $newLimit && $existing->is_blocked) {
+                        DB::table('dns_quota_groups')
+                            ->where('id', $id)
+                            ->update([
+                                'is_blocked' => false,
+                                'updated_at' => $now,
+                            ]);
+                    }
+                }
+
+                if ($effectiveDelta !== 0) {
+                    DB::table('dns_quota_extensions')->insert([
+                        'device_name' => $deviceName,
+                        'date_str' => $todayStr,
+                        'group_name' => $groupName,
+                        'extra_minutes' => $effectiveDelta,
+                        'source' => 'remote',
+                        'created_at' => $now,
+                    ]);
+                }
             } else {
                 return response()->json(['error' => '請指定延長分鐘數或重設旗標'], 422);
             }

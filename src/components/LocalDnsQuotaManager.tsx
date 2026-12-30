@@ -286,10 +286,13 @@ const LocalDnsQuotaManager: React.FC = () => {
         apiMode,
       );
       setData(next);
+      const updatedGroup = next.groups.find((g) => g.id === group.id);
       showToast(
         reset
           ? `已重設 ${group.group_name} 今日延長時間`
-          : `已調整 ${group.group_name} 今日配額 ${minutes && minutes > 0 ? `+${minutes}` : minutes} 分鐘`,
+          : updatedGroup && minutes && minutes > 0
+            ? `已為 ${group.group_name} 延長 +${minutes} 分鐘（新上限 ${updatedGroup.total_limit} 分，剩餘 ${updatedGroup.remaining_minutes} 分）`
+            : `已調整 ${group.group_name} 今日配額 ${minutes && minutes > 0 ? `+${minutes}` : minutes} 分鐘`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '調整延長時間失敗');
@@ -947,6 +950,7 @@ const LocalDnsQuotaManager: React.FC = () => {
                           type="button"
                           disabled={busyId === `ext-${group.id}`}
                           onClick={() => void handleExtend(group, mins)}
+                          title={`以目前上限與已用時間較大者為基準 +${mins} 分鐘，確保超時立即解除並增加 ${mins} 分鐘可用時間`}
                           className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 transition-colors"
                         >
                           +{mins}分
