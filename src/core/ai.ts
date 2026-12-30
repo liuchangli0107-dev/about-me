@@ -52,6 +52,8 @@ import {
   getActiveSides,
   getAiDifficulty,
   getBuildingHp,
+  canResearchRacialTech,
+  castUnitRacialActiveSkill,
   getBuildingOwner,
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
@@ -70,13 +72,16 @@ import {
   getNestKinAffinity,
   getNestPactCooldownRemaining,
   getNestPactCost,
+  getRacialTechTreeForRace,
   getRecruitableCastleHexes,
   getRecruitableUnitIds,
   getShrineBonus,
   getSidePopulationCap,
   getSidePopulationUsed,
+  getUnitAvailableRacialActiveSkills,
   getUnitPopulationCost,
   getUnitPromotionOptions,
+  getUnitRacialCombatModifiers,
   hasMercNonAggressionTreaty,
   hasMercTreaty,
   hasNestKinPact,
@@ -91,6 +96,7 @@ import {
   isDragonRiderUnit,
   isEnvoyProtectedFromAttacker,
   isExtraHeroType,
+  isRacialSkillHostileTarget,
   isSapientWildFamily,
   isSiegeableBuilding,
   isUnitVisibleToSides,
@@ -98,6 +104,7 @@ import {
   moveUnit,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  researchRacialTech,
   signNestKinPact,
   signOrCancelMercTreaty,
   signOrCancelTreaty,
@@ -430,12 +437,18 @@ function scoreAttackCandidate(
     attacker,
   );
 
+  const racialMods = getUnitRacialCombatModifiers(
+    state,
+    { ...attacker, position: dest },
+    defender,
+    weapon,
+  );
   const pred = predictCombat({
     attacker,
     defender,
     attackerWeapon: weapon,
-    attackerDefense: atkDefense,
-    defenderDefense: defDefense,
+    attackerDefense: Math.min(80, atkDefense + racialMods.attackerTerrainDefenseBonus),
+    defenderDefense: Math.min(80, defDefense + racialMods.defenderTerrainDefenseBonus),
     timeOfDay: state.timeOfDay,
     attackerLeadershipBonus,
     defenderLeadershipBonus,
@@ -447,6 +460,17 @@ function scoreAttackCandidate(
     defenderShrineBonus,
     attackerMercHatredBonus,
     defenderMercHatredBonus,
+    attackerRacialOffenseBonus: racialMods.attackerOffenseBonus,
+    defenderRacialOffenseBonus: racialMods.defenderOffenseBonus,
+    attackerRacialDefenseBonus: racialMods.attackerDefenseBonus,
+    defenderRacialDefenseBonus: racialMods.defenderDefenseBonus,
+    attackerHitChanceBonus: racialMods.attackerHitChanceBonus,
+    defenderHitChanceBonus: racialMods.defenderHitChanceBonus,
+    attackerInflictsSlowOverride: racialMods.attackerInflictsSlowOverride,
+    defenderImmuneToSlow: racialMods.defenderImmuneToSlow,
+    defenderImmuneToPoison: racialMods.defenderImmuneToPoison,
+    attackerImmuneToSlow: racialMods.attackerImmuneToSlow,
+    attackerImmuneToPoison: racialMods.attackerImmuneToPoison,
   });
 
   const weights = getAiWeights(state);
@@ -1089,6 +1113,11 @@ export function stepAiUnit(
     }
   }
 
+  // 移動後優先評估施放不耗普攻之種族主動技（牛頭人戰爭踐踏、食人妖巫毒詛咒、各族 T3 主動技）
+  if (nextState.winner === null) {
+    nextState = tryCastAiRacialActiveSkill(nextState, unitId);
+  }
+
   // 移動抵達後立即檢查商隊貿易與使者外交／戰俘任務完成
   if (action.kind === 'move' && nextState.winner === null) {
     const movedUnit = nextState.units.find((u) => u.id === unitId);
@@ -1117,14 +1146,20 @@ export function stepAiUnit(
     );
     nextState = sieged.state;
   } else if (action.kind === 'move_and_attack' && nextState.winner === null) {
-    const attacked = attackUnit(
-      nextState,
-      unitId,
-      action.targetId,
-      action.weaponId,
-      injectedRng,
+    // 若先前種族主動技已先擊殺該目標，則略過重複普攻
+    const targetStillAlive = nextState.units.some(
+      (u) => u.id === action.targetId && u.hp > 0,
     );
-    nextState = attacked.state;
+    if (targetStillAlive) {
+      const attacked = attackUnit(
+        nextState,
+        unitId,
+        action.targetId,
+        action.weaponId,
+        injectedRng,
+      );
+      nextState = attacked.state;
+    }
   }
 
   if (
@@ -1383,6 +1418,9 @@ export function stepAiDiplomacyAndEconomy(state: GameState): GameState {
 
   const countActiveEnvoys = (s: GameState) =>
     s.units.filter((u) => u.faction === side && u.hp > 0 && u.isEnvoy).length;
+
+  // 0. 城堡 Lv3 / Lv5 / Lv7 種族技能樹研發（金幣足夠時自動解鎖）
+  current = stepAiRacialResearch(current);
 
   // 1. 戰俘外交判斷（每次回合最多派遣 1 名任務使者，避免過度消耗金幣）
   const prisoners = current.prisoners ?? [];
@@ -1726,6 +1764,7 @@ export function runAiTurn(
 
   // Recruit at empty castles while AI has gold & free slots
   if (current.turn !== 1) {
+    current = stepAiRacialResearch(current);
     recruitAvailable();
   }
 
@@ -1734,4 +1773,100 @@ export function runAiTurn(
   }
 
   return { state: current, actions };
+}
+
+/**
+ * AI 自動研發已達城堡等級門檻（Lv3 / Lv5 / Lv7）且金幣足夠的種族科技。
+ */
+export function stepAiRacialResearch(state: GameState): GameState {
+  if (state.winner !== null) return state;
+  let current = state;
+  const side = current.activeFaction;
+  const preset = FACTION_PRESETS[current.factions[side]];
+  const tree = getRacialTechTreeForRace(preset.raceId);
+  if (!tree) return current;
+
+  for (const tier of tree.tiers) {
+    const check = canResearchRacialTech(current, side, tier.id);
+    if (check.ok) {
+      const res = researchRacialTech(current, tier.id);
+      if (res.researched) {
+        current = res.state;
+      }
+    }
+  }
+  return current;
+}
+
+/**
+ * AI 單位在移動後評估施放不消耗普通攻擊的種族主動技（嚴格遵守敵對／免戰規則）。
+ */
+function tryCastAiRacialActiveSkill(state: GameState, unitId: string): GameState {
+  const unit = state.units.find((u) => u.id === unitId && u.hp > 0);
+  if (!unit || unit.faction !== state.activeFaction) return state;
+  const skills = getUnitAvailableRacialActiveSkills(state, unit).filter((s) => s.canCast);
+  if (skills.length === 0) return state;
+
+  let current = state;
+  for (const sk of skills) {
+    const activeUnit = current.units.find((u) => u.id === unitId && u.hp > 0);
+    if (!activeUnit) break;
+    const faction = current.activeFaction;
+    const hostilesNear = (maxDist: number) =>
+      current.units.filter(
+        (t) =>
+          hexDistance(activeUnit.position, t.position) >= 1 &&
+          hexDistance(activeUnit.position, t.position) <= maxDist &&
+          isRacialSkillHostileTarget(current, faction, t, activeUnit),
+      );
+
+    let shouldCast = false;
+    let targetCoord: OffsetCoord | undefined;
+
+    if (sk.skillId === 'tauren-war-stomp') {
+      const radius = sk.tech.tier >= 3 ? 2 : 1;
+      shouldCast = hostilesNear(radius).length > 0;
+    } else if (sk.skillId === 'troll-voodoo-curse') {
+      const targets = hostilesNear(2);
+      if (targets.length > 0) {
+        // 優先瞄準周圍敵軍最密集者
+        const best = [...targets].sort((a, b) => {
+          const countA = targets.filter((o) => hexDistance(a.position, o.position) <= 1).length;
+          const countB = targets.filter((o) => hexDistance(b.position, o.position) <= 1).length;
+          return countB - countA;
+        })[0];
+        targetCoord = best.position;
+        shouldCast = true;
+      }
+    } else if (sk.skillId === 'elf-starfall-volley') {
+      shouldCast = hostilesNear(2).length > 0;
+    } else if (sk.skillId === 'pandaren-storm-earth-fire') {
+      shouldCast = hostilesNear(1).length > 0 || activeUnit.hp <= activeUnit.maxHp * 0.6;
+    } else if (sk.skillId === 'draenei-astral-judgment') {
+      const hurtAllies = current.units.some(
+        (a) =>
+          a.faction === faction &&
+          a.hp > 0 &&
+          a.hp < a.maxHp &&
+          hexDistance(activeUnit.position, a.position) <= 2,
+      );
+      shouldCast = hostilesNear(1).length > 0 || hurtAllies;
+    } else if (
+      sk.skillId === 'human-crusade-horn' ||
+      sk.skillId === 'orc-horde-fury' ||
+      sk.skillId === 'worgen-bloodmoon-hunt'
+    ) {
+      shouldCast = hostilesNear(4).length > 0;
+    } else if (sk.skillId === 'undead-raise-dead') {
+      shouldCast = hostilesNear(5).length > 0;
+    }
+
+    if (shouldCast) {
+      const res = castUnitRacialActiveSkill(current, unitId, sk.skillId, targetCoord);
+      if (res.cast) {
+        current = res.state;
+      }
+    }
+  }
+  return current;
 }

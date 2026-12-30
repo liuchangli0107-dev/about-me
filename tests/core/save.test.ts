@@ -187,4 +187,59 @@ describe('Save/Load serialization and validation', () => {
       expect(Boolean(legacyParsed.payload.state.dragonRiderFeudTriggered)).toBe(false);
     }
   });
+
+  it('preserves researchedRacialTechs on round-trip, defaults legacy saves to {}, and safely loads legacy saves containing hero-gobrou', () => {
+    const base = createInitialSkirmishState(20261230, 'twin-castles', { player: 'tauren', enemy: 'goblin' }, 2);
+    const techState = {
+      ...base,
+      researchedRacialTechs: {
+        player: ['tauren-t1', 'tauren-t2'],
+        enemy: ['goblin-t1'],
+      },
+    };
+    const raw = serializeGameSave(techState, true);
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.state.researchedRacialTechs?.player).toEqual([
+        'tauren-t1',
+        'tauren-t2',
+      ]);
+      expect(parsed.payload.state.researchedRacialTechs?.enemy).toEqual(['goblin-t1']);
+    }
+
+    // 舊存檔缺少 researchedRacialTechs 且場上殘留舊版 hero-gobrou 單位時，仍可安全讀取不報錯
+    const legacyObj = JSON.parse(raw);
+    delete legacyObj.state.researchedRacialTechs;
+    legacyObj.state.units.push({
+      id: 'legacy-gobrou',
+      typeId: 'hero-gobrou',
+      name: '哥布朗',
+      faction: 'enemy',
+      race: 'goblin',
+      alignment: 'chaotic',
+      level: 2,
+      hp: 38,
+      maxHp: 38,
+      movesLeft: 5,
+      maxMoves: 5,
+      xp: 0,
+      maxXp: 40,
+      hasMoved: false,
+      hasAttacked: false,
+      isHero: true,
+      position: { col: 0, row: 0 },
+      weapons: [
+        { id: 'goblin-blade', name: '哥布林短劍', damage: 7, strikes: 3, range: 'melee', type: 'blade' },
+      ],
+    });
+    const legacyParsed = parseGameSave(JSON.stringify(legacyObj));
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.payload.state.researchedRacialTechs).toEqual({});
+      expect(
+        legacyParsed.payload.state.units.some((u) => u.typeId === 'hero-gobrou'),
+      ).toBe(true);
+    }
+  });
 });

@@ -4,6 +4,7 @@ import {
   chooseBestUnitAction,
   runAiTurn,
   stepAiDiplomacyAndEconomy,
+  stepAiRacialResearch,
   stepAiRecruit,
   stepAiUnit,
 } from '../../src/core/ai';
@@ -17,6 +18,7 @@ import {
   buildInitialBuildingHp,
   createGameUnit,
   createGoldMap,
+  getResearchedRacialTechs,
   hasNonAggressionTreaty,
   type AiDifficulty,
   type GameState,
@@ -790,5 +792,42 @@ describe('WML (.cfg) unit parser', () => {
         impact: 10,
       },
     });
+  });
+
+  it('AI automatically researches unlocked Lv3 racial tech and casts Tauren War Stomp after moving without skipping normal attack', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+      'CGGGGC',
+    ]);
+    const aiTauren = createGameUnit('e-tau', 'warrior', 'enemy', { col: 3, row: 1 }, {
+      race: 'tauren',
+    });
+    const playerTarget = createGameUnit('p-tgt', 'warrior', 'player', { col: 1, row: 1 }, {
+      race: 'human',
+      hp: 40,
+      maxHp: 40,
+    });
+    const st = makeAiState({
+      map,
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'tauren' },
+      castleOwners: { '0,2': 'player', '5,2': 'enemy' },
+      castleLevels: { '0,2': 1, '5,2': 3 },
+      gold: createGoldMap({ player: 20, enemy: 50 }),
+      units: [aiTauren, playerTarget],
+    });
+
+    // AI 自動研發 Lv3 牛頭人戰爭踐踏
+    const afterResearch = stepAiRacialResearch(st);
+    expect(getResearchedRacialTechs(afterResearch, 'enemy')).toContain('tauren-t1');
+
+    // AI 牛頭人移動靠近目標後施放戰爭踐踏（不耗普攻）並接著發動普通攻擊
+    const step = stepAiUnit(afterResearch, 'e-tau', createFixedRng([0.01]));
+    const tauAfter = step.state.units.find((u) => u.id === 'e-tau')!;
+    const tgtAfter = step.state.units.find((u) => u.id === 'p-tgt');
+    expect(tauAfter.racialSkillCooldowns?.['tauren-war-stomp']).toBe(3);
+    expect(tauAfter.hasAttacked).toBe(true);
+    // 戰爭踐踏 (-10) + 普通攻擊傷害，目標血量顯著低於 30
+    expect(tgtAfter ? tgtAfter.hp : 0).toBeLessThan(30);
   });
 });

@@ -52,7 +52,6 @@ import {
   ENVOY_TEMPLATE_ID,
   MAX_ACTIVE_ENVOYS_PER_SIDE,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
-  GOBROU_HERO_TEMPLATE_ID,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
   HEALER_TIER2_ABILITY_AMOUNT,
@@ -81,6 +80,7 @@ import {
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
   PROMOTION_LEVEL,
+  RACIAL_TECH_TREE,
   REGULAR_UNIT_REVIVE_COST_MULTIPLIER,
   REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL,
   REXXAR_COMPANION_COOLDOWN_TURNS,
@@ -105,7 +105,9 @@ import {
   calcWildKillReward,
   canAssignCaravanEscort,
   canAttackerReachTargetAltitude,
+  canResearchRacialTech,
   canReviveRegularUnitsAtStartingCastle,
+  castUnitRacialActiveSkill,
   chooseTwoHeadedAwakeningSkills,
   clearWildNest,
   computeBuildingTerritoryMap,
@@ -141,15 +143,21 @@ import {
   canSubjugateCreep,
   completeEnvoyMission,
   dispatchEnvoy,
+  getRacialTechGroupForRace,
+  getRacialTechTreeForRace,
   getRegularUnitReviveCost,
+  getResearchedRacialTechs,
   getRevivableFallenUnits,
   getSideHeroCounts,
   getSidePopulationCap,
   getSidePopulationUsed,
   getStartingLordClassCandidates,
+  getUnitAvailableRacialActiveSkills,
   getUnitMaxLevel,
   getUnitPopulationCost,
   getUnitPromotionOptions,
+  getUnitRacialCombatModifiers,
+  getUnitRacialPassiveBadges,
   hasDragonBloodline,
   isDetectorUnit,
   isDragonBloodlineAlliedPair,
@@ -161,6 +169,7 @@ import {
   isSapientWildFamily,
   isUnitVisibleToSides,
   recalculateStealthDetection,
+  researchRacialTech,
   reviveFallenUnit,
   unloadCaravanEscort,
   type PrisonerRecord,
@@ -2453,151 +2462,78 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(hasMutualDefenseTreaty(cancelMdp.state, 'player', 'enemy')).toBe(false);
   });
 
-  it('adds Re:Monster hero Gobrou with baseline Goblin Warrior stats and permanent Devour skill absorption on kill', () => {
+  it('removes hero Gobrou from templates, recruit pools, and hero quotas without affecting other heroes', () => {
     const map = createMapFromAscii([
       'CCGG',
       'GGGG',
       'GGCC',
     ]);
-    const gobrouTpl = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
-    expect(gobrouTpl).toBeDefined();
-    expect(gobrouTpl.name).toBe('哥布朗');
-    expect(gobrouTpl.maxHp).toBe(UNIT_TEMPLATES.warrior.maxHp);
-    expect(gobrouTpl.maxMoves).toBe(UNIT_TEMPLATES.warrior.maxMoves);
-    expect(gobrouTpl.abilities).toEqual(['devour']);
+    expect(UNIT_TEMPLATES['hero-gobrou']).toBeUndefined();
 
-    // 非哥布林勢力（例如人類）不可召喚哥布朗
-    const humanState = makeTestState({
-      map,
-      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
-      castleOwners: { '0,0': 'player', '2,2': 'enemy' },
-      gold: createGoldMap({ player: 120, enemy: 120 }),
-      units: [
-        createGameUnit('p-h', 'warrior', 'player', { col: 0, row: 1 }),
-        createGameUnit('e-o', 'warrior', 'enemy', { col: 2, row: 1 }),
-      ],
-    });
-    expect(getRecruitableUnitIds(humanState, 'player')).not.toContain(GOBROU_HERO_TEMPLATE_ID);
-    expect(recruitUnit(humanState, GOBROU_HERO_TEMPLATE_ID, { col: 0, row: 0 }).recruitedUnit).toBeNull();
-
-    // 哥布林勢力（熱砂企業哥布林／污水企業哥布林）皆可召喚哥布朗
-    const baseState = makeTestState({
+    const goblinState = makeTestState({
       map,
       factions: { ...DEFAULT_FACTION_MATCHUP, player: 'goblin', enemy: 'orc' },
       castleOwners: { '0,0': 'player', '1,0': 'player', '2,2': 'enemy', '3,2': 'enemy' },
       gold: createGoldMap({ player: 120, enemy: 120 }),
       units: [
         createGameUnit('p-init', 'goblin-sapper', 'player', { col: 0, row: 1 }),
-        createGameUnit('e-paladin', 'paladin', 'enemy', { col: 1, row: 1 }, { hp: 3 }),
-        createGameUnit('e-zeppelin', 'goblin-zeppelin', 'enemy', { col: 2, row: 1 }, { hp: 3 }),
+        createGameUnit('e-o', 'warrior', 'enemy', { col: 2, row: 1 }),
       ],
     });
+    expect(getRecruitableUnitIds(goblinState, 'player')).not.toContain('hero-gobrou');
+    expect(canRecruitHero(goblinState, 'player', 'hero-gobrou').allowed).toBe(false);
+    expect(recruitUnit(goblinState, 'hero-gobrou', { col: 0, row: 0 }).recruitedUnit).toBeNull();
 
-    // 召喚哥布朗（限哥布林勢力、不佔種族英雄名額、全場限 1 位）
-    const recGobrou = recruitUnit(baseState, GOBROU_HERO_TEMPLATE_ID, { col: 0, row: 0 });
-    expect(recGobrou.recruitedUnit?.typeId).toBe(GOBROU_HERO_TEMPLATE_ID);
-    const dupGobrou = recruitUnit(recGobrou.state, GOBROU_HERO_TEMPLATE_ID, { col: 1, row: 0 });
-    expect(dupGobrou.recruitedUnit).toBeNull();
-    const recGoblinHero = recruitUnit(recGobrou.state, 'hero-goblin', { col: 1, row: 0 });
+    // Removing Gobrou does not affect recruiting faction heroes or other hero quotas
+    const recGoblinHero = recruitUnit(goblinState, 'hero-goblin', { col: 0, row: 0 });
     expect(recGoblinHero.recruitedUnit?.typeId).toBe('hero-goblin');
-
-    // 讓哥布朗移動至 (1,0) 並擊殺殘血聖騎士（擁有 cures 能力、遠程 magical 特效、20% 斬擊抗性）
-    const readyGobrouState: GameState = {
-      ...recGoblinHero.state,
-      units: recGoblinHero.state.units.map((u) =>
-        u.id === recGobrou.recruitedUnit!.id
-          ? { ...u, position: { col: 1, row: 0 }, hp: 20, hasAttacked: false, movesLeft: 5 }
-          : u,
-      ),
-    };
-    const killPaladin = attackUnit(
-      readyGobrouState,
-      recGobrou.recruitedUnit!.id,
-      'e-paladin',
-      'goblin-blade',
-      createFixedRng([0.01]),
-    );
-    expect(killPaladin.resolution?.defenderKilled).toBe(true);
-
-    const gobrouAfterPaladin = killPaladin.state.units.find(
-      (u) => u.id === recGobrou.recruitedUnit!.id,
-    )!;
-    // 吞噬成功：獲得 cures 主被動能力、遠程武器獲得 magical 特效、斬擊抗性提升、回復生命且記錄於 stackedSkills
-    expect(gobrouAfterPaladin.abilities).toContain('devour');
-    expect(gobrouAfterPaladin.abilities).toContain('cures');
-    expect(gobrouAfterPaladin.weapons.find((w) => w.range === 'ranged')?.specials).toContain('magical');
-    expect(gobrouAfterPaladin.resistances?.blade).toBeGreaterThan(10);
-    expect(gobrouAfterPaladin.stackedSkills?.length).toBeGreaterThanOrEqual(2);
-
-    // 接著擊殺飛行單位「熱砂飛艇」-> 吞噬獲得 flying 與 marksman
-    const readyForZeppelin: GameState = {
-      ...killPaladin.state,
-      units: killPaladin.state.units.map((u) =>
-        u.id === gobrouAfterPaladin.id
-          ? { ...u, position: { col: 2, row: 0 }, hasAttacked: false, movesLeft: 5 }
-          : u,
-      ),
-    };
-    const killZeppelin = attackUnit(
-      readyForZeppelin,
-      gobrouAfterPaladin.id,
-      'e-zeppelin',
-      'goblin-blade',
-      createFixedRng([0.01]),
-    );
-    const gobrouAfterZeppelin = killZeppelin.state.units.find(
-      (u) => u.id === gobrouAfterPaladin.id,
-    )!;
-    expect(gobrouAfterZeppelin.flying).toBe(true);
-    expect(gobrouAfterZeppelin.weapons.find((w) => w.range === 'ranged')?.specials).toContain('marksman');
+    const counts = getSideHeroCounts(recGoblinHero.state, 'player');
+    expect(counts.formalRacialHeroCount).toBe(1);
+    expect(counts.extraHeroCount).toBe(0);
   });
 
-  it('allows reviving fallen heroes at a friendly castle for gold while preserving level and devoured skills', () => {
+  it('allows reviving fallen heroes at a friendly castle for gold while preserving level and skills', () => {
     const map = createMapFromAscii([
       'CGGG',
       'GGGG',
       'GGGC',
     ]);
-    // 安排一個已升級至 Lv4 且吞噬過 cures 與 flying 的哥布朗殘血戰死
-    const fallenGobrouBase = createGameUnit('p-gobrou', GOBROU_HERO_TEMPLATE_ID, 'player', { col: 1, row: 0 }, {
+    const fallenHeroBase = createGameUnit('p-hero', 'hero-goblin', 'player', { col: 1, row: 0 }, {
       level: 4,
       hp: 1,
     });
-    const poweredGobrou = {
-      ...fallenGobrouBase,
+    const poweredHero = {
+      ...fallenHeroBase,
       maxHp: 56,
-      abilities: ['devour' as const, 'cures' as const],
+      abilities: ['cures' as const],
       flying: true,
-      stackedSkills: ['【吞噬】淨化 +3', '【吞噬】飛行'],
+      stackedSkills: ['【專精】淨化 +3', '【專精】飛行'],
     };
     const state = makeTestState({
       map,
-      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'goblin', enemy: 'orc' },
       castleOwners: { '0,0': 'player', '3,2': 'enemy' },
       gold: createGoldMap({ player: 100, enemy: 100 }),
       activeFaction: 'enemy',
       units: [
         createGameUnit('p-guard', 'warrior', 'player', { col: 0, row: 1 }),
-        poweredGobrou,
+        poweredHero,
         createGameUnit('e-killer', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
       ],
     });
 
-    // 敵軍擊殺哥布朗
-    const killRes = attackUnit(state, 'e-killer', 'p-gobrou', 'greatsword', createFixedRng([0.01]));
+    const killRes = attackUnit(state, 'e-killer', 'p-hero', 'greatsword', createFixedRng([0.01]));
     expect(killRes.resolution?.defenderKilled).toBe(true);
 
-    // 切回 player 回合：檢查可復活清單
     const playerTurn: GameState = { ...killRes.state, activeFaction: 'player' };
     const revivable = getRevivableHeroes(playerTurn, 'player');
     expect(revivable).toHaveLength(1);
-    expect(revivable[0].unit.typeId).toBe(GOBROU_HERO_TEMPLATE_ID);
+    expect(revivable[0].unit.typeId).toBe('hero-goblin');
     expect(revivable[0].unit.level).toBe(4);
 
-    const expectedCost = getHeroReviveCost(revivable[0].unit, 'human');
+    const expectedCost = getHeroReviveCost(revivable[0].unit, 'goblin');
     expect(expectedCost).toBeGreaterThan(0);
 
-    // 在己方城堡 (0,0) 花費金幣復活 -> 滿血回歸並完整保留等級與吞噬技能
     const reviveRes = reviveHero(playerTurn, revivable[0].unit.id, { col: 0, row: 0 });
     expect(reviveRes.revivedUnit).not.toBeNull();
     expect(reviveRes.costPaid).toBe(expectedCost);
@@ -2606,9 +2542,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(reviveRes.revivedUnit?.level).toBe(4);
     expect(reviveRes.revivedUnit?.flying).toBe(true);
     expect(reviveRes.revivedUnit?.abilities).toContain('cures');
-    expect(reviveRes.revivedUnit?.stackedSkills).toEqual(['【吞噬】淨化 +3', '【吞噬】飛行']);
+    expect(reviveRes.revivedUnit?.stackedSkills).toEqual(['【專精】淨化 +3', '【專精】飛行']);
 
-    // 復活後不可重複復活
     expect(getRevivableHeroes(reviveRes.state, 'player')).toHaveLength(0);
   });
 
@@ -6691,6 +6626,333 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(afterCreep.units.find((u) => u.id === 'p-dk')?.hp).toBe(
         UNIT_TEMPLATES['dragonkin-vanguard'].maxHp,
       );
+    });
+  });
+
+  describe('Castle Lv3 / Lv5 / Lv7 Racial Tech Tree (RACIAL_TECH_TREE)', () => {
+    it('merges Goblin & Gnome into one group, includes Troll, and covers all 21 playable races with Lv3/5/7 tiers', () => {
+      // 地精與哥布林合併為同一族
+      expect(getRacialTechGroupForRace('goblin')).toBe('goblin');
+      expect(getRacialTechGroupForRace('bilgewater-goblin')).toBe('goblin');
+      expect(getRacialTechGroupForRace('gnome')).toBe('goblin');
+      expect(Object.keys(RACIAL_TECH_TREE)).not.toContain('gnome');
+
+      // 食人妖／巨魔完整納入
+      expect(getRacialTechGroupForRace('troll')).toBe('troll');
+      expect(getRacialTechGroupForRace('zandalari-troll')).toBe('troll');
+      expect(RACIAL_TECH_TREE.troll.tiers.map((t) => t.id)).toEqual([
+        'troll-t1',
+        'troll-t2',
+        'troll-t3',
+      ]);
+
+      // 全部 21 種族皆有對應 Lv3 / Lv5 / Lv7 三階科技與 1.0x -> 1.45x -> 2.0x 曲線
+      for (const factionId of FACTION_PRESET_IDS) {
+        const raceId = FACTION_PRESETS[factionId].raceId;
+        const tree = getRacialTechTreeForRace(raceId);
+        expect(tree).not.toBeNull();
+        expect(tree!.tiers.map((t) => t.requiredCastleLevel)).toEqual([3, 5, 7]);
+        expect(tree!.tiers.map((t) => t.powerMultiplier)).toEqual([1.0, 1.45, 2.0]);
+      }
+    });
+
+    it('gates racial tech research strictly by Castle Lv3 / Lv5 / Lv7 and deducts gold', () => {
+      const map = createMapFromAscii([
+        'CGGG',
+        'GGGG',
+        'GGGC',
+      ]);
+      const base = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'tauren', enemy: 'orc' },
+        castleOwners: { '0,0': 'player', '3,2': 'enemy' },
+        castleLevels: { '0,0': 2, '3,2': 1 },
+        gold: createGoldMap({ player: 300, enemy: 100 }),
+        units: [
+          createGameUnit('p1', 'warrior', 'player', { col: 0, row: 1 }, { race: 'tauren' }),
+          createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc' }),
+        ],
+      });
+
+      // Lv2 不可研發 Lv3 科技
+      expect(canResearchRacialTech(base, 'player', 'tauren-t1').ok).toBe(false);
+      expect(researchRacialTech(base, 'tauren-t1').researched).toBe(false);
+
+      // 升至 Lv3 -> 可研發 T1，不可研發 T2
+      const lv3State: GameState = { ...base, castleLevels: { '0,0': 3, '3,2': 1 } };
+      const resT1 = researchRacialTech(lv3State, 'tauren-t1');
+      expect(resT1.researched).toBe(true);
+      expect(resT1.state.gold.player).toBe(300 - RACIAL_TECH_TREE.tauren.tiers[0].cost);
+      expect(getResearchedRacialTechs(resT1.state, 'player')).toContain('tauren-t1');
+      expect(canResearchRacialTech(resT1.state, 'player', 'tauren-t2').ok).toBe(false);
+
+      // 升至 Lv5 -> 可研發 T2，不可研發 T3
+      const lv5State: GameState = { ...resT1.state, castleLevels: { '0,0': 5, '3,2': 1 } };
+      const resT2 = researchRacialTech(lv5State, 'tauren-t2');
+      expect(resT2.researched).toBe(true);
+      expect(canResearchRacialTech(resT2.state, 'player', 'tauren-t3').ok).toBe(false);
+
+      // 升至 Lv7 -> 可研發 T3
+      const lv7State: GameState = { ...resT2.state, castleLevels: { '0,0': 7, '3,2': 1 } };
+      const resT3 = researchRacialTech(lv7State, 'tauren-t3');
+      expect(resT3.researched).toBe(true);
+      expect(getResearchedRacialTechs(resT3.state, 'player')).toEqual([
+        'tauren-t1',
+        'tauren-t2',
+        'tauren-t3',
+      ]);
+    });
+
+    it('lets Tauren cast War Stomp after moving without consuming normal attack, respects CD and ceasefire/envoy protection', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const tauren = createGameUnit('p-tau', 'warrior', 'player', { col: 0, row: 1 }, {
+        race: 'tauren',
+      });
+      const hostile = createGameUnit('e-hostile', 'warrior', 'enemy', { col: 2, row: 1 }, {
+        race: 'human',
+        hp: 40,
+        maxHp: 40,
+      });
+      const treatyUnit = createGameUnit('s3-ally', 'warrior', 'side3', { col: 1, row: 0 }, {
+        race: 'orc',
+        hp: 40,
+        maxHp: 40,
+      });
+      const envoyUnit = createGameUnit('s3-envoy', ENVOY_TEMPLATE_ID, 'side3', { col: 1, row: 2 }, {
+        race: 'orc',
+        isEnvoy: true,
+        hp: 20,
+        maxHp: 20,
+      });
+      const st = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'tauren', enemy: 'human', side3: 'orc' },
+        researchedRacialTechs: { player: ['tauren-t1'] },
+        treaties: [
+          { sideA: 'player', sideB: 'side3', type: 'non-aggression', signedTurn: 1 },
+        ],
+        units: [tauren, hostile, treatyUnit, envoyUnit],
+      });
+
+      // 先移動至 (1,1)
+      const moved = moveUnit(st, 'p-tau', { col: 1, row: 1 });
+      expect(moved.moved).toBe(true);
+      const movedTau = moved.state.units.find((u) => u.id === 'p-tau')!;
+      expect(movedTau.hasMoved).toBe(true);
+
+      // 移動後仍可施放戰爭踐踏，且不消耗普通攻擊
+      const avail = getUnitAvailableRacialActiveSkills(moved.state, movedTau);
+      expect(avail).toHaveLength(1);
+      expect(avail[0].skillId).toBe('tauren-war-stomp');
+      expect(avail[0].canCast).toBe(true);
+
+      const stomped = castUnitRacialActiveSkill(moved.state, 'p-tau', 'tauren-war-stomp');
+      expect(stomped.cast).toBe(true);
+      const tauAfter = stomped.state.units.find((u) => u.id === 'p-tau')!;
+      expect(tauAfter.hasAttacked).toBe(false);
+      expect(tauAfter.racialSkillCooldowns?.['tauren-war-stomp']).toBe(3);
+
+      // 僅命中敵對單位並附加緩速，完全不誤傷簽約方與使者
+      const hostileAfter = stomped.state.units.find((u) => u.id === 'e-hostile')!;
+      expect(hostileAfter.hp).toBe(30);
+      expect(hostileAfter.slowed).toBe(true);
+      expect(stomped.state.units.find((u) => u.id === 's3-ally')?.hp).toBe(40);
+      expect(stomped.state.units.find((u) => u.id === 's3-envoy')?.hp).toBe(20);
+
+      // 冷卻中不可重複施放
+      const secondCast = castUnitRacialActiveSkill(stomped.state, 'p-tau', 'tauren-war-stomp');
+      expect(secondCast.cast).toBe(false);
+
+      // 施放後仍可緊接著進行普通攻擊！
+      const atk = attackUnit(
+        stomped.state,
+        'p-tau',
+        'e-hostile',
+        tauAfter.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(atk.resolution).not.toBeNull();
+    });
+
+    it('applies Troll Regeneration (stacking with village heal) and Troll T3 Voodoo Curse without consuming attack', () => {
+      const map = createMapFromAscii([
+        'VGGGG',
+        'GGGGG',
+      ]);
+      const troll = createGameUnit('p-tr', 'hunter', 'player', { col: 0, row: 0 }, {
+        race: 'troll',
+        hp: 15,
+        maxHp: 40,
+      });
+      const enemy1 = createGameUnit('e1', 'warrior', 'enemy', { col: 2, row: 0 }, { hp: 35, maxHp: 35 });
+      const enemy2 = createGameUnit('e2', 'warrior', 'enemy', { col: 3, row: 0 }, { hp: 35, maxHp: 35 });
+      const st = makeTestState({
+        map,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'troll', enemy: 'human' },
+        villageOwners: { '0,0': 'player' },
+        researchedRacialTechs: { player: ['troll-t1', 'troll-t3'] },
+        units: [troll, enemy1, enemy2],
+      });
+
+      // 輪到食人妖回合：村莊回血 (+8) 與 巨魔再生 T3 (+9) 疊加 = +17 HP
+      const afterTurn = endTurn(st);
+      const healedTroll = afterTurn.units.find((u) => u.id === 'p-tr')!;
+      expect(healedTroll.hp).toBe(15 + VILLAGE_HEAL_AMOUNT + 9);
+
+      // 施放巫毒詛咒：傷害 + 劇毒 + 破防 + 持續傷害，不耗普攻
+      const cursed = castUnitRacialActiveSkill(
+        afterTurn,
+        'p-tr',
+        'troll-voodoo-curse',
+        { col: 2, row: 0 },
+      );
+      expect(cursed.cast).toBe(true);
+      expect(cursed.state.units.find((u) => u.id === 'p-tr')?.hasAttacked).toBe(false);
+      const e1After = cursed.state.units.find((u) => u.id === 'e1')!;
+      const e2After = cursed.state.units.find((u) => u.id === 'e2')!;
+      expect(e1After.hp).toBe(23);
+      expect(e1After.poisoned).toBe(true);
+      expect(e1After.armorBrokenTurns).toBe(2);
+      expect(e1After.voodooDotTurns).toBe(2);
+      expect(e2After.hp).toBe(23);
+    });
+
+    it('triggers Goblin/Gnome Death Explosion on hostile enemies with T3 kill gold refund while sparing friendly/treaty units and envoys', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const goblin = createGameUnit('p-gob', 'goblin-sapper', 'player', { col: 1, row: 1 }, {
+        race: 'goblin',
+        hp: 1,
+      });
+      const killer = createGameUnit('e-kill', 'warrior', 'enemy', { col: 2, row: 1 }, {
+        race: 'orc',
+        hp: 10,
+      });
+      const treatyUnit = createGameUnit('s3-friend', 'warrior', 'side3', { col: 1, row: 0 }, {
+        race: 'human',
+        hp: 30,
+      });
+      const envoyUnit = createGameUnit('s3-envoy', ENVOY_TEMPLATE_ID, 'side3', { col: 0, row: 1 }, {
+        race: 'human',
+        isEnvoy: true,
+        hp: 20,
+      });
+      const st = makeTestState({
+        map,
+        activeFaction: 'enemy',
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc', side3: 'human' },
+        gold: createGoldMap({ player: 10, enemy: 10, side3: 10 }),
+        researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
+        treaties: [{ sideA: 'player', sideB: 'side3', type: 'non-aggression', signedTurn: 1 }],
+        units: [goblin, killer, treatyUnit, envoyUnit],
+      });
+
+      const res = attackUnit(st, 'e-kill', 'p-gob', 'greatsword', createFixedRng([0.01]));
+      expect(res.resolution?.defenderKilled).toBe(true);
+      // T3 內圈 22 傷直接炸死 10 HP 敵軍，並為地精／哥布林返還 +15G
+      expect(res.state.units.find((u) => u.id === 'e-kill')).toBeUndefined();
+      expect(res.state.gold.player).toBe(25);
+      // 絕不誤傷簽約方與使者
+      expect(res.state.units.find((u) => u.id === 's3-friend')?.hp).toBe(30);
+      expect(res.state.units.find((u) => u.id === 's3-envoy')?.hp).toBe(20);
+    });
+
+    it('applies Ogre Devour heal/maxHP on real enemy kills and blocks summon/clone heal-farming', () => {
+      const map = createMapFromAscii([
+        'GGGGG',
+        'GGGGG',
+      ]);
+      const ogre = createGameUnit('p-ogre', 'warrior', 'player', { col: 1, row: 0 }, {
+        race: 'ogre',
+        hp: 20,
+        maxHp: 40,
+      });
+      const realEnemy = createGameUnit('e-real', 'warrior', 'enemy', { col: 2, row: 0 }, {
+        race: 'human',
+        hp: 1,
+      });
+      const summonEnemy = createGameUnit('e-summon', 'rexxar-misha', 'enemy', { col: 0, row: 0 }, {
+        race: 'orc',
+        hp: 1,
+        summonerId: 'e-rexxar',
+      });
+      const st = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'ogre', enemy: 'human' },
+        researchedRacialTechs: { player: ['ogre-t1', 'ogre-t2', 'ogre-t3'] },
+        units: [ogre, realEnemy, summonEnemy],
+      });
+
+      // 擊殺召喚物／分身：禁止刷血與疊加最大生命
+      const killSummon = attackUnit(st, 'p-ogre', 'e-summon', 'greatsword', createFixedRng([0.01]));
+      const ogreAfterSummon = killSummon.state.units.find((u) => u.id === 'p-ogre')!;
+      expect(ogreAfterSummon.hp).toBe(20);
+      expect(ogreAfterSummon.maxHp).toBe(38);
+
+      // 擊殺真正敵軍：T3 吞噬回血 +16、永久上限 +4 MaxHP、獲得攻擊強化 +25%
+      const readyAgain: GameState = {
+        ...killSummon.state,
+        units: killSummon.state.units.map((u) =>
+          u.id === 'p-ogre' ? { ...u, hasAttacked: false, xp: 0 } : u,
+        ),
+      };
+      const killReal = attackUnit(readyAgain, 'p-ogre', 'e-real', 'greatsword', createFixedRng([0.01]));
+      const ogreAfterReal = killReal.state.units.find((u) => u.id === 'p-ogre')!;
+      expect(ogreAfterReal.ogreDevourMaxHpBonus).toBe(4);
+      expect(ogreAfterReal.maxHp).toBe(42);
+      expect(ogreAfterReal.hp).toBe(40); // 20 + 16 heal + 4 maxHp gain
+      expect(ogreAfterReal.racialAtkBuffPct).toBe(25);
+    });
+
+    it('applies Dwarf Forged Armor defense bonuses & CC immunity and Dragonkin self-healing & cleanse', () => {
+      const map = createMapFromAscii([
+        'CGGGG',
+        'GGGGG',
+      ]);
+      const dwarf = createGameUnit('p-dw', 'warrior', 'player', { col: 0, row: 0 }, { race: 'dwarf' });
+      const attacker = createGameUnit('e-atk', 'warrior', 'enemy', { col: 1, row: 0 }, { race: 'orc' });
+      const dwarfSt = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dwarf', enemy: 'orc' },
+        researchedRacialTechs: { player: ['dwarf-t1', 'dwarf-t2', 'dwarf-t3'] },
+        units: [dwarf, attacker],
+      });
+      const mods = getUnitRacialCombatModifiers(dwarfSt, attacker, dwarf, attacker.weapons[0]);
+      // T1 物理抗性 +12% + T3 建築駐守 +25% = +37% 防禦加成，且免疫緩速
+      expect(mods.defenderDefenseBonus).toBe(37);
+      expect(mods.defenderImmuneToSlow).toBe(true);
+      expect(getUnitRacialPassiveBadges(dwarfSt, dwarf)).toHaveLength(3);
+
+      // 半龍人 T3：回合開始自癒 (+12 + 低血量 +6 = +18) 並解除中毒與緩速
+      const dragonkin = createGameUnit('p-dk', 'dragonkin-vanguard', 'player', { col: 2, row: 1 }, {
+        race: 'dragonkin',
+        hp: 20,
+        maxHp: 50,
+        poisoned: true,
+        slowed: true,
+      });
+      const dkSt = makeTestState({
+        map,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dragonkin', enemy: 'orc' },
+        researchedRacialTechs: { player: ['dragonkin-t1', 'dragonkin-t2', 'dragonkin-t3'] },
+        units: [dragonkin, attacker],
+      });
+      const afterDkTurn = endTurn(dkSt);
+      const healedDk = afterDkTurn.units.find((u) => u.id === 'p-dk')!;
+      expect(healedDk.poisoned).toBe(false);
+      expect(healedDk.slowed).toBe(false);
+      expect(healedDk.hp).toBe(38); // 20 + 12 + 6 low-HP bonus
     });
   });
 });

@@ -23,7 +23,6 @@ import {
   DRAGON_FLIGHT_COLORS,
   DRAGON_FLIGHT_DEFS,
   ENVOY_TEMPLATE_ID,
-  GOBROU_HERO_TEMPLATE_ID,
   HOGGER_KILL_GOLD,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
@@ -68,7 +67,6 @@ import {
   getAdvancementOptions,
   getHybridHeroesForRace,
   isDetectorUnit,
-  isGoblinRace,
   type ActiveWildFamilyId,
   type UnitTemplate,
 } from '../core/state';
@@ -220,11 +218,6 @@ const UNIT_ABILITY_DOCS: ReadonlyArray<{
     name: '群聚加成（魚人／豺狼人傭兵）',
     desc: '身旁每有 1 名相鄰己方單位，攻防傷害 +10%（最高疊加至 +40%），愈聚愈強。',
   },
-  {
-    code: 'devour',
-    name: '吞噬（《Re:Monster》哥布朗專屬）',
-    desc: '擊殺敵方單位時永久吞噬並新增對方的主被動技能、武器特效、飛行能力與較高抗性（無新技能時轉為 MaxHP +2、主武傷 +1），並回復 20% 生命。',
-  },
 ];
 
 const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
@@ -348,23 +341,6 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             </div>
           );
         })()}
-
-        {/* Goblin-exclusive Re:Monster Hero: Gobrou */}
-        {isGoblinRace(preset.raceId) && UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID] && (
-          <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div>
-              <span className="font-bold text-emerald-200">
-                🍖 哥布林專屬轉生英雄：{UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID].name}
-              </span>
-              <span className="text-slate-300 ml-2">
-                （{UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID].cost}G · 初始哥布林戰士能力 · 【吞噬】擊殺永久習技）
-              </span>
-            </div>
-            <span className="text-[11px] text-emerald-300 font-mono">
-              不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99
-            </span>
-          </div>
-        )}
 
         {/* Universal Envoy Diplomatic Unit note */}
         {UNIT_TEMPLATES[ENVOY_TEMPLATE_ID] && (
@@ -559,56 +535,9 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <br />2. <strong>血脈地形天賦</strong>：自動繼承所有原混血種族中的最優移動消耗與最高地形閃避率。
           <br />3. <strong>相鄰共鳴光環（+15%）</strong>：與相鄰 1 格的己方原混血種族單位並肩作戰時，雙方攻防皆獲得 <strong>+15% 傷害加成</strong>。
           <br />4. <strong>外交仇恨親和</strong>：AI 面對具血脈親和的目標時敵意減半；具食人魔血脈的<strong>雷克薩</strong>亦可招降相鄰野怪「荒野食人魔」。
-          <br />• <strong>✨ 戰死英雄城堡復活</strong>：所有己方陣亡英雄（種族英雄、混血英雄、哥布朗）皆可於己方空城堡花費金幣復活（基礎費 75% ＋ 每級 +3G），<strong>滿血回歸並完整保留等級、武器成長與已吞噬技能</strong>。
+          <br />• <strong>✨ 戰死英雄城堡復活</strong>：所有己方陣亡英雄（種族英雄、混血英雄與預設領主）皆可於己方空城堡花費金幣復活（基礎費 75% ＋ 每級 +3G），<strong>滿血回歸並完整保留等級與武器成長</strong>。
         </p>
       </div>
-
-      {/* Gobrou Re:Monster Hero Card */}
-      {(() => {
-        const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
-        if (!gobrou) return null;
-        return (
-          <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-950/50 via-lime-950/30 to-amber-950/35 border border-emerald-400/60 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-extrabold text-emerald-200">
-                  🍖 {gobrou.name}（《Re:Monster》轉生英雄）
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">
-                  限哥布林勢力召喚（熱砂企業／污水企業哥布林）
-                </span>
-                <span className="text-[11px] font-mono text-slate-300">
-                  {ALIGNMENT_LABELS[gobrou.alignment]} · 費用 {gobrou.cost}G · 初始 HP {gobrou.maxHp} · MP {gobrou.maxMoves}
-                </span>
-              </div>
-              <span className="text-[11px] text-emerald-300 font-mono">
-                抗性：{formatResistances(gobrou)}
-              </span>
-            </div>
-            {gobrou.specialSummary && (
-              <div className="text-xs text-emerald-100/90 leading-relaxed">
-                {gobrou.specialSummary}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-1.5">
-              {(gobrou.abilities ?? []).map((ab) => (
-                <span
-                  key={ab}
-                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
-                >
-                  ✦ {UNIT_ABILITY_LABELS[ab]}
-                </span>
-              ))}
-            </div>
-            <div className="text-[11px] font-mono text-slate-300">
-              初始武器：
-              {gobrou.weapons
-                .map((w) => `${w.name} (${RANGE_LABELS[w.range]} ${DAMAGE_TYPE_LABELS[w.type]} ${w.damage}×${w.strikes})`)
-                .join(' ｜ ')}
-            </div>
-          </div>
-        );
-      })()}
 
       <div className="space-y-3">
         {HYBRID_HERO_TEMPLATE_IDS.map((id) => {
@@ -1180,7 +1109,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             </span>
           </div>
           <p className="text-slate-300 leading-relaxed">
-            • <strong>核心功能</strong>：可於空城堡格召喚種族兵種、種族英雄、血緣混血英雄、哥布朗（限哥布林勢力）、外交使者，以及<strong>花費金幣復活陣亡英雄（保留等級與吞噬技能）</strong>；亦是科多獸商隊跨城貿易與哥布林商隊委託的據點。<br />
+            • <strong>核心功能</strong>：可於空城堡格召喚種族兵種、種族英雄、血緣混血英雄、外交使者，於 Lv3／Lv5／Lv7 研發種族科技技能樹，以及<strong>花費金幣復活陣亡英雄（滿級初始主堡可復活一般陣亡單位）</strong>；亦是商隊跨城貿易與哥布林商隊委託的據點。<br />
             • <strong>等級產金</strong>：Lv1 每回合產金 <strong>+6G</strong>，之後每升 1 級 <strong>+2G</strong>（Lv7 達 <strong>+18G／回合</strong>）。<br />
             • <strong>升級成長（附屬與領地擴張）</strong>：升級花費為 <strong>22 + (Lv - 1) × 10 G</strong>（最高 Lv{MAX_CASTLE_LEVEL}），每升 1 級以主堡為中心增加 <strong>1 個附屬建築（上限 6 個，Lv5 達滿）</strong>、領地半徑 <strong>+1（R2 → R5 封頂）</strong>，並同步提升產金、城堡最大 HP 與自動回血量。<br />
             • <strong>駐軍回血／視野</strong>：回合開始單位回血 +8 HP、提供 3 格視野。
@@ -1236,7 +1165,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             • <strong>三級建築與收入</strong>：村落（1 格 +2G · 領地 R1）→ {VILLAGE_TO_TOWN_COST}G 升城鎮（1 格 +3G · 領地 R2）→ {TOWN_TO_CASTLE_COST}G 升城堡（Lv1 +6G · 領地 R2；每升 1 級 +2G、附屬 +1 格上限 6 格、領地 +1 最高 R5，最高 Lv{MAX_CASTLE_LEVEL}）；<strong>初始無主村落／城鎮可直接踏入佔領</strong>，敵方建築與無主城堡／傭兵營仍須先攻破 HP（詳見「🏰 建築物」分頁）。
             <br />• <strong>人口規則</strong>：英雄本體與一般兵種共用等級人口（Lv1–3 佔 1、Lv4–6 佔 2、Lv7+ 佔 3）；雷克薩分身動物夥伴與潛行使者維持佔 <strong>0 人口</strong>。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
-            <br />• <strong>種族、混血與轉生英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆有專屬種族英雄；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>；《Re:Monster》轉生英雄「<strong>哥布朗</strong>」<strong>限哥布林勢力召喚</strong>並具【吞噬】擊殺永久習技。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
+            <br />• <strong>種族與血緣混血英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆有專屬種族英雄（每族 2 位，採三軌配額）；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
           </p>
         </div>
       </div>
@@ -1306,7 +1235,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           <div>
             <h3 className="text-lg font-bold">📖 魔獸種族、英雄、建築與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
-              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業哥布林、熱砂企業哥布林、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、24 支 Lv5 專精、28 位 Lv99 英雄（含 4 位血緣混血英雄與哥布林轉生英雄「哥布朗」）、建築物升級與復活、8 大中立傭兵分支與野怪巢穴生態
+              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業哥布林、熱砂企業哥布林、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、城堡 Lv3/5/7 種族技能樹、30 支 Lv2 專精、46 位 Lv99 英雄（42 位種族英雄＋4 位血緣混血英雄）、建築物升級與復活、8 大中立傭兵分支與野怪巢穴生態
             </p>
           </div>
           <button

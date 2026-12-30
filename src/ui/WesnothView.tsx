@@ -66,7 +66,6 @@ import {
   DEFAULT_FACTION_MATCHUP,
   ENVOY_DISPATCH_COST,
   FACTION_SHORT_LABELS,
-  GOBROU_HERO_TEMPLATE_ID,
   MAX_ACTIVE_ENVOYS_PER_SIDE,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
   MERCENARY_BRANCHES,
@@ -86,6 +85,7 @@ import {
   canSignNestKinPact,
   canSubjugateCreep,
   canUndo,
+  castUnitRacialActiveSkill,
   chooseTwoHeadedAwakeningSkills,
   commitState,
   completeEnvoyMission,
@@ -109,6 +109,7 @@ import {
   getEnvoyMercTreatyOption,
   getEnvoyTreatyOptions,
   getFactionIncome,
+  getFactionMaxCastleLevel,
   getMercCampBranch,
   getMercCampOwner,
   getMercCampSpawnHexes,
@@ -117,6 +118,7 @@ import {
   getMinRecruitCost,
   getPromotionCost,
   getRecruitableCastleHexes,
+  getResearchedRacialTechs,
   getRevivableFallenUnits,
   getRevivableHeroes,
   getShrineBonus,
@@ -126,8 +128,10 @@ import {
   getSidePopulationUsed,
   getStartingCastleKeepInfo,
   getStartingLordClassCandidates,
+  getUnitAvailableRacialActiveSkills,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  getUnitRacialCombatModifiers,
   hasMercNonAggressionTreaty,
   hasNonAggressionTreaty,
   hireMercenary,
@@ -142,6 +146,7 @@ import {
   recallRexxarCompanions,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  researchRacialTech,
   reviveFallenUnit,
   reviveHero,
   setCaravanTradeRoute,
@@ -160,6 +165,7 @@ import {
   type DiplomaticTreatyType,
   type EnvoyMissionType,
   type HistoryState,
+  type RacialActiveSkillId,
 } from '../core/state';
 import {
   createEmptyAnimationState,
@@ -1648,6 +1654,18 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     return getCaravanTradeOptions(gameState, selectedUnit);
   }, [gameState, selectedUnit, isInteractionLocked]);
 
+  const selectedUnitRacialSkills = useMemo(() => {
+    if (
+      !selectedUnit ||
+      selectedUnit.faction !== gameState.activeFaction ||
+      isInteractionLocked ||
+      gameState.winner !== null
+    ) {
+      return [];
+    }
+    return getUnitAvailableRacialActiveSkills(gameState, selectedUnit);
+  }, [gameState, selectedUnit, isInteractionLocked]);
+
   const centerCameraOnCoord = useCallback(
     (coord: OffsetCoord) => {
       setCameraView((prev) => {
@@ -2760,6 +2778,34 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     if (res.ok && res.unit) {
       setHistory((prev) => commitState(prev, res.state));
       setSaveNotice(`⬇️ 隨扈「${res.unit.name}」已卸載至鄰近空地！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleResearchRacialTech = (techId: string) => {
+    const res = researchRacialTech(gameState, techId);
+    if (res.researched && res.tech) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(
+        `🔬 已研發種族科技「${res.tech.icon} ${res.tech.name}」（Lv${res.tech.requiredCastleLevel}）！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleCastRacialActiveSkill = (unitId: string, skillId: RacialActiveSkillId) => {
+    const unit = gameState.units.find((u) => u.id === unitId);
+    const res = castUnitRacialActiveSkill(gameState, unitId, skillId);
+    if (res.cast) {
+      playSoundEffect('attack', soundEnabled);
+      if (unit) {
+        pushFloatingText(unit.position, '⚡ 種族技', '#fbbf24');
+      }
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice('⚡ 已施放種族主動技（不消耗普通攻擊）！');
     } else if (res.error) {
       setSaveNotice(`⚠️ ${res.error}`);
     }
@@ -4151,6 +4197,30 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                 </div>
               )}
 
+            {/* Castable Racial Active Skill Floating Pill (only active skills: Tauren War Stomp + Tier 3 actives) */}
+            {selectedUnit && selectedUnitRacialSkills.length > 0 && (
+              <div className="px-3 py-1.5 rounded-xl bg-indigo-950/92 border border-amber-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-amber-200 font-bold">⚡ 種族主動技</span>
+                {selectedUnitRacialSkills.map((sk) => (
+                  <button
+                    key={sk.skillId}
+                    type="button"
+                    disabled={!sk.canCast}
+                    title={sk.reason ?? sk.tech.summary}
+                    onClick={() =>
+                      handleCastRacialActiveSkill(selectedUnit.id, sk.skillId)
+                    }
+                    className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm transition-colors"
+                  >
+                    {sk.tech.icon} {sk.tech.name}
+                    {sk.cooldownLeft > 0
+                      ? ` (CD ${sk.cooldownLeft})`
+                      : ' · 不耗普攻'}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Town Core Build Village Floating Pill */}
             {!isAiTurn &&
               gameState.winner === null &&
@@ -4699,6 +4769,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             onClearCaravanRoute={handleClearCaravanRoute}
             onAssignCaravanEscort={handleAssignCaravanEscort}
             onUnloadCaravanEscort={handleUnloadCaravanEscort}
+            onCastRacialActiveSkill={handleCastRacialActiveSkill}
             onClose={() => setInspectedTarget(null)}
           />
         )}
@@ -5000,6 +5071,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             modalDefender,
             modalAttacker,
           )}
+          racialModifiers={getUnitRacialCombatModifiers(
+            gameState,
+            modalAttacker,
+            modalDefender,
+            modalAttacker.weapons.find((w) => w.id === pendingCombat.weaponId) ??
+              modalAttacker.weapons[0],
+          )}
           timeOfDay={gameState.timeOfDay}
           selectedWeaponId={pendingCombat.weaponId}
           onSelectWeapon={(weaponId) =>
@@ -5031,16 +5109,18 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               .map((p) => p.unitSnapshot.templateId),
           ]}
           livingHybridHeroIds={gameState.units
-            .filter(
-              (u) =>
-                (u.isHybridHero || u.typeId === GOBROU_HERO_TEMPLATE_ID) && u.hp > 0,
-            )
+            .filter((u) => u.isHybridHero && u.hp > 0)
             .map((u) => u.typeId)}
           fallenHeroes={getRevivableHeroes(gameState, gameState.activeFaction)}
           fallenUnits={getRevivableFallenUnits(gameState, gameState.activeFaction)}
           startingCastleLevel={
             getStartingCastleKeepInfo(gameState, gameState.activeFaction)?.level ?? 1
           }
+          maxCastleLevel={getFactionMaxCastleLevel(gameState, gameState.activeFaction)}
+          researchedRacialTechIds={getResearchedRacialTechs(
+            gameState,
+            gameState.activeFaction,
+          )}
           canReviveRegularUnits={canReviveRegularUnitsAtStartingCastle(
             gameState,
             gameState.activeFaction,
@@ -5057,6 +5137,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           onReviveHero={handleReviveHeroConfirm}
           onReviveFallenUnit={handleReviveFallenUnitConfirm}
           onUpgradeCastle={(castleCoord) => handleUpgradeBuilding(castleCoord)}
+          onResearchRacialTech={handleResearchRacialTech}
           onCancel={() => setRecruitCastle(null)}
         />
       )}

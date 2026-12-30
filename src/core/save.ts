@@ -490,6 +490,11 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     ...(state.dragonRiderFeudTriggered !== undefined
       ? { dragonRiderFeudTriggered: Boolean(state.dragonRiderFeudTriggered) }
       : {}),
+    researchedRacialTechs: isRecord(state.researchedRacialTechs)
+      ? (normalizeRecord<readonly string[]>(state.researchedRacialTechs) as Readonly<
+          Partial<Record<PlayableFactionId, readonly string[]>>
+        >)
+      : {},
     ...(state.castleLevels !== undefined
       ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
       : {}),

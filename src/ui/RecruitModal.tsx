@@ -15,7 +15,6 @@ import type { PlayableFactionId } from '../core/pathfinding';
 import {
   ENVOY_TEMPLATE_ID,
   FACTION_LABELS,
-  GOBROU_HERO_TEMPLATE_ID,
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
   MAX_CASTLE_LEVEL,
@@ -24,10 +23,10 @@ import {
   UNIT_TEMPLATES,
   getEffectiveRecruitCost,
   getHeroReviveCost,
+  getRacialTechTreeForRace,
   getRegularUnitReviveCost,
   getUnitPopulationCost,
   hasParentRaceAffinity,
-  isGoblinRace,
   type FallenHeroRecord,
   type FallenUnitRecord,
   type SideHeroCounts,
@@ -48,6 +47,8 @@ interface RecruitModalProps {
   readonly fallenHeroes?: readonly FallenHeroRecord[];
   readonly fallenUnits?: readonly FallenUnitRecord[];
   readonly startingCastleLevel?: number;
+  readonly maxCastleLevel?: number;
+  readonly researchedRacialTechIds?: readonly string[];
   readonly canReviveRegularUnits?: boolean;
   readonly availableCastles: readonly OffsetCoord[];
   readonly selectedCastle: OffsetCoord;
@@ -57,6 +58,7 @@ interface RecruitModalProps {
   readonly onReviveHero?: (heroUnitId: string, castle: OffsetCoord) => void;
   readonly onReviveFallenUnit?: (fallenUnitId: string, castle: OffsetCoord) => void;
   readonly onUpgradeCastle?: (castle: OffsetCoord) => void;
+  readonly onResearchRacialTech?: (techId: string) => void;
   readonly onCancel: () => void;
 }
 
@@ -74,6 +76,8 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   fallenHeroes = [],
   fallenUnits = [],
   startingCastleLevel = 1,
+  maxCastleLevel,
+  researchedRacialTechIds = [],
   canReviveRegularUnits = false,
   availableCastles,
   selectedCastle,
@@ -83,10 +87,14 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   onReviveHero,
   onReviveFallenUnit,
   onUpgradeCastle,
+  onResearchRacialTech,
   onCancel,
 }) => {
   const preset = FACTION_PRESETS[factionPresetId];
   const race = RACES[preset.raceId];
+  const racialTechTree = getRacialTechTreeForRace(preset.raceId);
+  const highestCastleLv = maxCastleLevel ?? startingCastleLevel;
+  const researchedTechSet = new Set(researchedRacialTechIds);
   const factionHeroIds = getFactionHeroIds(preset);
   const takenHeroSet = new Set(takenHeroIds ?? livingHybridHeroIds);
   const formalHeroUsed = heroCounts?.formalRacialHeroCount ?? (hasAliveHero ? 1 : 0);
@@ -202,6 +210,91 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   ⬆️ 升級 Lv{castleUpgradeInfo.nextLevel}（{castleUpgradeInfo.cost}G）
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Racial Tech Tree Research Panel (Castle Lv3 / Lv5 / Lv7) */}
+        {onResearchRacialTech && racialTechTree && (
+          <div className="px-6 pt-3">
+            <div className="p-3 rounded-xl bg-indigo-950/35 border border-indigo-500/40 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-indigo-200">
+                  🔬 種族技能樹：{racialTechTree.icon} {racialTechTree.label}（城堡 Lv3 / Lv5 / Lv7 解鎖）
+                </span>
+                <span className="text-[11px] font-mono text-indigo-300">
+                  最高城堡 Lv{highestCastleLv} · 已研發 {racialTechTree.tiers.filter((t) => researchedTechSet.has(t.id)).length}/3
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {racialTechTree.tiers.map((tier) => {
+                  const done = researchedTechSet.has(tier.id);
+                  const levelMet = highestCastleLv >= tier.requiredCastleLevel;
+                  const canBuy = !done && levelMet && gold >= tier.cost;
+                  return (
+                    <div
+                      key={tier.id}
+                      className={`p-2.5 rounded-lg border flex flex-col justify-between gap-2 text-[11px] ${
+                        done
+                          ? 'bg-emerald-950/40 border-emerald-400/60'
+                          : levelMet
+                            ? 'bg-slate-900/80 border-indigo-400/50'
+                            : 'bg-slate-900/50 border-slate-800 opacity-75'
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-slate-100">
+                            {tier.icon} {tier.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-950/80 font-mono text-[10px] text-amber-300">
+                            Lv{tier.requiredCastleLevel} · {tier.powerMultiplier.toFixed(2)}x
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                              tier.kind === 'active'
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                                : 'bg-sky-500/15 text-sky-200 border-sky-400/40'
+                            }`}
+                          >
+                            {tier.kind === 'active'
+                              ? `⚡ 主動(不耗普攻·CD${tier.cooldown ?? 3})`
+                              : '✦ 全軍被動'}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {tier.cost}G
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-300 leading-snug">
+                          {tier.summary}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canBuy}
+                        onClick={() => onResearchRacialTech(tier.id)}
+                        className={`w-full py-1 rounded text-[11px] font-bold transition-colors ${
+                          done
+                            ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50 cursor-default'
+                            : canBuy
+                              ? 'bg-indigo-400 hover:bg-indigo-300 text-slate-950'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {done
+                          ? '✅ 已研發'
+                          : !levelMet
+                            ? `🔒 需城堡 Lv${tier.requiredCastleLevel}`
+                            : gold >= tier.cost
+                              ? `🔬 研發 (${tier.cost}G)`
+                              : `需 ${tier.cost}G`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -358,14 +451,8 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             const heroQuotaReached = Boolean(tpl.isHero && formalHeroAtCap);
             const canAfford =
               gold >= tpl.cost && !heroGloballyTaken && !heroQuotaReached && hasPopRoom;
-            const displayRace =
-              tpl.isHybridHero || tpl.typeId === GOBROU_HERO_TEMPLATE_ID
-                ? tpl.race
-                : preset.raceId;
-            const displayAlignment =
-              tpl.isHybridHero || tpl.typeId === GOBROU_HERO_TEMPLATE_ID
-                ? tpl.alignment
-                : preset.alignment;
+            const displayRace = tpl.isHybridHero ? tpl.race : preset.raceId;
+            const displayAlignment = tpl.isHybridHero ? tpl.alignment : preset.alignment;
             return (
               <div
                 key={typeId}
@@ -453,74 +540,6 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
               </div>
             );
           })}
-
-          {/* Re:Monster Crossover Hero: Gobrou (Goblin factions only) */}
-          {isGoblinRace(preset.raceId) && (() => {
-            const gobrou = UNIT_TEMPLATES[GOBROU_HERO_TEMPLATE_ID];
-            if (!gobrou) return null;
-            const popCost = getUnitPopulationCost(gobrou);
-            const hasPopRoom = populationUsed + popCost <= populationCap;
-            const alreadyAlive = takenHeroSet.has(GOBROU_HERO_TEMPLATE_ID);
-            const canAfford =
-              gold >= gobrou.cost && !alreadyAlive && !extraHeroAtCap && hasPopRoom;
-            return (
-              <div className="pt-3 mt-2 border-t border-emerald-500/30 space-y-2">
-                <div className="text-xs font-bold text-emerald-300">
-                  🍖 《Re:Monster》哥布林專屬轉生英雄（限哥布林勢力召喚 · 不佔種族英雄名額 · 全場限 1 位 · 上限 Lv99）
-                </div>
-                <div
-                  className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
-                    alreadyAlive
-                      ? 'bg-slate-900/50 border-slate-800 opacity-55'
-                      : canAfford
-                        ? 'bg-gradient-to-r from-emerald-950/55 via-lime-950/35 to-amber-950/40 border-emerald-400/70 hover:border-emerald-300'
-                        : 'bg-slate-900/60 border-slate-800 opacity-60'
-                  }`}
-                >
-                  <div className="flex-1 min-w-[220px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-emerald-100">🍖 {gobrou.name}</span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-400/60">
-                        【吞噬】擊殺永久習得敵方技能
-                      </span>
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300">
-                        {ALIGNMENT_LABELS[gobrou.alignment]} · HP {gobrou.maxHp} · MP {gobrou.maxMoves}
-                      </span>
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/40">
-                        👥 {popCost}
-                      </span>
-                    </div>
-                    {gobrou.specialSummary && (
-                      <div className="text-[11px] text-emerald-200/90 mt-1">
-                        特技：{gobrou.specialSummary}
-                      </div>
-                    )}
-                    <div className="text-xs text-slate-400 font-mono mt-1">
-                      {gobrou.weapons
-                        .map((w) => `${w.name}(${RANGE_LABELS[w.range]} ${w.damage}×${w.strikes})`)
-                        .join(' / ')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!canAfford}
-                    onClick={() => onRecruit(GOBROU_HERO_TEMPLATE_ID, selectedCastle)}
-                    className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
-                  >
-                    {alreadyAlive
-                      ? '已在場或被俘'
-                      : extraHeroAtCap
-                        ? `額外英雄已滿 (${extraHeroUsed}/${extraHeroMax})`
-                        : !hasPopRoom
-                          ? `人口不足（需 ${popCost}）`
-                          : canAfford
-                            ? `召喚哥布朗 (${gobrou.cost}G)`
-                            : `需 ${gobrou.cost}G`}
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
 
           {/* Bloodline Hybrid Heroes Section (only for races sharing their bloodline) */}
           {bloodlineHybridIds.length > 0 && (

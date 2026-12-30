@@ -548,6 +548,18 @@ export interface PredictCombatParams {
   readonly defenderShrineBonus?: number;
   readonly attackerMercHatredBonus?: number;
   readonly defenderMercHatredBonus?: number;
+  /** Racial tech & buff/debuff combat modifiers (%) */
+  readonly attackerRacialOffenseBonus?: number;
+  readonly defenderRacialOffenseBonus?: number;
+  readonly attackerRacialDefenseBonus?: number;
+  readonly defenderRacialDefenseBonus?: number;
+  readonly attackerHitChanceBonus?: number;
+  readonly defenderHitChanceBonus?: number;
+  readonly attackerInflictsSlowOverride?: boolean;
+  readonly defenderImmuneToSlow?: boolean;
+  readonly defenderImmuneToPoison?: boolean;
+  readonly attackerImmuneToSlow?: boolean;
+  readonly attackerImmuneToPoison?: boolean;
 }
 
 /**
@@ -572,6 +584,12 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     defenderShrineBonus = 0,
     attackerMercHatredBonus = 0,
     defenderMercHatredBonus = 0,
+    attackerRacialOffenseBonus = 0,
+    defenderRacialOffenseBonus = 0,
+    attackerRacialDefenseBonus = 0,
+    defenderRacialDefenseBonus = 0,
+    attackerHitChanceBonus = 0,
+    defenderHitChanceBonus = 0,
   } = params;
 
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
@@ -581,7 +599,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
   const defResVsAtk = Math.min(
     75,
     (defender.resistances?.[attackerWeapon.type] ?? 0) +
-      getRunicDefenseBonus(defender),
+      getRunicDefenseBonus(defender) +
+      defenderRacialDefenseBonus,
   );
   const atkDamage = calculateModifiedDamage(
     attackerWeapon.damage,
@@ -591,15 +610,19 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attackerLeadershipBonus,
     Boolean(attacker.slowed),
     attackerAffinityBonus,
-    attackerSwarmBonus + atkRunicBonus,
+    attackerSwarmBonus + atkRunicBonus + attackerRacialOffenseBonus,
     attackerShrineBonus,
     attackerMercHatredBonus,
   );
-  const atkHitChance = calculateEffectiveHitChance(
+  const atkBaseHit = calculateEffectiveHitChance(
     defenderDefense,
     attackerWeapon,
     true,
   );
+  const atkHitChance =
+    atkBaseHit > 0
+      ? Math.max(10, Math.min(95, atkBaseHit + attackerHitChanceBonus))
+      : 0;
   const atkRawExpected = roundToTwo(
     atkDamage * attackerWeapon.strikes * (atkHitChance / 100),
   );
@@ -610,7 +633,8 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     ? Math.min(
         75,
         (attacker.resistances?.[defenderWeapon.type] ?? 0) +
-          getRunicDefenseBonus(attacker),
+          getRunicDefenseBonus(attacker) +
+          attackerRacialDefenseBonus,
       )
     : 0;
   const defDamage = defenderWeapon
@@ -622,17 +646,21 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         defenderLeadershipBonus,
         Boolean(defender.slowed),
         defenderAffinityBonus,
-        defenderSwarmBonus + defRunicBonus,
+        defenderSwarmBonus + defRunicBonus + defenderRacialOffenseBonus,
         defenderShrineBonus,
         defenderMercHatredBonus,
       )
     : 0;
   const defStrikes = defenderWeapon ? defenderWeapon.strikes : 0;
-  const defHitChance = calculateEffectiveHitChance(
+  const defBaseHit = calculateEffectiveHitChance(
     attackerDefense,
     defenderWeapon,
     false,
   );
+  const defHitChance =
+    defBaseHit > 0
+      ? Math.max(10, Math.min(95, defBaseHit + defenderHitChanceBonus))
+      : 0;
   const defRawExpected = roundToTwo(
     defDamage * defStrikes * (defHitChance / 100),
   );
@@ -723,10 +751,19 @@ export function resolveCombat(
     hasWeaponSpecial(prediction.attacker.weapon, 'berserk') ||
     hasWeaponSpecial(prediction.defender.weapon, 'berserk');
   const exchangeRounds = isBerserk ? BERSERK_MAX_ROUNDS : 1;
-  const atkInflictsPoison = hasWeaponSpecial(prediction.attacker.weapon, 'poison');
-  const defInflictsPoison = hasWeaponSpecial(prediction.defender.weapon, 'poison');
-  const atkInflictsSlow = hasWeaponSpecial(prediction.attacker.weapon, 'slow');
-  const defInflictsSlow = hasWeaponSpecial(prediction.defender.weapon, 'slow');
+  const atkInflictsPoison =
+    !params.defenderImmuneToPoison &&
+    hasWeaponSpecial(prediction.attacker.weapon, 'poison');
+  const defInflictsPoison =
+    !params.attackerImmuneToPoison &&
+    hasWeaponSpecial(prediction.defender.weapon, 'poison');
+  const atkInflictsSlow =
+    !params.defenderImmuneToSlow &&
+    (hasWeaponSpecial(prediction.attacker.weapon, 'slow') ||
+      Boolean(params.attackerInflictsSlowOverride));
+  const defInflictsSlow =
+    !params.attackerImmuneToSlow &&
+    hasWeaponSpecial(prediction.defender.weapon, 'slow');
   const atkHasDrain = hasWeaponSpecial(prediction.attacker.weapon, 'drain');
   const defHasDrain = hasWeaponSpecial(prediction.defender.weapon, 'drain');
 
@@ -740,8 +777,11 @@ export function resolveCombat(
           prediction.attacker.leadershipBonus,
           true,
           prediction.attacker.affinityBonus,
-          prediction.attacker.swarmBonus + getRunicOffenseBonus(attacker),
+          prediction.attacker.swarmBonus +
+            getRunicOffenseBonus(attacker) +
+            (params.attackerRacialOffenseBonus ?? 0),
           prediction.attacker.shrineBonus,
+          prediction.attacker.mercHatredBonus,
         )
       : 0;
   const defDamageSlowed =
@@ -754,8 +794,11 @@ export function resolveCombat(
           prediction.defender.leadershipBonus,
           true,
           prediction.defender.affinityBonus,
-          prediction.defender.swarmBonus + getRunicOffenseBonus(defender),
+          prediction.defender.swarmBonus +
+            getRunicOffenseBonus(defender) +
+            (params.defenderRacialOffenseBonus ?? 0),
           prediction.defender.shrineBonus,
+          prediction.defender.mercHatredBonus,
         )
       : 0;
 

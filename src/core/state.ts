@@ -55,6 +55,86 @@ import {
   type RacialHatredMap,
 } from './factions';
 import { buildInitialExploredHexes, refreshFogForState } from './fog';
+import {
+  ARMOR_BREAK_RES_PENALTY,
+  DRAENEI_T1_AURA_HEAL,
+  DRAENEI_T1_RES,
+  DRAENEI_T2_DEF_RES,
+  DRAENEI_T3_DMG,
+  DRAENEI_T3_HEAL,
+  DRAGONKIN_LOW_HP_BONUS_REGEN,
+  DRAGONKIN_REGEN,
+  DRAGONKIN_T3_BREATH_BONUS,
+  DWARF_T1_PHYS_RES,
+  DWARF_T2_ELEM_RES,
+  DWARF_T2_RETAL_REDUCE,
+  DWARF_T3_BUILDING_BONUS_RES,
+  ELF_T1_RANGED_ATK,
+  ELF_T1_TERRAIN_DEF,
+  ELF_T2_FOREST_REGEN,
+  ELF_T3_STARFALL_DMG,
+  GOBLIN_BLAST_T1_DMG,
+  GOBLIN_BLAST_T2_INNER_DMG,
+  GOBLIN_BLAST_T2_OUTER_DMG,
+  GOBLIN_BLAST_T3_INNER_DMG,
+  GOBLIN_BLAST_T3_KILL_GOLD,
+  GOBLIN_BLAST_T3_OUTER_DMG,
+  GOBLIN_T2_ENGINEER_MOVE_BONUS,
+  GOBLIN_T2_SIEGE_DMG_BONUS,
+  HUMAN_T1_ATK_BONUS,
+  HUMAN_T1_HIT_BONUS,
+  HUMAN_T2_BUILDING_HEAL_BONUS,
+  HUMAN_T2_TOWN_GOLD_BONUS,
+  HUMAN_T2_TRADE_MULT_BONUS,
+  HUMAN_T3_CRUSADE_ATK,
+  HUMAN_T3_CRUSADE_MOVE,
+  OGRE_DEVOUR_HEAL,
+  OGRE_DEVOUR_T2_ATK_BONUS,
+  OGRE_DEVOUR_T3_ATK_BONUS,
+  OGRE_DEVOUR_T3_MAX_HP_CAP,
+  OGRE_DEVOUR_T3_MAX_HP_STEP,
+  OGRE_DEVOUR_TURN_CAP,
+  ORC_T1_LOW_HP_ATK,
+  ORC_T2_EXECUTE_ATK,
+  ORC_T2_OFFENSE_ATK,
+  ORC_T3_FURY_ATK,
+  ORC_T3_FURY_MOVE,
+  PANDAREN_T1_REGEN,
+  PANDAREN_T1_TERRAIN_DEF,
+  PANDAREN_T2_MELEE_RES,
+  PANDAREN_T2_RETAL_ATK,
+  PANDAREN_T3_DMG,
+  PANDAREN_T3_HEAL,
+  RACIAL_ACTIVE_SKILL_COOLDOWN,
+  RACIAL_TECH_BY_ID,
+  RACIAL_TECH_TREE,
+  TAUREN_STOMP_T1_DMG,
+  TAUREN_STOMP_T2_DMG,
+  TAUREN_STOMP_T3_INNER_DMG,
+  TAUREN_STOMP_T3_OUTER_DMG,
+  TROLL_REGEN_T1,
+  TROLL_REGEN_T3,
+  TROLL_T2_LOW_HP_BONUS,
+  TROLL_T2_RANGED_RETAL_BONUS,
+  TROLL_VOODOO_DMG,
+  TROLL_VOODOO_DOT,
+  TROLL_VOODOO_DURATION,
+  UNDEAD_T1_SIPHON_HEAL,
+  UNDEAD_T2_WEAKEN_PCT,
+  UNDEAD_T3_SKELETON_DURATION,
+  UNDEAD_T3_SKELETON_HP,
+  WORGEN_T1_ATK,
+  WORGEN_T1_MOVE_BONUS,
+  WORGEN_T2_KILL_HEAL,
+  WORGEN_T3_ATK,
+  WORGEN_T3_MOVE,
+  getRacialTechGroupForRace,
+  getRacialTechTreeForRace,
+  type RacialActiveSkillId,
+  type RacialTechDef,
+  type RacialTechGroupId,
+} from './racialTech';
+export * from './racialTech';
 import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
 import {
   CASTLE_HP_PER_LEVEL,
@@ -183,6 +263,25 @@ export interface GameUnit extends CombatUnit {
   readonly summonerId?: string;
   readonly companionKey?: RexxarCompanionKey;
   readonly companionCooldowns?: Readonly<Partial<Record<string, number>>>;
+  /** 種族主動技冷卻（各技能獨立 CD） */
+  readonly racialSkillCooldowns?: Readonly<Partial<Record<RacialActiveSkillId, number>>>;
+  /** 破防剩餘回合（抗性 -20%） */
+  readonly armorBrokenTurns?: number;
+  /** 暈眩／定身剩餘回合（無法移動、攻擊或施放技能） */
+  readonly stunnedTurns?: number;
+  /** 衰弱剩餘回合（不死族瘟疫蔓延：攻擊傷害 -20%） */
+  readonly weakenedTurns?: number;
+  /** 巫毒詛咒持續傷害剩餘回合 */
+  readonly voodooDotTurns?: number;
+  /** 種族技能賦予的暫時攻擊力加成（%）與剩餘回合 */
+  readonly racialAtkBuffPct?: number;
+  readonly racialAtkBuffTurns?: number;
+  /** 食人魔吞噬本回合已回血累計（單回合上限保護） */
+  readonly ogreDevourHealedTurn?: number;
+  /** 食人魔 T3 無盡飽足已疊加的永久最大生命值（場次上限保護） */
+  readonly ogreDevourMaxHpBonus?: number;
+  /** 暫時召喚物（如不死族 T3 骸骨援軍）到期回合 */
+  readonly expiresTurn?: number;
 }
 
 export type OgreUpgradeSkillId =
@@ -521,6 +620,8 @@ export interface GameState {
   readonly hoggerSpawned?: boolean;
   /** 一旦任一單位晉升或生成為龍騎兵（dragon-rider）即永久為 true，即使龍騎兵全滅也不解除 */
   readonly dragonRiderFeudTriggered?: boolean;
+  /** 各勢力已研發的城堡 Lv3/5/7 種族科技 ID 列表 */
+  readonly researchedRacialTechs?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
@@ -1312,8 +1413,6 @@ export const HYBRID_HERO_TEMPLATE_IDS = [
   'hero-hybrid-medan',
 ] as const;
 
-export const GOBROU_HERO_TEMPLATE_ID = 'hero-gobrou';
-
 export function isGoblinRace(raceId: RaceId): boolean {
   return raceId === 'goblin' || raceId === 'bilgewater-goblin';
 }
@@ -1824,9 +1923,7 @@ function isCompanionOrEnvoy(u: {
 export function isExtraHeroType(
   tplOrUnit: { readonly typeId?: string; readonly isHybridHero?: boolean },
 ): boolean {
-  return Boolean(
-    tplOrUnit.isHybridHero || tplOrUnit.typeId === GOBROU_HERO_TEMPLATE_ID,
-  );
+  return Boolean(tplOrUnit.isHybridHero);
 }
 
 /**
@@ -1921,28 +2018,6 @@ export function canRecruitHero(
   }
   const preset = getFactionPreset(state.factions[side]);
   const counts = getSideHeroCounts(state, side);
-
-  if (tpl.typeId === GOBROU_HERO_TEMPLATE_ID) {
-    if (!isGoblinRace(preset.raceId)) {
-      return {
-        allowed: false,
-        reason: '轉生英雄「哥布朗」僅限哥布林勢力（熱砂企業／污水企業哥布林）方可召喚',
-      };
-    }
-    if (counts.extraHeroCount >= counts.maxExtraHeroes) {
-      return {
-        allowed: false,
-        reason: `額外／混血英雄已達上限（${counts.extraHeroCount}/${counts.maxExtraHeroes}，含被俘中英雄）`,
-      };
-    }
-    if (isHeroGloballyTaken(state, GOBROU_HERO_TEMPLATE_ID)) {
-      return {
-        allowed: false,
-        reason: `轉生英雄「${tpl.name}」已在戰場上或被俘中（陣亡後方可重新召喚）`,
-      };
-    }
-    return { allowed: true };
-  }
 
   if (tpl.isHybridHero) {
     if (!hasParentRaceAffinity(tpl, preset.raceId)) {
@@ -2040,8 +2115,7 @@ export function getRecruitableUnitIds(
   const bloodlineHybrids = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
     hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
   );
-  const gobrouList = isGoblinRace(preset.raceId) ? [GOBROU_HERO_TEMPLATE_ID] : [];
-  return [...base, ENVOY_TEMPLATE_ID, ...gobrouList, ...bloodlineHybrids];
+  return [...base, ENVOY_TEMPLATE_ID, ...bloodlineHybrids];
 }
 
 /**
@@ -3606,7 +3680,11 @@ export function getFactionIncome(
   }
 
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
-  const townIncome = townCount * GOLD_PER_TOWN;
+  const humanT2TownBonus =
+    faction !== 'creep' && hasRacialTech(state, faction, 'human-t2')
+      ? HUMAN_T2_TOWN_GOLD_BONUS
+      : 0;
+  const townIncome = townCount * (GOLD_PER_TOWN + humanT2TownBonus);
   let mercCount = 0;
   let mercUpkeep = 0;
   for (const u of state.units) {
@@ -5452,6 +5530,7 @@ export function createInitialSkirmishState(
     kinAffinityGainTurn: {},
     nestPacts: {},
     nestPactCooldownUntil: {},
+    researchedRacialTechs: {},
     ...(racialHatred && Object.keys(racialHatred).length > 0 ? { racialHatred } : {}),
     gold: createGoldMap(),
     nextUnitSeq: initialUnitSeq,
@@ -6000,7 +6079,7 @@ export function recruitUnit(
     templateId,
     faction,
     castleCoord,
-    tpl.isHybridHero || tpl.typeId === GOBROU_HERO_TEMPLATE_ID
+    tpl.isHybridHero
       ? actionOverrides
       : {
           ...(tpl.isEnvoy ? { name: `${RACES[factionPreset.raceId].name}使者` } : {}),
@@ -7019,6 +7098,9 @@ export function attackBuilding(
   const affinityBonus = getHybridAffinityBonus(attacker, attacker.position, state.units);
   const swarmBonus = getSwarmBonus(attacker, attacker.position, state.units);
   const shrineBonus = getShrineBonus(state.map, attacker.position);
+  const goblinSiegeBonus = hasRacialTech(state, attacker.faction, 'goblin-t2')
+    ? GOBLIN_T2_SIEGE_DMG_BONUS
+    : 0;
   const dmgPerStrike = calculateModifiedDamage(
     bestWeapon.damage,
     attacker.alignment,
@@ -7027,7 +7109,7 @@ export function attackBuilding(
     leadershipBonus,
     Boolean(attacker.slowed),
     affinityBonus,
-    swarmBonus,
+    swarmBonus + goblinSiegeBonus + (attacker.racialAtkBuffPct ?? 0),
     shrineBonus,
   );
 
@@ -7672,7 +7754,10 @@ export function getCaravanTradeOptions(
       CARAVAN_TRADE_BASE_GOLD +
       Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
       (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
-    const goldEarned = applyCaravanTradeGold(rawGold, unit, actorRace);
+    const baseTradeGold = applyCaravanTradeGold(rawGold, unit, actorRace);
+    const goldEarned = hasRacialTech(state, unit.faction, 'human-t2')
+      ? Math.round(baseTradeGold * (1 + HUMAN_T2_TRADE_MULT_BONUS))
+      : baseTradeGold;
     const partnerGoldEarned =
       isCrossFaction && canTrade ? CARAVAN_TRADE_PARTNER_GOLD : 0;
     const friendlinessGain =
@@ -8764,7 +8849,12 @@ export function moveUnit(
   }
 
   const unit = state.units.find((u) => u.id === unitId);
-  if (!unit || unit.faction !== state.activeFaction || unit.hasAttacked) {
+  if (
+    !unit ||
+    unit.faction !== state.activeFaction ||
+    unit.hasAttacked ||
+    ((unit.stunnedTurns ?? 0) > 0 && !isDwarfT3Immune(state, unit))
+  ) {
     return { state, moved: false, capturedVillage: false, stoppedByZoc: false };
   }
 
@@ -8948,6 +9038,7 @@ export function attackUnit(
       defender.faction === 'creep' &&
       Boolean(defender.homeMercCamp) &&
       hasMercNonAggressionTreaty(state, attacker.faction)) ||
+    ((attacker.stunnedTurns ?? 0) > 0 && !isDwarfT3Immune(state, attacker)) ||
     attacker.hasAttacked ||
     hexDistance(attacker.position, defender.position) !== 1
   ) {
@@ -8956,17 +9047,24 @@ export function attackUnit(
 
   const weapon =
     attacker.weapons.find((w) => w.id === weaponId) ?? attacker.weapons[0];
-  const attackerDefense = getUnitTerrainDefense(
-    state.map,
-    attacker.position,
-    attacker.race,
-    attacker.affinityRaces,
+  const racialMods = getUnitRacialCombatModifiers(state, attacker, defender, weapon);
+  const attackerDefense = Math.min(
+    80,
+    getUnitTerrainDefense(
+      state.map,
+      attacker.position,
+      attacker.race,
+      attacker.affinityRaces,
+    ) + racialMods.attackerTerrainDefenseBonus,
   );
-  const defenderDefense = getUnitTerrainDefense(
-    state.map,
-    defender.position,
-    defender.race,
-    defender.affinityRaces,
+  const defenderDefense = Math.min(
+    80,
+    getUnitTerrainDefense(
+      state.map,
+      defender.position,
+      defender.race,
+      defender.affinityRaces,
+    ) + racialMods.defenderTerrainDefenseBonus,
   );
 
   const attackerLeadershipBonus = getLeadershipBonus(
@@ -9031,6 +9129,17 @@ export function attackUnit(
       defenderShrineBonus,
       attackerMercHatredBonus,
       defenderMercHatredBonus,
+      attackerRacialOffenseBonus: racialMods.attackerOffenseBonus,
+      defenderRacialOffenseBonus: racialMods.defenderOffenseBonus,
+      attackerRacialDefenseBonus: racialMods.attackerDefenseBonus,
+      defenderRacialDefenseBonus: racialMods.defenderDefenseBonus,
+      attackerHitChanceBonus: racialMods.attackerHitChanceBonus,
+      defenderHitChanceBonus: racialMods.defenderHitChanceBonus,
+      attackerInflictsSlowOverride: racialMods.attackerInflictsSlowOverride,
+      defenderImmuneToSlow: racialMods.defenderImmuneToSlow,
+      defenderImmuneToPoison: racialMods.defenderImmuneToPoison,
+      attackerImmuneToSlow: racialMods.attackerImmuneToSlow,
+      attackerImmuneToPoison: racialMods.attackerImmuneToPoison,
     },
     rng,
   );
@@ -9625,6 +9734,90 @@ export function attackUnit(
     }
   }
 
+  // 種族被動命中減益（不死族 T2 近戰衰弱、狼人 T2 撕裂破防）
+  if (resolution.totalDamageToDefender > 0 && !resolution.defenderKilled) {
+    const applyWeaken =
+      weapon.range === 'melee' &&
+      hasRacialTech(state, attacker.faction, 'undead-t2');
+    const applyArmorBreak = hasRacialTech(state, attacker.faction, 'worgen-t2');
+    if (applyWeaken || applyArmorBreak) {
+      finalUnits = finalUnits.map((u) => {
+        if (u.id !== defender.id) return u;
+        return {
+          ...u,
+          ...(applyWeaken ? { weakenedTurns: Math.max(u.weakenedTurns ?? 0, 1) } : {}),
+          ...(applyArmorBreak ? { armorBrokenTurns: Math.max(u.armorBrokenTurns ?? 0, 1) } : {}),
+        };
+      });
+      if (applyWeaken) {
+        newLogs.push(`☣️ 【瘟疫蔓延】${defender.name} 陷入衰弱（攻擊傷害 -${UNDEAD_T2_WEAKEN_PCT}%，1 回合）！`);
+      }
+      if (applyArmorBreak) {
+        newLogs.push(`🩸 【撕裂爪牙】${defender.name} 遭到破防（抗性 -${ARMOR_BREAK_RES_PENALTY}%，1 回合）！`);
+      }
+    }
+  }
+  if (resolution.totalDamageToAttacker > 0 && !resolution.attackerKilled && defender.faction !== 'creep') {
+    const applyWeaken =
+      weapon.range === 'melee' &&
+      hasRacialTech(state, defender.faction, 'undead-t2');
+    const applyArmorBreak = hasRacialTech(state, defender.faction, 'worgen-t2');
+    if (applyWeaken || applyArmorBreak) {
+      finalUnits = finalUnits.map((u) => {
+        if (u.id !== attacker.id) return u;
+        return {
+          ...u,
+          ...(applyWeaken ? { weakenedTurns: Math.max(u.weakenedTurns ?? 0, 1) } : {}),
+          ...(applyArmorBreak ? { armorBrokenTurns: Math.max(u.armorBrokenTurns ?? 0, 1) } : {}),
+        };
+      });
+    }
+  }
+
+  // 種族陣亡／擊殺被動（哥布林陣亡自爆、食人魔吞噬、不死族靈魂虹吸、狼人 T2 擊殺回血）
+  const racialKillInputs: Array<{ readonly victim: GameUnit; readonly killerUnitId?: string }> = [];
+  if (resolution.defenderKilled) {
+    racialKillInputs.push({
+      victim: defender,
+      killerUnitId: resolution.attackerKilled ? undefined : attacker.id,
+    });
+  }
+  if (resolution.attackerKilled) {
+    racialKillInputs.push({
+      victim: attacker,
+      killerUnitId: resolution.defenderKilled ? undefined : defender.id,
+    });
+  }
+  for (const hit of splashHits) {
+    if (!hit.killed) continue;
+    const victim = state.units.find((u) => u.id === hit.unitId);
+    if (victim) {
+      racialKillInputs.push({
+        victim,
+        killerUnitId: resolution.attackerKilled ? undefined : attacker.id,
+      });
+    }
+  }
+  if (racialKillInputs.length > 0) {
+    const postRacial = applyRacialPostKillPassives(
+      state,
+      finalUnits,
+      nextGold,
+      racialKillInputs,
+    );
+    finalUnits = [...postRacial.units];
+    nextGold = postRacial.gold;
+    if (postRacial.extraFallen.length > 0) {
+      newlyFallen.push(...postRacial.extraFallen);
+    }
+    if (postRacial.extraFallenHeroes.length > 0) {
+      newlyFallenHeroes.push(...postRacial.extraFallenHeroes);
+    }
+    if (postRacial.logs.length > 0) {
+      newLogs.push(...postRacial.logs);
+    }
+  }
+
   // 動態野怪擊殺金幣賞金（獎勵倒置）、守巢首領陣亡倒數晉升，以及副本巢穴聯動拉怪／傷害累計／清空通關
   let nextNests = state.nests;
   let clearedRaidNestId: string | null = null;
@@ -9911,13 +10104,58 @@ export function endTurn(state: GameState): GameState {
     singleHealTargets.set(chosen.id, cleric);
   }
 
-  const nextUnits = workingState.units.map((u) => {
+  // 過期暫時召喚物（如不死族 T3 骸骨援軍）於回合推進時消散
+  const activeTurnUnits = workingState.units.filter((u) => {
+    if (u.expiresTurn !== undefined && nextTurn >= u.expiresTurn) {
+      newLogs.push(`💀 暫時召喚援軍「${u.name}」時限已至，化為骨灰消散。`);
+      return false;
+    }
+    return true;
+  });
+
+  const friendlyDraeneiT1Units = hasRacialTech(workingState, nextFaction, 'draenei-t1')
+    ? activeTurnUnits.filter((u) => u.faction === nextFaction && u.hp > 0 && !u.isEnvoy)
+    : [];
+
+  const nextUnits = activeTurnUnits.map((u) => {
     if (u.faction !== nextFaction) {
       return u.slowed ? { ...u, slowed: false } : u;
     }
 
     let nextHp = u.hp;
     let nextPoisoned = Boolean(u.poisoned);
+    let nextSlowed = Boolean(u.slowed);
+    let nextArmorBroken = Math.max(0, (u.armorBrokenTurns ?? 0) - 1);
+    let nextWeakened = Math.max(0, (u.weakenedTurns ?? 0) - 1);
+    const activeVoodooDot = (u.voodooDotTurns ?? 0) > 0;
+    let nextVoodooDot = Math.max(0, (u.voodooDotTurns ?? 0) - 1);
+    const isStunnedThisTurn = (u.stunnedTurns ?? 0) > 0 && !isDwarfT3Immune(workingState, u);
+    const nextStunned = Math.max(0, (u.stunnedTurns ?? 0) - 1);
+    const nextAtkBuffTurns = Math.max(0, (u.racialAtkBuffTurns ?? 0) - 1);
+    const nextAtkBuffPct = nextAtkBuffTurns > 0 ? u.racialAtkBuffPct : undefined;
+
+    // 矮人 T3 免控、德萊尼 T2 免毒
+    if (isDwarfT3Immune(workingState, u)) {
+      nextSlowed = false;
+    }
+    if (isDraeneiT2PoisonImmune(workingState, u)) {
+      nextPoisoned = false;
+    }
+
+    // 半龍人 T3 古龍復甦：自動解除負面狀態（中毒／緩速／破防／巫毒詛咒）
+    if (hasRacialTech(workingState, nextFaction, 'dragonkin-t3')) {
+      const hadDebuff =
+        nextPoisoned || nextSlowed || nextArmorBroken > 0 || activeVoodooDot || nextWeakened > 0;
+      nextPoisoned = false;
+      nextSlowed = false;
+      nextArmorBroken = 0;
+      nextVoodooDot = 0;
+      nextWeakened = 0;
+      if (hadDebuff) {
+        newLogs.push(`🔥 【古龍復甦】${u.name} 自動淨化了身上所有負面狀態！`);
+      }
+    }
+
     const terrain = getTerrainAt(workingState.map, u.position);
     if (!u.summonerId && (terrain?.id === 'village' || terrain?.id === 'town')) {
       nextVillageOwners[hexKey(u.position)] = nextFaction;
@@ -10003,9 +10241,102 @@ export function endTurn(state: GameState): GameState {
       }
     }
 
-    const refreshedMoves = u.slowed
-      ? Math.max(1, Math.floor(u.maxMoves / 2))
-      : u.maxMoves;
+    // 巫毒詛咒持續傷害（若未被古龍復甦淨化）
+    if (activeVoodooDot && !hasRacialTech(workingState, nextFaction, 'dragonkin-t3')) {
+      const afterDot = Math.max(1, nextHp - TROLL_VOODOO_DOT);
+      const dotLost = nextHp - afterDot;
+      nextHp = afterDot;
+      if (dotLost > 0) {
+        newLogs.push(
+          `🧪 ${u.name} 受到巫毒詛咒侵蝕 -${dotLost} HP（剩 ${nextHp}/${u.maxHp}）。`,
+        );
+      }
+    }
+
+    // 種族科技可疊加回合開始自癒（巨魔再生、半龍人自癒、人類皇家補給據點回血、精靈林地回血、德萊尼那魯光環、熊貓人禪意吐納）
+    let racialRegenTotal = 0;
+    const racialRegenTags: string[] = [];
+    if (hasRacialTech(workingState, nextFaction, 'troll-t3')) {
+      racialRegenTotal += TROLL_REGEN_T3;
+      racialRegenTags.push('巨魔再生');
+    } else if (hasRacialTech(workingState, nextFaction, 'troll-t1')) {
+      racialRegenTotal += TROLL_REGEN_T1;
+      racialRegenTags.push('巨魔再生');
+    }
+    const dragonTier = getFactionRacialTechTier(workingState, nextFaction, 'dragonkin');
+    if (dragonTier === 1 || dragonTier === 2 || dragonTier === 3) {
+      let dHeal = DRAGONKIN_REGEN[dragonTier];
+      if (dragonTier >= 2 && nextHp <= Math.floor(u.maxHp / 2)) {
+        dHeal += DRAGONKIN_LOW_HP_BONUS_REGEN;
+      }
+      racialRegenTotal += dHeal;
+      racialRegenTags.push(dragonTier >= 3 ? '古龍復甦' : dragonTier === 2 ? '鱗甲再生' : '龍血自癒');
+    }
+    if (
+      hasRacialTech(workingState, nextFaction, 'human-t2') &&
+      terrain &&
+      (terrain.id === 'village' || terrain.id === 'town' || terrain.id === 'castle')
+    ) {
+      racialRegenTotal += HUMAN_T2_BUILDING_HEAL_BONUS;
+      racialRegenTags.push('皇家補給');
+    }
+    if (
+      hasRacialTech(workingState, nextFaction, 'elf-t2') &&
+      terrain &&
+      (terrain.id === 'forest' || terrain.id === 'shrine')
+    ) {
+      racialRegenTotal += ELF_T2_FOREST_REGEN;
+      racialRegenTags.push('自然共鳴');
+    }
+    if (
+      friendlyDraeneiT1Units.some(
+        (ally) => ally.id !== u.id && hexDistance(ally.position, u.position) === 1,
+      )
+    ) {
+      racialRegenTotal += DRAENEI_T1_AURA_HEAL;
+      racialRegenTags.push('那魯之光');
+    }
+    if (hasRacialTech(workingState, nextFaction, 'pandaren-t1')) {
+      racialRegenTotal += PANDAREN_T1_REGEN;
+      racialRegenTags.push('禪意吐納');
+    }
+    if (racialRegenTotal > 0 && nextHp < u.maxHp) {
+      const beforeRacialHeal = nextHp;
+      nextHp = Math.min(u.maxHp, nextHp + racialRegenTotal);
+      const gained = nextHp - beforeRacialHeal;
+      if (gained > 0) {
+        newLogs.push(
+          `✨ 【${racialRegenTags.join('＋')}】${u.name} 額外回復 +${gained} HP（${nextHp}/${u.maxHp}）。`,
+        );
+      }
+    }
+
+    let extraMoves = 0;
+    if (
+      hasRacialTech(workingState, nextFaction, 'goblin-t2') &&
+      (u.typeId === 'goblin-sapper' ||
+        u.typeId === 'goblin-engineer' ||
+        u.typeId === 'goblin-zeppelin')
+    ) {
+      extraMoves += GOBLIN_T2_ENGINEER_MOVE_BONUS;
+    }
+    if (
+      hasRacialTech(workingState, nextFaction, 'worgen-t1') &&
+      terrain &&
+      (terrain.id === 'forest' || terrain.id === 'grassland')
+    ) {
+      extraMoves += WORGEN_T1_MOVE_BONUS;
+    }
+
+    const baseMoves = u.maxMoves + extraMoves;
+    const refreshedMoves = isStunnedThisTurn
+      ? 0
+      : nextSlowed
+        ? Math.max(1, Math.floor(baseMoves / 2))
+        : baseMoves;
+    if (isStunnedThisTurn) {
+      newLogs.push(`💫 ${u.name} 處於暈眩定身狀態，本回合無法行動！`);
+    }
 
     let nextCompanionCooldowns: Record<string, number> | undefined;
     if (u.companionCooldowns) {
@@ -10020,8 +10351,39 @@ export function endTurn(state: GameState): GameState {
       }
     }
 
-    const unitRest = { ...u } as GameUnit & { companionCooldowns?: unknown };
+    let nextRacialCooldowns: Partial<Record<RacialActiveSkillId, number>> | undefined;
+    if (u.racialSkillCooldowns) {
+      const dec: Partial<Record<RacialActiveSkillId, number>> = {};
+      for (const [k, v] of Object.entries(u.racialSkillCooldowns)) {
+        if (typeof v === 'number' && v > 1) {
+          dec[k as RacialActiveSkillId] = v - 1;
+        }
+      }
+      if (Object.keys(dec).length > 0) {
+        nextRacialCooldowns = dec;
+      }
+    }
+
+    const unitRest = { ...u } as GameUnit & {
+      companionCooldowns?: unknown;
+      racialSkillCooldowns?: unknown;
+      armorBrokenTurns?: unknown;
+      stunnedTurns?: unknown;
+      weakenedTurns?: unknown;
+      voodooDotTurns?: unknown;
+      racialAtkBuffPct?: unknown;
+      racialAtkBuffTurns?: unknown;
+      ogreDevourHealedTurn?: unknown;
+    };
     delete unitRest.companionCooldowns;
+    delete unitRest.racialSkillCooldowns;
+    delete unitRest.armorBrokenTurns;
+    delete unitRest.stunnedTurns;
+    delete unitRest.weakenedTurns;
+    delete unitRest.voodooDotTurns;
+    delete unitRest.racialAtkBuffPct;
+    delete unitRest.racialAtkBuffTurns;
+    delete unitRest.ogreDevourHealedTurn;
     const ascendFromLowAltitude = Boolean(u.highAltitudeCapable && u.isLowAltitude);
     if (ascendFromLowAltitude) {
       newLogs.push(`🛫 貿易飛艇「${u.name}」自動重新升至高空飛行狀態！`);
@@ -10029,12 +10391,21 @@ export function endTurn(state: GameState): GameState {
     return {
       ...(unitRest as GameUnit),
       ...(nextCompanionCooldowns ? { companionCooldowns: nextCompanionCooldowns } : {}),
+      ...(nextRacialCooldowns ? { racialSkillCooldowns: nextRacialCooldowns } : {}),
+      ...(nextArmorBroken > 0 ? { armorBrokenTurns: nextArmorBroken } : {}),
+      ...(nextStunned > 0 ? { stunnedTurns: nextStunned } : {}),
+      ...(nextWeakened > 0 ? { weakenedTurns: nextWeakened } : {}),
+      ...(nextVoodooDot > 0 ? { voodooDotTurns: nextVoodooDot } : {}),
+      ...(nextAtkBuffTurns > 0 && nextAtkBuffPct
+        ? { racialAtkBuffPct: nextAtkBuffPct, racialAtkBuffTurns: nextAtkBuffTurns }
+        : {}),
       ...(u.highAltitudeCapable ? { isLowAltitude: false } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,
+      slowed: nextSlowed,
       movesLeft: refreshedMoves,
-      hasMoved: false,
-      hasAttacked: false,
+      hasMoved: isStunnedThisTurn,
+      hasAttacked: isStunnedThisTurn,
     };
   });
 
@@ -12313,5 +12684,1108 @@ export function completeEnvoyMission(
     ok: true,
     accepted,
     message,
+  };
+}
+
+// =============================================================================
+// Castle Lv3 / Lv5 / Lv7 Racial Tech Tree Engine (RACIAL_TECH_TREE)
+// =============================================================================
+
+export function getResearchedRacialTechs(
+  state: GameState,
+  faction: FactionId,
+): readonly string[] {
+  if (faction === 'creep') return [];
+  return state.researchedRacialTechs?.[faction] ?? [];
+}
+
+export function hasRacialTech(
+  state: GameState,
+  faction: FactionId,
+  techId: string,
+): boolean {
+  if (faction === 'creep') return false;
+  return getResearchedRacialTechs(state, faction).includes(techId);
+}
+
+export function getFactionRacialTechTier(
+  state: GameState,
+  faction: FactionId,
+  groupId: RacialTechGroupId,
+): 0 | 1 | 2 | 3 {
+  if (faction === 'creep') return 0;
+  const group = RACIAL_TECH_TREE[groupId];
+  const researched = getResearchedRacialTechs(state, faction);
+  if (researched.includes(group.tiers[2].id)) return 3;
+  if (researched.includes(group.tiers[1].id)) return 2;
+  if (researched.includes(group.tiers[0].id)) return 1;
+  return 0;
+}
+
+/**
+ * 查詢勢力目前擁有之所有城堡中的最高等級（無城堡回傳 0）。
+ */
+export function getFactionMaxCastleLevel(
+  state: GameState,
+  faction: PlayableFactionId,
+): number {
+  let maxLevel = 0;
+  const visited = new Set<string>();
+  for (const [key, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== faction || visited.has(key)) continue;
+    const [colStr, rowStr] = key.split(',');
+    const coord = { col: Number(colStr), row: Number(rowStr) };
+    const info = getCastleKeepAndLevel(state, coord, faction);
+    if (!info) continue;
+    for (const member of info.cluster) {
+      visited.add(hexKey(member));
+    }
+    if (info.level > maxLevel) {
+      maxLevel = info.level;
+    }
+  }
+  return maxLevel;
+}
+
+export interface CanResearchRacialTechResult {
+  readonly ok: boolean;
+  readonly tech?: RacialTechDef;
+  readonly castleLevel: number;
+  readonly alreadyResearched: boolean;
+  readonly reason?: string;
+}
+
+export function canResearchRacialTech(
+  state: GameState,
+  faction: PlayableFactionId,
+  techId: string,
+): CanResearchRacialTechResult {
+  const castleLevel = getFactionMaxCastleLevel(state, faction);
+  const tech = RACIAL_TECH_BY_ID[techId];
+  if (!tech) {
+    return { ok: false, castleLevel, alreadyResearched: false, reason: '未知的種族科技項目' };
+  }
+  if (state.winner !== null) {
+    return { ok: false, tech, castleLevel, alreadyResearched: false, reason: '對戰已結束' };
+  }
+  const preset = FACTION_PRESETS[state.factions[faction]];
+  const expectedGroup = getRacialTechGroupForRace(preset.raceId);
+  if (expectedGroup !== tech.groupId) {
+    return {
+      ok: false,
+      tech,
+      castleLevel,
+      alreadyResearched: false,
+      reason: '此科技不屬於本勢力種族技能樹',
+    };
+  }
+  if (hasRacialTech(state, faction, techId)) {
+    return {
+      ok: false,
+      tech,
+      castleLevel,
+      alreadyResearched: true,
+      reason: '已完成研發',
+    };
+  }
+  if (castleLevel < tech.requiredCastleLevel) {
+    return {
+      ok: false,
+      tech,
+      castleLevel,
+      alreadyResearched: false,
+      reason: `需城堡達 Lv${tech.requiredCastleLevel}（目前最高 Lv${castleLevel}）`,
+    };
+  }
+  const gold = state.gold[faction] ?? 0;
+  if (gold < tech.cost) {
+    return {
+      ok: false,
+      tech,
+      castleLevel,
+      alreadyResearched: false,
+      reason: `金幣不足（需 ${tech.cost}G，目前 ${gold}G）`,
+    };
+  }
+  return { ok: true, tech, castleLevel, alreadyResearched: false };
+}
+
+export interface ResearchRacialTechResult {
+  readonly state: GameState;
+  readonly researched: boolean;
+  readonly tech?: RacialTechDef;
+  readonly error?: string;
+}
+
+export function researchRacialTech(
+  state: GameState,
+  techId: string,
+): ResearchRacialTechResult {
+  const faction = state.activeFaction;
+  const check = canResearchRacialTech(state, faction, techId);
+  if (!check.ok || !check.tech) {
+    return { state, researched: false, tech: check.tech, error: check.reason };
+  }
+  const tech = check.tech;
+  const prevList = getResearchedRacialTechs(state, faction);
+  const nextGoldValue = state.gold[faction] - tech.cost;
+  const nextState: GameState = {
+    ...state,
+    gold: { ...state.gold, [faction]: nextGoldValue },
+    researchedRacialTechs: {
+      ...(state.researchedRacialTechs ?? {}),
+      [faction]: [...prevList, tech.id],
+    },
+    log: appendLog(
+      state.log,
+      `🔬 ${getSideLabel(state, faction)} 花費 ${tech.cost}G 完成城堡 Lv${tech.requiredCastleLevel} 種族科技「${tech.icon} ${tech.name}」研發！${tech.summary}`,
+    ),
+  };
+  return { state: nextState, researched: true, tech };
+}
+
+export function isDwarfT3Immune(state: GameState, unit: GameUnit): boolean {
+  return unit.faction !== 'creep' && hasRacialTech(state, unit.faction, 'dwarf-t3');
+}
+
+export function isDraeneiT2PoisonImmune(state: GameState, unit: GameUnit): boolean {
+  return unit.faction !== 'creep' && hasRacialTech(state, unit.faction, 'draenei-t2');
+}
+
+function isBuildingTerrainId(tid: TerrainId | undefined): boolean {
+  return (
+    tid === 'village' ||
+    tid === 'town' ||
+    tid === 'castle' ||
+    tid === 'merc-camp' ||
+    tid === 'shrine'
+  );
+}
+
+export function isNearAnyBuilding(state: GameState, coord: OffsetCoord): boolean {
+  if (isBuildingTerrainId(getTerrainAt(state.map, coord)?.id)) {
+    return true;
+  }
+  return getNeighbors(coord, state.map).some((nb) =>
+    isBuildingTerrainId(getTerrainAt(state.map, nb)?.id),
+  );
+}
+
+/**
+ * 統一判定種族範圍技能與死亡自爆的合法敵對目標：
+ * 對齊 `canHostileAttackFaction`、使者免戰保護、傭兵條約與單巢契約免戰。
+ */
+export function isRacialSkillHostileTarget(
+  state: GameState,
+  casterFaction: PlayableFactionId,
+  target: GameUnit,
+  casterUnit?: GameUnit,
+): boolean {
+  if (target.hp <= 0 || target.faction === casterFaction) {
+    return false;
+  }
+  if (isEnvoyProtectedFromAttacker(state, casterFaction, target, casterUnit)) {
+    return false;
+  }
+  const dragonFeudOverride =
+    casterUnit ? isDragonFeudHostilePair(state, casterUnit, target) : false;
+  if (target.faction !== 'creep') {
+    if (dragonFeudOverride) return true;
+    return canHostileAttackFaction(state, casterFaction, target.faction);
+  }
+  if (!dragonFeudOverride) {
+    if (target.homeMercCamp && hasMercNonAggressionTreaty(state, casterFaction)) {
+      return false;
+    }
+    if (target.nestId && hasNestKinPact(state, target.nestId, casterFaction)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface RacialCombatModifiers {
+  readonly attackerOffenseBonus: number;
+  readonly defenderOffenseBonus: number;
+  readonly attackerDefenseBonus: number;
+  readonly defenderDefenseBonus: number;
+  readonly attackerTerrainDefenseBonus: number;
+  readonly defenderTerrainDefenseBonus: number;
+  readonly attackerHitChanceBonus: number;
+  readonly defenderHitChanceBonus: number;
+  readonly attackerInflictsSlowOverride: boolean;
+  readonly defenderImmuneToSlow: boolean;
+  readonly defenderImmuneToPoison: boolean;
+  readonly attackerImmuneToSlow: boolean;
+  readonly attackerImmuneToPoison: boolean;
+}
+
+export function getUnitRacialCombatModifiers(
+  state: GameState,
+  attacker: GameUnit,
+  defender: GameUnit,
+  attackerWeapon: Weapon,
+): RacialCombatModifiers {
+  let attackerOffenseBonus = attacker.racialAtkBuffPct ?? 0;
+  let defenderOffenseBonus = defender.racialAtkBuffPct ?? 0;
+  let attackerDefenseBonus = 0;
+  let defenderDefenseBonus = 0;
+  let attackerTerrainDefenseBonus = 0;
+  let defenderTerrainDefenseBonus = 0;
+  let attackerHitChanceBonus = 0;
+  let defenderHitChanceBonus = 0;
+
+  if ((attacker.weakenedTurns ?? 0) > 0) attackerOffenseBonus -= UNDEAD_T2_WEAKEN_PCT;
+  if ((defender.weakenedTurns ?? 0) > 0) defenderOffenseBonus -= UNDEAD_T2_WEAKEN_PCT;
+  if ((attacker.armorBrokenTurns ?? 0) > 0) attackerDefenseBonus -= ARMOR_BREAK_RES_PENALTY;
+  if ((defender.armorBrokenTurns ?? 0) > 0) defenderDefenseBonus -= ARMOR_BREAK_RES_PENALTY;
+
+  const atkTerrain = getTerrainAt(state.map, attacker.position)?.id;
+  const defTerrain = getTerrainAt(state.map, defender.position)?.id;
+  const defRetalWeapon = defender.weapons.find((w) => w.range === attackerWeapon.range) ?? null;
+
+  const hasAdjAlly = (u: GameUnit): boolean =>
+    state.units.some(
+      (o) =>
+        o.id !== u.id &&
+        o.faction === u.faction &&
+        o.hp > 0 &&
+        hexDistance(o.position, u.position) === 1,
+    );
+
+  // --- Attacker racial offense & retaliation defense ---
+  if (attacker.faction !== 'creep') {
+    const f = attacker.faction;
+    if (hasRacialTech(state, f, 'human-t1') && hasAdjAlly(attacker)) {
+      attackerOffenseBonus += HUMAN_T1_ATK_BONUS;
+      attackerHitChanceBonus += HUMAN_T1_HIT_BONUS;
+    }
+    if (hasRacialTech(state, f, 'orc-t1') && attacker.hp <= Math.floor(attacker.maxHp * 0.6)) {
+      attackerOffenseBonus += ORC_T1_LOW_HP_ATK;
+    }
+    if (hasRacialTech(state, f, 'orc-t2')) {
+      attackerOffenseBonus += ORC_T2_OFFENSE_ATK;
+      if (defender.hp <= Math.floor(defender.maxHp * 0.5)) {
+        attackerOffenseBonus += ORC_T2_EXECUTE_ATK;
+      }
+    }
+    if (hasRacialTech(state, f, 'troll-t2')) {
+      if (attackerWeapon.range === 'ranged') {
+        attackerOffenseBonus += TROLL_T2_RANGED_RETAL_BONUS;
+      }
+      if (attacker.hp <= Math.floor(attacker.maxHp * 0.5)) {
+        attackerOffenseBonus += TROLL_T2_LOW_HP_BONUS;
+      }
+    }
+    if (hasRacialTech(state, f, 'elf-t1')) {
+      if (attackerWeapon.range === 'ranged') {
+        attackerOffenseBonus += ELF_T1_RANGED_ATK;
+      }
+      if (atkTerrain === 'forest' || atkTerrain === 'hills' || atkTerrain === 'shrine') {
+        attackerTerrainDefenseBonus += ELF_T1_TERRAIN_DEF;
+      }
+    }
+    if (
+      hasRacialTech(state, f, 'dragonkin-t3') &&
+      (attackerWeapon.type === 'fire' ||
+        attackerWeapon.type === 'cold' ||
+        hasWeaponSpecial(attackerWeapon, 'breath'))
+    ) {
+      attackerOffenseBonus += DRAGONKIN_T3_BREATH_BONUS;
+    }
+    if (hasRacialTech(state, f, 'worgen-t1')) {
+      attackerOffenseBonus += WORGEN_T1_ATK;
+    }
+    if (
+      hasRacialTech(state, f, 'pandaren-t1') &&
+      (atkTerrain === 'village' || atkTerrain === 'forest')
+    ) {
+      attackerTerrainDefenseBonus += PANDAREN_T1_TERRAIN_DEF;
+    }
+    if (defRetalWeapon) {
+      if (
+        hasRacialTech(state, f, 'dwarf-t1') &&
+        (defRetalWeapon.type === 'blade' ||
+          defRetalWeapon.type === 'pierce' ||
+          defRetalWeapon.type === 'impact')
+      ) {
+        attackerDefenseBonus += DWARF_T1_PHYS_RES;
+      }
+      if (hasRacialTech(state, f, 'dwarf-t2')) {
+        if (defRetalWeapon.type === 'fire' || defRetalWeapon.type === 'cold') {
+          attackerDefenseBonus += DWARF_T2_ELEM_RES;
+        }
+        attackerDefenseBonus += DWARF_T2_RETAL_REDUCE;
+      }
+      if (hasRacialTech(state, f, 'dwarf-t3') && isNearAnyBuilding(state, attacker.position)) {
+        attackerDefenseBonus += DWARF_T3_BUILDING_BONUS_RES;
+      }
+      if (hasRacialTech(state, f, 'draenei-t1')) {
+        attackerDefenseBonus += DRAENEI_T1_RES;
+      }
+      if (hasRacialTech(state, f, 'pandaren-t2') && defRetalWeapon.range === 'melee') {
+        attackerDefenseBonus += PANDAREN_T2_MELEE_RES;
+      }
+    }
+  }
+
+  // --- Defender racial defense & retaliation offense ---
+  if (defender.faction !== 'creep') {
+    const f = defender.faction;
+    if (
+      hasRacialTech(state, f, 'dwarf-t1') &&
+      (attackerWeapon.type === 'blade' ||
+        attackerWeapon.type === 'pierce' ||
+        attackerWeapon.type === 'impact')
+    ) {
+      defenderDefenseBonus += DWARF_T1_PHYS_RES;
+    }
+    if (
+      hasRacialTech(state, f, 'dwarf-t2') &&
+      (attackerWeapon.type === 'fire' || attackerWeapon.type === 'cold')
+    ) {
+      defenderDefenseBonus += DWARF_T2_ELEM_RES;
+    }
+    if (hasRacialTech(state, f, 'dwarf-t3') && isNearAnyBuilding(state, defender.position)) {
+      defenderDefenseBonus += DWARF_T3_BUILDING_BONUS_RES;
+    }
+    if (hasRacialTech(state, f, 'draenei-t1')) {
+      defenderDefenseBonus += DRAENEI_T1_RES;
+    }
+    if (hasRacialTech(state, f, 'draenei-t2')) {
+      defenderDefenseBonus += DRAENEI_T2_DEF_RES;
+    }
+    if (
+      hasRacialTech(state, f, 'elf-t1') &&
+      (defTerrain === 'forest' || defTerrain === 'hills' || defTerrain === 'shrine')
+    ) {
+      defenderTerrainDefenseBonus += ELF_T1_TERRAIN_DEF;
+    }
+    if (
+      hasRacialTech(state, f, 'pandaren-t1') &&
+      (defTerrain === 'village' || defTerrain === 'forest')
+    ) {
+      defenderTerrainDefenseBonus += PANDAREN_T1_TERRAIN_DEF;
+    }
+    if (hasRacialTech(state, f, 'pandaren-t2')) {
+      if (attackerWeapon.range === 'melee') {
+        defenderDefenseBonus += PANDAREN_T2_MELEE_RES;
+      }
+      defenderOffenseBonus += PANDAREN_T2_RETAL_ATK;
+    }
+    if (hasRacialTech(state, f, 'human-t1') && hasAdjAlly(defender)) {
+      defenderOffenseBonus += HUMAN_T1_ATK_BONUS;
+      defenderHitChanceBonus += HUMAN_T1_HIT_BONUS;
+    }
+    if (hasRacialTech(state, f, 'orc-t1') && defender.hp <= Math.floor(defender.maxHp * 0.6)) {
+      defenderOffenseBonus += ORC_T1_LOW_HP_ATK;
+    }
+    if (hasRacialTech(state, f, 'troll-t2')) {
+      defenderOffenseBonus += TROLL_T2_RANGED_RETAL_BONUS;
+      if (defender.hp <= Math.floor(defender.maxHp * 0.5)) {
+        defenderOffenseBonus += TROLL_T2_LOW_HP_BONUS;
+      }
+    }
+    if (
+      hasRacialTech(state, f, 'dragonkin-t3') &&
+      defRetalWeapon &&
+      (defRetalWeapon.type === 'fire' ||
+        defRetalWeapon.type === 'cold' ||
+        hasWeaponSpecial(defRetalWeapon, 'breath'))
+    ) {
+      defenderOffenseBonus += DRAGONKIN_T3_BREATH_BONUS;
+    }
+  }
+
+  return {
+    attackerOffenseBonus,
+    defenderOffenseBonus,
+    attackerDefenseBonus,
+    defenderDefenseBonus,
+    attackerTerrainDefenseBonus,
+    defenderTerrainDefenseBonus,
+    attackerHitChanceBonus,
+    defenderHitChanceBonus,
+    attackerInflictsSlowOverride:
+      attacker.faction !== 'creep' &&
+      attackerWeapon.range === 'ranged' &&
+      hasRacialTech(state, attacker.faction, 'elf-t2'),
+    defenderImmuneToSlow: isDwarfT3Immune(state, defender),
+    defenderImmuneToPoison: isDraeneiT2PoisonImmune(state, defender),
+    attackerImmuneToSlow: isDwarfT3Immune(state, attacker),
+    attackerImmuneToPoison: isDraeneiT2PoisonImmune(state, attacker),
+  };
+}
+
+/**
+ * 結算擊殺／陣亡相關之種族被動技能：
+ * 1) 哥布林／地精 陣亡自爆（T1 1格 / T2 1~2格+緩速 / T3 放大+擊殺返15G）
+ * 2) 食人魔 吞噬（擊殺非召喚敵軍回血，具單回合上限，T2加攻，T3永久MaxHP上限）
+ * 3) 不死族 T1 靈魂虹吸（擊殺或鄰近1格非召喚單位陣亡回血）
+ * 4) 狼人 T2 擊殺回血
+ */
+export function applyRacialPostKillPassives(
+  state: GameState,
+  currentUnits: readonly GameUnit[],
+  currentGold: Readonly<Record<PlayableFactionId, number>>,
+  killList: readonly { readonly victim: GameUnit; readonly killerUnitId?: string }[],
+): {
+  readonly units: readonly GameUnit[];
+  readonly gold: Readonly<Record<PlayableFactionId, number>>;
+  readonly extraFallen: readonly FallenUnitRecord[];
+  readonly extraFallenHeroes: readonly FallenHeroRecord[];
+  readonly logs: readonly string[];
+} {
+  let units = [...currentUnits];
+  const gold: Record<PlayableFactionId, number> = { ...currentGold };
+  const extraFallen: FallenUnitRecord[] = [];
+  const extraFallenHeroes: FallenHeroRecord[] = [];
+  const logs: string[] = [];
+
+  for (const ev of killList) {
+    const { victim, killerUnitId } = ev;
+    const isSummonVictim = Boolean(victim.summonerId);
+
+    // 1. 食人魔吞噬（排除分身與暫時召喚物刷血）
+    if (killerUnitId && !isSummonVictim) {
+      const kIdx = units.findIndex((u) => u.id === killerUnitId && u.hp > 0);
+      if (kIdx >= 0) {
+        const killer = units[kIdx];
+        const ogreTier =
+          killer.faction !== 'creep'
+            ? getFactionRacialTechTier(state, killer.faction, 'ogre')
+            : 0;
+        if (ogreTier === 1 || ogreTier === 2 || ogreTier === 3) {
+          const prevTurnHealed = killer.ogreDevourHealedTurn ?? 0;
+          const cap = OGRE_DEVOUR_TURN_CAP[ogreTier];
+          const remainingCap = Math.max(0, cap - prevTurnHealed);
+          const rawHeal = Math.min(remainingCap, OGRE_DEVOUR_HEAL[ogreTier]);
+          let nextMaxHp = killer.maxHp;
+          let nextMaxHpBonus = killer.ogreDevourMaxHpBonus ?? 0;
+          let maxHpGained = 0;
+          if (ogreTier >= 3 && nextMaxHpBonus < OGRE_DEVOUR_T3_MAX_HP_CAP) {
+            maxHpGained = Math.min(
+              OGRE_DEVOUR_T3_MAX_HP_STEP,
+              OGRE_DEVOUR_T3_MAX_HP_CAP - nextMaxHpBonus,
+            );
+            nextMaxHp += maxHpGained;
+            nextMaxHpBonus += maxHpGained;
+          }
+          const nextHp = Math.min(nextMaxHp, killer.hp + rawHeal + maxHpGained);
+          const actualHeal = Math.max(0, nextHp - killer.hp);
+          const atkBuff =
+            ogreTier >= 3
+              ? OGRE_DEVOUR_T3_ATK_BONUS
+              : ogreTier === 2
+                ? OGRE_DEVOUR_T2_ATK_BONUS
+                : 0;
+          units[kIdx] = {
+            ...killer,
+            hp: nextHp,
+            maxHp: nextMaxHp,
+            ogreDevourHealedTurn: prevTurnHealed + Math.min(rawHeal, actualHeal),
+            ...(nextMaxHpBonus > 0 ? { ogreDevourMaxHpBonus: nextMaxHpBonus } : {}),
+            ...(atkBuff > 0
+              ? {
+                  racialAtkBuffPct: Math.max(killer.racialAtkBuffPct ?? 0, atkBuff),
+                  racialAtkBuffTurns: Math.max(killer.racialAtkBuffTurns ?? 0, 1),
+                }
+              : {}),
+          };
+          const notes: string[] = [];
+          if (actualHeal > 0) notes.push(`回血 +${actualHeal} HP`);
+          if (atkBuff > 0) notes.push(`攻擊 +${atkBuff}%`);
+          if (maxHpGained > 0) notes.push(`永久上限 +${maxHpGained} MaxHP`);
+          if (notes.length > 0) {
+            logs.push(`🍖 【食人魔吞噬】${killer.name} 吞噬了 ${victim.name}（${notes.join('、')}）！`);
+          }
+        }
+
+        // 狼人 T2 擊殺回血
+        if (
+          killer.faction !== 'creep' &&
+          hasRacialTech(state, killer.faction, 'worgen-t2') &&
+          units[kIdx].hp < units[kIdx].maxHp
+        ) {
+          const prevHp = units[kIdx].hp;
+          const nextHp = Math.min(units[kIdx].maxHp, prevHp + WORGEN_T2_KILL_HEAL);
+          if (nextHp > prevHp) {
+            units[kIdx] = { ...units[kIdx], hp: nextHp };
+            logs.push(`🩸 【撕裂爪牙】${killer.name} 擊殺敵軍回復 +${nextHp - prevHp} HP！`);
+          }
+        }
+      }
+    }
+
+    // 2. 不死族 T1 靈魂虹吸（排除分身與暫時召喚物刷血）
+    if (!isSummonVictim) {
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (
+          u.hp <= 0 ||
+          u.faction === 'creep' ||
+          u.hp >= u.maxHp ||
+          !hasRacialTech(state, u.faction, 'undead-t1')
+        ) {
+          continue;
+        }
+        const isKiller = u.id === killerUnitId;
+        const isAdjacent = hexDistance(u.position, victim.position) === 1;
+        if (!isKiller && !isAdjacent) continue;
+        const nextHp = Math.min(u.maxHp, u.hp + UNDEAD_T1_SIPHON_HEAL);
+        const healed = nextHp - u.hp;
+        if (healed > 0) {
+          units[i] = { ...u, hp: nextHp };
+          logs.push(`👻 【靈魂虹吸】${u.name} 汲取亡魂回復 +${healed} HP！`);
+        }
+      }
+    }
+
+    // 3. 哥布林／地精 陣亡自爆（不誤傷友好／簽約勢力、契約巢穴與受保護使者）
+    if (
+      victim.faction !== 'creep' &&
+      !victim.isEnvoy &&
+      !victim.summonerId
+    ) {
+      const goblinTier = getFactionRacialTechTier(state, victim.faction, 'goblin');
+      if (goblinTier > 0) {
+        const maxRange = goblinTier >= 2 ? 2 : 1;
+        const innerDmg =
+          goblinTier >= 3
+            ? GOBLIN_BLAST_T3_INNER_DMG
+            : goblinTier === 2
+              ? GOBLIN_BLAST_T2_INNER_DMG
+              : GOBLIN_BLAST_T1_DMG;
+        const outerDmg =
+          goblinTier >= 3
+            ? GOBLIN_BLAST_T3_OUTER_DMG
+            : GOBLIN_BLAST_T2_OUTER_DMG;
+        const survivingAfterBlast: GameUnit[] = [];
+        let blastKills = 0;
+        let hitCount = 0;
+
+        for (const target of units) {
+          const dist = hexDistance(victim.position, target.position);
+          if (
+            dist >= 1 &&
+            dist <= maxRange &&
+            isRacialSkillHostileTarget(state, victim.faction, target, victim)
+          ) {
+            const rawDmg = dist === 1 ? innerDmg : outerDmg;
+            const res = Math.min(
+              75,
+              (target.resistances?.fire ?? 0) -
+                ((target.armorBrokenTurns ?? 0) > 0 ? ARMOR_BREAK_RES_PENALTY : 0),
+            );
+            const dealt = Math.max(1, Math.round((rawDmg * (100 - res)) / 100));
+            const nextHp = Math.max(0, target.hp - dealt);
+            hitCount++;
+            if (nextHp <= 0) {
+              blastKills++;
+              extraFallen.push(
+                buildFallenUnitRecord(target, state.turn, `${victim.name}（陣亡自爆）`),
+              );
+              if (target.isHero && target.faction !== 'creep') {
+                extraFallenHeroes.push({
+                  unit: { ...target, hp: 0, poisoned: false, slowed: false },
+                  turnFallen: state.turn,
+                  killerName: `${victim.name}（陣亡自爆）`,
+                });
+              }
+              logs.push(
+                `💣 【陣亡自爆】${victim.name} 殉爆炸死了 ${target.name}（-${target.hp} HP）！`,
+              );
+              continue;
+            }
+            const shouldSlow =
+              goblinTier >= 2 && dist === 2 && !isDwarfT3Immune(state, target);
+            survivingAfterBlast.push({
+              ...target,
+              hp: nextHp,
+              ...(shouldSlow ? { slowed: true } : {}),
+            });
+            logs.push(
+              `💣 【陣亡自爆】${victim.name} 殉爆波及 ${target.name}（-${dealt} HP，剩 ${nextHp}/${target.maxHp}${shouldSlow ? '・緩速' : ''}）！`,
+            );
+            continue;
+          }
+          survivingAfterBlast.push(target);
+        }
+        units = survivingAfterBlast;
+        if (goblinTier >= 3 && blastKills > 0) {
+          const bonusGold = blastKills * GOBLIN_BLAST_T3_KILL_GOLD;
+          gold[victim.faction] = (gold[victim.faction] ?? 0) + bonusGold;
+          logs.push(
+            `☢️ 【末日殉爆核心】自爆炸死 ${blastKills} 名敵軍，為 ${getSideLabel(state, victim.faction)} 回收 +${bonusGold}G 產能賞金！`,
+          );
+        } else if (hitCount > 0 && blastKills === 0) {
+          logs.push(`💣 ${victim.name} 觸發種族陣亡自爆，共波及 ${hitCount} 名敵對單位！`);
+        }
+      }
+    }
+  }
+
+  return {
+    units,
+    gold,
+    extraFallen,
+    extraFallenHeroes,
+    logs,
+  };
+}
+
+/**
+ * 查詢某單位所屬勢力已研發的所有被動種族科技標籤（供 InspectInfoCard 顯示）。
+ */
+export function getUnitRacialPassiveBadges(
+  state: GameState,
+  unit: GameUnit,
+): readonly RacialTechDef[] {
+  if (unit.faction === 'creep') return [];
+  const researched = getResearchedRacialTechs(state, unit.faction);
+  if (researched.length === 0) return [];
+  const preset = FACTION_PRESETS[state.factions[unit.faction]];
+  const tree = getRacialTechTreeForRace(preset.raceId);
+  if (!tree) return [];
+  return tree.tiers.filter((t) => researched.includes(t.id) && t.kind === 'passive');
+}
+
+export interface AvailableRacialActiveSkill {
+  readonly skillId: RacialActiveSkillId;
+  readonly tech: RacialTechDef;
+  readonly cooldownLeft: number;
+  readonly canCast: boolean;
+  readonly reason?: string;
+}
+
+/**
+ * 查詢指定單位目前「已解鎖的主動種族技能」（僅回傳牛頭人戰爭踐踏與各族 Tier 3 主動技；
+ * 移動後仍可施放，且不消耗普通攻擊）。
+ */
+export function getUnitAvailableRacialActiveSkills(
+  state: GameState,
+  unit: GameUnit,
+): readonly AvailableRacialActiveSkill[] {
+  if (
+    unit.faction === 'creep' ||
+    unit.hp <= 0 ||
+    unit.isEnvoy ||
+    unit.isCaravan ||
+    unit.summonerId
+  ) {
+    return [];
+  }
+  const preset = FACTION_PRESETS[state.factions[unit.faction]];
+  const tree = getRacialTechTreeForRace(preset.raceId);
+  if (!tree) return [];
+
+  const researched = getResearchedRacialTechs(state, unit.faction);
+  const bySkill = new Map<RacialActiveSkillId, RacialTechDef>();
+  for (const tier of tree.tiers) {
+    if (tier.kind === 'active' && tier.activeSkillId && researched.includes(tier.id)) {
+      // 取最高已研發階級覆蓋（如牛頭人 T1 -> T2 -> T3 戰爭踐踏）
+      bySkill.set(tier.activeSkillId, tier);
+    }
+  }
+
+  const results: AvailableRacialActiveSkill[] = [];
+  for (const [skillId, tech] of bySkill.entries()) {
+    const cooldownLeft = unit.racialSkillCooldowns?.[skillId] ?? 0;
+    const isStunned = (unit.stunnedTurns ?? 0) > 0 && !isDwarfT3Immune(state, unit);
+    let canCast =
+      state.winner === null &&
+      unit.faction === state.activeFaction &&
+      cooldownLeft <= 0 &&
+      !isStunned;
+    let reason: string | undefined;
+    if (state.winner !== null) {
+      reason = '對戰已結束';
+    } else if (unit.faction !== state.activeFaction) {
+      reason = '非本方回合';
+    } else if (isStunned) {
+      reason = '暈眩中無法施放';
+    } else if (cooldownLeft > 0) {
+      reason = `冷卻中（剩 ${cooldownLeft} 回合）`;
+    } else if (skillId === 'undead-raise-dead') {
+      const hasOpenNeighbor = getNeighbors(unit.position, state.map).some((nb) => {
+        const tid = getTerrainAt(state.map, nb)?.id;
+        if (!tid || tid === 'lair' || tid === 'mountain') return false;
+        return !state.units.some((o) => o.hp > 0 && hexEquals(o.position, nb));
+      });
+      if (!hasOpenNeighbor) {
+        canCast = false;
+        reason = '周圍無可用空地召喚骸骨';
+      }
+    } else if (skillId === 'troll-voodoo-curse') {
+      const hasHostileInRange = state.units.some(
+        (t) =>
+          hexDistance(unit.position, t.position) >= 1 &&
+          hexDistance(unit.position, t.position) <= 2 &&
+          isRacialSkillHostileTarget(state, unit.faction as PlayableFactionId, t, unit),
+      );
+      if (!hasHostileInRange) {
+        canCast = false;
+        reason = '2 格內無合法敵對目標';
+      }
+    }
+    results.push({ skillId, tech, cooldownLeft, canCast, reason });
+  }
+  return results;
+}
+
+export interface CastRacialActiveSkillResult {
+  readonly state: GameState;
+  readonly cast: boolean;
+  readonly affectedUnitIds: readonly string[];
+  readonly error?: string;
+}
+
+/**
+ * 施放單位的種族主動技（移動後仍可施放，不消耗普通攻擊，獨立冷卻 3 回合）。
+ * 全數嚴格遵守 `isRacialSkillHostileTarget`（含友好／條約／單巢契約與使者免戰保護）。
+ */
+export function castUnitRacialActiveSkill(
+  state: GameState,
+  unitId: string,
+  skillId: RacialActiveSkillId,
+  targetCoord?: OffsetCoord,
+): CastRacialActiveSkillResult {
+  if (state.winner !== null) {
+    return { state, cast: false, affectedUnitIds: [], error: '對戰已結束' };
+  }
+  const caster = state.units.find((u) => u.id === unitId);
+  if (!caster || caster.faction !== state.activeFaction || caster.hp <= 0) {
+    return { state, cast: false, affectedUnitIds: [], error: '無法施放種族主動技' };
+  }
+  const available = getUnitAvailableRacialActiveSkills(state, caster).find(
+    (s) => s.skillId === skillId,
+  );
+  if (!available) {
+    return { state, cast: false, affectedUnitIds: [], error: '尚未研發此種族主動技' };
+  }
+  if (!available.canCast) {
+    return { state, cast: false, affectedUnitIds: [], error: available.reason ?? '目前無法施放' };
+  }
+
+  const casterFaction = caster.faction;
+  const cd = available.tech.cooldown ?? RACIAL_ACTIVE_SKILL_COOLDOWN;
+  let units: GameUnit[] = state.units.map((u) =>
+    u.id === caster.id
+      ? {
+          ...u,
+          racialSkillCooldowns: {
+            ...(u.racialSkillCooldowns ?? {}),
+            [skillId]: cd,
+          },
+        }
+      : u,
+  );
+  let nextGold = state.gold;
+  let nextUnitSeq = state.nextUnitSeq;
+  const newlyFallen: FallenUnitRecord[] = [];
+  const newlyFallenHeroes: FallenHeroRecord[] = [];
+  const killedList: Array<{ readonly victim: GameUnit; readonly killerUnitId?: string }> = [];
+  const affectedUnitIds: string[] = [];
+  const newLogs: string[] = [];
+
+  const applyAoEDamage = (
+    targets: readonly {
+      readonly unit: GameUnit;
+      readonly damage: number;
+      readonly slow?: boolean;
+      readonly armorBreakTurns?: number;
+      readonly stunTurns?: number;
+      readonly poison?: boolean;
+      readonly voodooDotTurns?: number;
+    }[],
+    skillLabel: string,
+  ) => {
+    const byId = new Map(targets.map((t) => [t.unit.id, t]));
+    const nextArr: GameUnit[] = [];
+    for (const u of units) {
+      const hit = byId.get(u.id);
+      if (!hit) {
+        nextArr.push(u);
+        continue;
+      }
+      affectedUnitIds.push(u.id);
+      const nextHp = Math.max(0, u.hp - hit.damage);
+      if (nextHp <= 0) {
+        killedList.push({ victim: u, killerUnitId: caster.id });
+        newlyFallen.push(buildFallenUnitRecord(u, state.turn, `${caster.name}（${skillLabel}）`));
+        if (u.isHero && u.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...u, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: `${caster.name}（${skillLabel}）`,
+          });
+        }
+        newLogs.push(`💥 【${skillLabel}】${caster.name} 擊倒了 ${u.name}（-${u.hp} HP）！`);
+        continue;
+      }
+      const dwarfImmune = isDwarfT3Immune(state, u);
+      const poisonImmune = isDraeneiT2PoisonImmune(state, u);
+      nextArr.push({
+        ...u,
+        hp: nextHp,
+        ...(hit.slow && !dwarfImmune ? { slowed: true } : {}),
+        ...(hit.armorBreakTurns
+          ? { armorBrokenTurns: Math.max(u.armorBrokenTurns ?? 0, hit.armorBreakTurns) }
+          : {}),
+        ...(hit.stunTurns && !dwarfImmune
+          ? { stunnedTurns: Math.max(u.stunnedTurns ?? 0, hit.stunTurns) }
+          : {}),
+        ...(hit.poison && !poisonImmune ? { poisoned: true } : {}),
+        ...(hit.voodooDotTurns
+          ? { voodooDotTurns: Math.max(u.voodooDotTurns ?? 0, hit.voodooDotTurns) }
+          : {}),
+      });
+    }
+    units = nextArr;
+  };
+
+  if (skillId === 'tauren-war-stomp') {
+    const tier = available.tech.tier;
+    const maxRadius = tier >= 3 ? 2 : 1;
+    const hits = units
+      .filter((u) => {
+        const d = hexDistance(caster.position, u.position);
+        return d >= 1 && d <= maxRadius && isRacialSkillHostileTarget(state, casterFaction, u, caster);
+      })
+      .map((u) => {
+        const d = hexDistance(caster.position, u.position);
+        if (tier >= 3) {
+          return {
+            unit: u,
+            damage: d === 1 ? TAUREN_STOMP_T3_INNER_DMG : TAUREN_STOMP_T3_OUTER_DMG,
+            slow: d === 2,
+            stunTurns: d === 1 ? 1 : 0,
+            armorBreakTurns: 1,
+          };
+        }
+        if (tier === 2) {
+          return {
+            unit: u,
+            damage: TAUREN_STOMP_T2_DMG,
+            slow: true,
+            armorBreakTurns: 1,
+          };
+        }
+        return {
+          unit: u,
+          damage: TAUREN_STOMP_T1_DMG,
+          slow: true,
+        };
+      });
+    applyAoEDamage(hits, available.tech.name);
+    newLogs.push(
+      `${available.tech.icon} ${caster.name} 施放「${available.tech.name}」（不消耗普攻，CD ${cd}），震撼了 ${hits.length} 名敵軍！`,
+    );
+  } else if (skillId === 'troll-voodoo-curse') {
+    const hostilesInRange = units.filter((u) => {
+      const d = hexDistance(caster.position, u.position);
+      return d >= 1 && d <= 2 && isRacialSkillHostileTarget(state, casterFaction, u, caster);
+    });
+    const center =
+      targetCoord ??
+      hostilesInRange.sort(
+        (a, b) =>
+          hexDistance(caster.position, a.position) - hexDistance(caster.position, b.position),
+      )[0]?.position;
+    if (!center) {
+      return { state, cast: false, affectedUnitIds: [], error: '2 格內無合法敵對目標' };
+    }
+    const hits = units
+      .filter(
+        (u) =>
+          hexDistance(center, u.position) <= 1 &&
+          isRacialSkillHostileTarget(state, casterFaction, u, caster),
+      )
+      .map((u) => ({
+        unit: u,
+        damage: TROLL_VOODOO_DMG,
+        poison: true,
+        armorBreakTurns: TROLL_VOODOO_DURATION,
+        voodooDotTurns: TROLL_VOODOO_DURATION,
+      }));
+    applyAoEDamage(hits, available.tech.name);
+    newLogs.push(
+      `🧪 ${caster.name} 對 (${center.col},${center.row}) 施放「巫毒詛咒」（不消耗普攻，CD ${cd}），詛咒了 ${hits.length} 名敵軍！`,
+    );
+  } else if (skillId === 'human-crusade-horn') {
+    units = units.map((u) => {
+      if (u.faction !== casterFaction || u.hp <= 0 || u.isEnvoy) return u;
+      affectedUnitIds.push(u.id);
+      return {
+        ...u,
+        movesLeft: u.movesLeft + HUMAN_T3_CRUSADE_MOVE,
+        racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, HUMAN_T3_CRUSADE_ATK),
+        racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
+      };
+    });
+    newLogs.push(
+      `📯 ${caster.name} 吹響「聖戰號角」（CD ${cd}），全軍移動力 +${HUMAN_T3_CRUSADE_MOVE}、攻擊 +${HUMAN_T3_CRUSADE_ATK}%！`,
+    );
+  } else if (skillId === 'orc-horde-fury') {
+    units = units.map((u) => {
+      if (
+        u.faction !== casterFaction ||
+        u.hp <= 0 ||
+        u.isEnvoy ||
+        hexDistance(caster.position, u.position) > 2
+      ) {
+        return u;
+      }
+      affectedUnitIds.push(u.id);
+      return {
+        ...u,
+        movesLeft: u.movesLeft + ORC_T3_FURY_MOVE,
+        hasMoved: false,
+        racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, ORC_T3_FURY_ATK),
+        racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
+      };
+    });
+    newLogs.push(
+      `🔥 ${caster.name} 激發「部落怒火」（CD ${cd}），2 格內 ${affectedUnitIds.length} 名友軍攻擊 +${ORC_T3_FURY_ATK}% 並獲得突進！`,
+    );
+  } else if (skillId === 'elf-starfall-volley') {
+    const hits = units
+      .filter((u) => {
+        const d = hexDistance(caster.position, u.position);
+        return d >= 1 && d <= 2 && isRacialSkillHostileTarget(state, casterFaction, u, caster);
+      })
+      .map((u) => ({ unit: u, damage: ELF_T3_STARFALL_DMG }));
+    applyAoEDamage(hits, available.tech.name);
+    newLogs.push(
+      `🌠 ${caster.name} 施放「星辰齊射」（CD ${cd}），星光轟擊了 ${hits.length} 名敵軍！`,
+    );
+  } else if (skillId === 'undead-raise-dead') {
+    const spawnHex =
+      targetCoord &&
+      hexDistance(caster.position, targetCoord) === 1 &&
+      !units.some((u) => u.hp > 0 && hexEquals(u.position, targetCoord))
+        ? targetCoord
+        : getNeighbors(caster.position, state.map).find((nb) => {
+            const tid = getTerrainAt(state.map, nb)?.id;
+            if (!tid || tid === 'lair' || tid === 'mountain') return false;
+            return !units.some((u) => u.hp > 0 && hexEquals(u.position, nb));
+          });
+    if (!spawnHex) {
+      return { state, cast: false, affectedUnitIds: [], error: '周圍無可用空地召喚骸骨' };
+    }
+    const skelId = `undead-skel-${nextUnitSeq++}`;
+    const skel: GameUnit = {
+      ...createGameUnit(skelId, 'warrior', casterFaction, spawnHex, {
+        name: '復甦骸骨',
+        race: 'undead',
+        alignment: 'chaotic',
+        hp: UNDEAD_T3_SKELETON_HP,
+        movesLeft: 4,
+        hasMoved: false,
+        hasAttacked: false,
+        summonerId: caster.id,
+      }),
+      maxHp: UNDEAD_T3_SKELETON_HP,
+      maxMoves: 4,
+      expiresTurn: state.turn + UNDEAD_T3_SKELETON_DURATION,
+    };
+    units = [...units, skel];
+    affectedUnitIds.push(skelId);
+    newLogs.push(
+      `💀 ${caster.name} 施放「亡者復甦」（CD ${cd}），於 (${spawnHex.col},${spawnHex.row}) 喚起暫時骸骨援軍（0 人口，存在 ${UNDEAD_T3_SKELETON_DURATION} 回合）！`,
+    );
+  } else if (skillId === 'draenei-astral-judgment') {
+    units = units.map((u) => {
+      if (u.faction !== casterFaction || u.hp <= 0 || hexDistance(caster.position, u.position) > 2) {
+        return u;
+      }
+      affectedUnitIds.push(u.id);
+      return {
+        ...u,
+        hp: Math.min(u.maxHp, u.hp + DRAENEI_T3_HEAL),
+        poisoned: false,
+      };
+    });
+    const hits = units
+      .filter(
+        (u) =>
+          hexDistance(caster.position, u.position) === 1 &&
+          isRacialSkillHostileTarget(state, casterFaction, u, caster),
+      )
+      .map((u) => ({ unit: u, damage: DRAENEI_T3_DMG }));
+    applyAoEDamage(hits, available.tech.name);
+    newLogs.push(
+      `🌠 ${caster.name} 施放「星界聖裁」（CD ${cd}），治癒 2 格內友軍並制裁 ${hits.length} 名鄰近敵軍！`,
+    );
+  } else if (skillId === 'worgen-bloodmoon-hunt') {
+    units = units.map((u) => {
+      if (
+        u.faction !== casterFaction ||
+        u.hp <= 0 ||
+        u.isEnvoy ||
+        hexDistance(caster.position, u.position) > 1
+      ) {
+        return u;
+      }
+      affectedUnitIds.push(u.id);
+      return {
+        ...u,
+        movesLeft: u.movesLeft + WORGEN_T3_MOVE,
+        racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, WORGEN_T3_ATK),
+        racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
+      };
+    });
+    newLogs.push(
+      `🌕 ${caster.name} 發動「血月獵殺」（CD ${cd}），自身與相鄰友軍攻擊 +${WORGEN_T3_ATK}%、移動力 +${WORGEN_T3_MOVE}！`,
+    );
+  } else if (skillId === 'pandaren-storm-earth-fire') {
+    units = units.map((u) =>
+      u.id === caster.id
+        ? { ...u, hp: Math.min(u.maxHp, u.hp + PANDAREN_T3_HEAL) }
+        : u,
+    );
+    const hits = units
+      .filter(
+        (u) =>
+          hexDistance(caster.position, u.position) === 1 &&
+          isRacialSkillHostileTarget(state, casterFaction, u, caster),
+      )
+      .map((u) => ({ unit: u, damage: PANDAREN_T3_DMG, armorBreakTurns: 1 }));
+    applyAoEDamage(hits, available.tech.name);
+    newLogs.push(
+      `🌪️ ${caster.name} 施放「風火雷電」（CD ${cd}），自癒 +${PANDAREN_T3_HEAL} HP 並重創 ${hits.length} 名相鄰敵軍！`,
+    );
+  }
+
+  if (killedList.length > 0) {
+    const postRacial = applyRacialPostKillPassives(state, units, nextGold, killedList);
+    units = [...postRacial.units];
+    nextGold = postRacial.gold;
+    if (postRacial.extraFallen.length > 0) newlyFallen.push(...postRacial.extraFallen);
+    if (postRacial.extraFallenHeroes.length > 0) {
+      newlyFallenHeroes.push(...postRacial.extraFallenHeroes);
+    }
+    if (postRacial.logs.length > 0) newLogs.push(...postRacial.logs);
+  }
+
+  const nextState = recalculateStealthDetection(
+    refreshFogForState({
+      ...state,
+      units,
+      gold: nextGold,
+      nextUnitSeq,
+      fallenUnits:
+        newlyFallen.length > 0 ? [...state.fallenUnits, ...newlyFallen] : state.fallenUnits,
+      ...(newlyFallenHeroes.length > 0
+        ? { fallenHeroes: [...(state.fallenHeroes ?? []), ...newlyFallenHeroes] }
+        : {}),
+      log: appendLog(state.log, ...newLogs),
+    }),
+  );
+
+  return {
+    state: nextState,
+    cast: true,
+    affectedUnitIds,
   };
 }

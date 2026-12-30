@@ -83,8 +83,10 @@ import {
   getPromotionCost,
   getShrineBonus,
   getSideLabel,
+  getUnitAvailableRacialActiveSkills,
   getUnitMaxLevel,
   getUnitPromotionOptions,
+  getUnitRacialPassiveBadges,
   hasNestKinPact,
   isDetectorUnit,
   isGoblinEnterpriseRace,
@@ -92,6 +94,7 @@ import {
   isUnownedBuilding,
   type GameState,
   type GameUnit,
+  type RacialActiveSkillId,
 } from '../core/state';
 
 export type InspectedTarget =
@@ -112,6 +115,7 @@ interface InspectInfoCardProps {
   readonly onClearCaravanRoute?: (unitId: string) => void;
   readonly onAssignCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
   readonly onUnloadCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
+  readonly onCastRacialActiveSkill?: (unitId: string, skillId: RacialActiveSkillId) => void;
   readonly onClose: () => void;
 }
 
@@ -162,6 +166,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onClearCaravanRoute,
   onAssignCaravanEscort,
   onUnloadCaravanEscort,
+  onCastRacialActiveSkill,
   onClose,
 }) => {
   const activeFaction = state.activeFaction;
@@ -544,6 +549,31 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   : '🛬 低空（地面可攻·下回合升空）'}
               </span>
             )}
+            {(unit.stunnedTurns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/60 text-[10px] font-bold">
+                💫 暈眩 ({unit.stunnedTurns}回合)
+              </span>
+            )}
+            {(unit.armorBrokenTurns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-400/50 text-[10px] font-semibold">
+                💔 破防 -20% ({unit.armorBrokenTurns}回合)
+              </span>
+            )}
+            {(unit.weakenedTurns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/50 text-[10px] font-semibold">
+                ☣️ 衰弱 -20% ({unit.weakenedTurns}回合)
+              </span>
+            )}
+            {(unit.voodooDotTurns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-lime-500/20 text-lime-200 border border-lime-400/50 text-[10px] font-semibold">
+                🧪 巫毒詛咒 ({unit.voodooDotTurns}回合)
+              </span>
+            )}
+            {(unit.racialAtkBuffPct ?? 0) > 0 && (unit.racialAtkBuffTurns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[10px] font-bold">
+                🔥 攻+{unit.racialAtkBuffPct}% ({unit.racialAtkBuffTurns}回合)
+              </span>
+            )}
           </div>
 
           {/* Diplomacy / Creep / Mercenary Notes */}
@@ -729,6 +759,56 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               )}
             </div>
           )}
+
+          {/* Researched Racial Tech Passive Badges */}
+          {(() => {
+            const passiveTechs = getUnitRacialPassiveBadges(state, unit);
+            if (passiveTechs.length === 0) return null;
+            return (
+              <div className="pt-1.5 border-t border-slate-800 space-y-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-indigo-300 font-semibold">🔬 種族被動：</span>
+                  {passiveTechs.map((tech) => (
+                    <span
+                      key={tech.id}
+                      title={tech.summary}
+                      className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/45 text-[10px] font-semibold"
+                    >
+                      {tech.shortBadge}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Castable Racial Active Skills (Tauren War Stomp & Tier 3 Active Skills) */}
+          {isOwn &&
+            !isAiTurn &&
+            state.winner === null &&
+            onCastRacialActiveSkill &&
+            (() => {
+              const activeSkills = getUnitAvailableRacialActiveSkills(state, unit);
+              if (activeSkills.length === 0) return null;
+              return (
+                <div className="pt-1.5 border-t border-slate-800 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-amber-300">⚡ 種族主動技：</span>
+                  {activeSkills.map((sk) => (
+                    <button
+                      key={sk.skillId}
+                      type="button"
+                      disabled={!sk.canCast}
+                      title={sk.reason ?? sk.tech.summary}
+                      onClick={() => onCastRacialActiveSkill(unit.id, sk.skillId)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
+                    >
+                      {sk.tech.icon} {sk.tech.name}
+                      {sk.cooldownLeft > 0 ? ` (CD ${sk.cooldownLeft})` : '（不耗普攻）'}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
           {/* Unit Promotion Button (when eligible at Lv5+) */}
           {isOwn &&

@@ -11,6 +11,7 @@ import {
 } from '../core/combat';
 import { RACES } from '../core/factions';
 import type { TerrainDef } from '../core/map';
+import type { RacialCombatModifiers } from '../core/state';
 
 interface CombatModalProps {
   readonly attacker: CombatUnit;
@@ -29,6 +30,7 @@ interface CombatModalProps {
   readonly defenderShrineBonus?: number;
   readonly attackerMercHatredBonus?: number;
   readonly defenderMercHatredBonus?: number;
+  readonly racialModifiers?: RacialCombatModifiers;
   readonly timeOfDay: TimeOfDay;
   readonly selectedWeaponId: string;
   readonly onSelectWeapon: (weaponId: string) => void;
@@ -59,6 +61,7 @@ const CombatModal: React.FC<CombatModalProps> = ({
   defenderShrineBonus = 0,
   attackerMercHatredBonus = 0,
   defenderMercHatredBonus = 0,
+  racialModifiers,
   timeOfDay,
   selectedWeaponId,
   onSelectWeapon,
@@ -86,8 +89,14 @@ const CombatModal: React.FC<CombatModalProps> = ({
     attacker,
     defender,
     attackerWeapon: activeWeapon,
-    attackerDefense: effectiveAtkDef,
-    defenderDefense: effectiveDefDef,
+    attackerDefense: Math.min(
+      80,
+      effectiveAtkDef + (racialModifiers?.attackerTerrainDefenseBonus ?? 0),
+    ),
+    defenderDefense: Math.min(
+      80,
+      effectiveDefDef + (racialModifiers?.defenderTerrainDefenseBonus ?? 0),
+    ),
     timeOfDay,
     attackerLeadershipBonus,
     defenderLeadershipBonus,
@@ -99,6 +108,17 @@ const CombatModal: React.FC<CombatModalProps> = ({
     defenderShrineBonus,
     attackerMercHatredBonus,
     defenderMercHatredBonus,
+    attackerRacialOffenseBonus: racialModifiers?.attackerOffenseBonus ?? 0,
+    defenderRacialOffenseBonus: racialModifiers?.defenderOffenseBonus ?? 0,
+    attackerRacialDefenseBonus: racialModifiers?.attackerDefenseBonus ?? 0,
+    defenderRacialDefenseBonus: racialModifiers?.defenderDefenseBonus ?? 0,
+    attackerHitChanceBonus: racialModifiers?.attackerHitChanceBonus ?? 0,
+    defenderHitChanceBonus: racialModifiers?.defenderHitChanceBonus ?? 0,
+    attackerInflictsSlowOverride: racialModifiers?.attackerInflictsSlowOverride ?? false,
+    defenderImmuneToSlow: racialModifiers?.defenderImmuneToSlow ?? false,
+    defenderImmuneToPoison: racialModifiers?.defenderImmuneToPoison ?? false,
+    attackerImmuneToSlow: racialModifiers?.attackerImmuneToSlow ?? false,
+    attackerImmuneToPoison: racialModifiers?.attackerImmuneToPoison ?? false,
   });
 
   useEffect(() => {
