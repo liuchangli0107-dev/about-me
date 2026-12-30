@@ -432,5 +432,96 @@
       { "id": "time-breath", "name": "時光吐息", "damage": 10, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
     ],
     "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 35, "cold": 35 }
+  },
+  "trade-airship": {
+    "typeId": "trade-airship",
+    "name": "貿易飛艇",
+    "race": "goblin",
+    "unique": true,
+    "isCaravan": true,
+    "flying": true,
+    "highAltitudeCapable": true,
+    "caravanTradeMultiplier": 1.25,
+    "specialSummary": "科多獸商隊 Lv5 進階空中商艦（運量 +25% · 隨扈上限 3）：全地形飛行無視山河阻礙；預設高空狀態僅飛行單位可攻擊，主動攻擊時切換為低空（下次行動升空前可被地面單位攻擊）",
+    "abilities": ["skirmisher"],
+    "level": 2,
+    "cost": 32,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "airship-ram", "name": "飛艇衝撞", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "sky-cannon", "name": "艇載火砲", "damage": 7, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 15, "fire": 15 }
+  },
+  "blood-death-knight": {
+    "typeId": "blood-death-knight",
+    "name": "鮮血死亡騎士",
+    "race": "undead",
+    "specialSummary": "死亡騎士坦克減傷專精（Lv5 進階）：鮮血符盾額外減傷 +25%、高血量與雙武器吸血續航（死亡打擊＋血沸術）",
+    "abilities": ["runic-bulwark"],
+    "level": 2,
+    "cost": 34,
+    "alignment": "chaotic",
+    "maxHp": 62,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "death-strike", "name": "死亡打擊", "damage": 10, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "blood-boil", "name": "血液沸騰", "damage": 8, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["drain"] }
+    ],
+    "resistances": { "blade": 25, "pierce": 20, "impact": 20, "cold": 30, "fire": 15 }
+  },
+  "frost-death-knight": {
+    "typeId": "frost-death-knight",
+    "name": "冰霜死亡騎士",
+    "race": "undead",
+    "specialSummary": "死亡騎士近戰爆發專精（Lv5 進階）：符文符能（攻+15%/防-15%）＋游擊突進，湮滅與凜風衝擊雙重寒冰緩速",
+    "abilities": ["runic-power", "skirmisher"],
+    "level": 2,
+    "cost": 34,
+    "alignment": "chaotic",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "obliterate", "name": "湮滅斬", "damage": 12, "strikes": 3, "range": "melee", "type": "cold", "specials": ["slow"] },
+      { "id": "howling-blast", "name": "凜風衝擊", "damage": 9, "strikes": 3, "range": "ranged", "type": "cold", "specials": ["marksman", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 10, "cold": 40 }
+  },
+  "dragon-rider": {
+    "typeId": "dragon-rider",
+    "name": "龍騎兵",
+    "race": "human",
+    "flying": true,
+    "specialSummary": "人類騎兵 Lv5 飛行進階（MP 8 · 飛行無視地形）：神射龍槍＋烈焰吐息；一旦現世即永久與全圖所有龍族血脈結成世仇，AI 龍族血脈將形成聯軍集結討伐",
+    "abilities": ["skirmisher", "leadership"],
+    "level": 2,
+    "cost": 36,
+    "alignment": "lawful",
+    "maxHp": 58,
+    "maxMoves": 8,
+    "weapons": [
+      { "id": "dragon-lance", "name": "屠龍騎槍", "damage": 12, "strikes": 3, "range": "melee", "type": "pierce", "specials": ["marksman"] },
+      { "id": "rider-flame-breath", "name": "坐騎龍息", "damage": 9, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 15, "fire": 35 }
+  },
+  "orc-kodo-rider": {
+    "typeId": "orc-kodo-rider",
+    "name": "科多獸騎兵",
+    "race": "orc",
+    "specialSummary": "獸人狼騎兵 Lv5 重裝戰獸進階（MP 7 · 戰鬥騎兵非商隊）：戰鼓領袖光環＋科多踐踏緩速，高血重甲衝陣核心",
+    "abilities": ["leadership"],
+    "level": 2,
+    "cost": 34,
+    "alignment": "chaotic",
+    "maxHp": 62,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "kodo-war-crush", "name": "戰獸踐踏", "damage": 12, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "war-drum-javelin", "name": "戰鼓標槍", "damage": 9, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 20, "pierce": 15, "impact": 25 }
   }
 }

@@ -9,11 +9,13 @@ import { isInBounds } from './hex';
 import { TERRAINS, type TerrainId } from './map';
 import { ALL_FACTION_IDS, type PlayableFactionId } from './pathfinding';
 import {
+  DEFAULT_AI_DIFFICULTY,
   DEFAULT_FACTION_MATCHUP,
   FACTION_SHORT_LABELS,
   INITIAL_GOLD,
   getActiveSides,
   getSideLabel,
+  type AiDifficulty,
   type FallenUnitRecord,
   type GameState,
   type GameUnit,
@@ -431,9 +433,17 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       ? (state.turnOrder as readonly PlayableFactionId[])
       : undefined;
 
+  const normalizedAiDifficulty: AiDifficulty =
+    state.aiDifficulty === 'casual' ||
+    state.aiDifficulty === 'normal' ||
+    state.aiDifficulty === 'hard'
+      ? state.aiDifficulty
+      : DEFAULT_AI_DIFFICULTY;
+
   // Ensure unit & fallenUnits array typing is strictly preserved (default [] for legacy saves)
   const validatedState: GameState = {
     ...state,
+    aiDifficulty: normalizedAiDifficulty,
     activeSides:
       Array.isArray(state.activeSides) && state.activeSides.length >= 2
         ? (state.activeSides as readonly PlayableFactionId[])
@@ -477,8 +487,17 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     ...(state.hoggerSpawned !== undefined
       ? { hoggerSpawned: Boolean(state.hoggerSpawned) }
       : {}),
+    ...(state.dragonRiderFeudTriggered !== undefined
+      ? { dragonRiderFeudTriggered: Boolean(state.dragonRiderFeudTriggered) }
+      : {}),
     ...(state.castleLevels !== undefined
       ? { castleLevels: normalizeRecord<number>(state.castleLevels) }
+      : {}),
+    ...(isRecord(state.startingKeepCoords)
+      ? {
+          startingKeepCoords:
+            state.startingKeepCoords as GameState['startingKeepCoords'],
+        }
       : {}),
     ...(state.buildingHp !== undefined
       ? { buildingHp: normalizeRecord<number>(state.buildingHp) }

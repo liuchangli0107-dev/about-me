@@ -72,6 +72,7 @@ import {
   MAX_CREEPS_PER_LAIR,
   MAX_HERO_LEVEL,
   MAX_UNIT_LEVEL,
+  MAX_CARAVAN_ESCORTS,
   MINI_RAID_CLEAR_GOLD,
   MINI_RAID_PARTICIPATION_GOLD,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
@@ -79,6 +80,8 @@ import {
   POISON_TICK_DAMAGE,
   PROMOTION_GOLD_COST,
   PROMOTION_LEVEL,
+  REGULAR_UNIT_REVIVE_COST_MULTIPLIER,
+  REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL,
   REXXAR_COMPANION_COOLDOWN_TURNS,
   SAPIENT_WILD_FAMILY_IDS,
   SINGLE_HEAL_PERCENT,
@@ -96,11 +99,16 @@ import {
   WILD_NEST_MIN_NEST_DIST,
   WILD_NEST_PATROL_CAPS,
   WILD_NEST_WANDERING_CAP_PER_NEST,
+  assignCaravanEscort,
   buildVillageWithTownCore,
   calcWildKillReward,
+  canAssignCaravanEscort,
+  canAttackerReachTargetAltitude,
+  canReviveRegularUnitsAtStartingCastle,
   chooseTwoHeadedAwakeningSkills,
   clearWildNest,
   computeBuildingTerritoryMap,
+  getAiDifficulty,
   getAvailableTwoHeadedAwakeningSkills,
   getBuildingTerritoryHexes,
   getBuildingTerritoryRadius,
@@ -123,6 +131,8 @@ import {
   buildInitialBuildingHp,
   calculatePrisonerRansomCost,
   canCompleteEnvoyMission,
+  canHostileAttackFaction,
+  canNestAttackFaction,
   canPromoteUnit,
   canRecruitHero,
   canRecruitUnitByPopulation,
@@ -130,6 +140,8 @@ import {
   canSubjugateCreep,
   completeEnvoyMission,
   dispatchEnvoy,
+  getRegularUnitReviveCost,
+  getRevivableFallenUnits,
   getSideHeroCounts,
   getSidePopulationCap,
   getSidePopulationUsed,
@@ -137,11 +149,19 @@ import {
   getUnitMaxLevel,
   getUnitPopulationCost,
   getUnitPromotionOptions,
+  hasDragonBloodline,
   isDetectorUnit,
+  isDragonBloodlineAlliedPair,
+  isDragonFeudHostilePair,
+  isDragonRiderFeudActive,
   isEnvoyAdjacentToFactionCastle,
+  isEnvoyProtectedFromAttacker,
+  isHighAltitudeAirship,
   isSapientWildFamily,
   isUnitVisibleToSides,
   recalculateStealthDetection,
+  reviveFallenUnit,
+  unloadCaravanEscort,
   type PrisonerRecord,
   canUndo,
   commitState,
@@ -709,7 +729,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         ]);
       } else {
         expect(preset.recruitIds.length).toBeGreaterThanOrEqual(6);
-        expect(preset.recruitIds.length).toBeLessThanOrEqual(8);
+        expect(preset.recruitIds.length).toBeLessThanOrEqual(9);
       }
       for (const unitId of preset.recruitIds) {
         allRecruitableClasses.add(unitId);
@@ -725,6 +745,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           unitId === 'goblin-zeppelin';
         if (unitId === 'ogre-raider') {
           expect(options).toEqual(['two-headed-ogre']);
+        } else if (unitId === 'human-cavalry') {
+          expect(options).toEqual(['dragon-rider']);
+        } else if (unitId === 'orc-wolf-rider') {
+          expect(options).toEqual(['orc-kodo-rider']);
         } else if (!isSpecialistWithoutAdvancement) {
           expect(options).toHaveLength(2);
         }
@@ -736,8 +760,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(17);
-    expect(allLv2Specs.size).toBe(25);
+    expect(allRecruitableClasses.size).toBe(21);
+    expect(allLv2Specs.size).toBe(30);
   });
 
   it('applies Lv2 upgraded healing tiers (heals-8 +8 HP AoE and heal-single-plus 35% MaxHP)', () => {
@@ -3257,19 +3281,19 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(killRansom.state.prisoners?.[0].id).toBe('pr-mine');
 
       // 2. Goodwill envoy escorting enemy prisoner:
-      // 2a. Killed by third party (side3) -> side3 hijacks prisoner (captorSide becomes side3)
+      // 2a. Killed by hostile third party (side3 = undead) -> side3 hijacks prisoner (captorSide becomes side3)
       const enemyCaptive = makePrisoner('pr-orc', 'enemy', 'player', 2, 20);
       const baseEscort = makeTestState({
         map,
         activeSides: ['player', 'enemy', 'side3'],
-        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'undead' },
         castleOwners: { '0,0': 'player', '6,0': 'enemy', '3,2': 'side3' },
         gold: createGoldMap({ player: 100, enemy: 40, side3: 40 }),
         prisoners: [enemyCaptive],
         units: [
           createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 1 }),
           createGameUnit('e-killer', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc' }),
-          createGameUnit('s3-killer', 'warrior', 'side3', { col: 2, row: 1 }, { race: 'night-elf' }),
+          createGameUnit('s3-killer', 'warrior', 'side3', { col: 2, row: 1 }, { race: 'undead' }),
         ],
       });
       const dEscort = dispatchEnvoy(baseEscort, 'player', {
@@ -5991,6 +6015,606 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(beastRaidOpts.some((o) => o.targetNestId === 'nest-raid')).toBe(false);
       expect(tradeWithCastle(nearBeastAndRaidState, 'p-caravan', lionNestCenter).traded).toBe(false);
       expect(tradeWithCastle(nearBeastAndRaidState, 'p-caravan', raidNestCenter).traded).toBe(false);
+    });
+
+    it('prioritizes human players ahead of AI in turnOrder when sideControl is provided, and protects Envoy from friendly/neutral/pact attackers while keeping hostile attacks intact', () => {
+      // 1. Mixed human + AI match: all human sides precede all AI sides across multiple seeds
+      for (const seed of [11, 42, 99, 2026]) {
+        const mixed = createInitialSkirmishState(
+          seed,
+          'twin-castles',
+          { player: 'human', enemy: 'orc', side3: 'ogre', side4: 'night-elf' },
+          4,
+          undefined,
+          {
+            sideControl: {
+              player: 'manual',
+              enemy: 'ai',
+              side3: 'manual',
+              side4: 'ai',
+            },
+          },
+        );
+        const order = getTurnOrder(mixed);
+        expect(order).toHaveLength(4);
+        expect(new Set(order.slice(0, 2))).toEqual(new Set(['player', 'side3']));
+        expect(new Set(order.slice(2, 4))).toEqual(new Set(['enemy', 'side4']));
+        expect(['player', 'side3']).toContain(mixed.activeFaction);
+      }
+
+      // 2. Envoy protection: neutral (0), friendly (>0), treaty-protected, merc friendly, and nest-pact protected
+      const map = createMapFromAscii([
+        'CGGMGGC',
+        'GGGGGGG',
+        'GGGGGGG',
+      ]);
+      const playerEnvoy: GameUnit = {
+        ...createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 2, row: 1 }, {
+          race: 'human',
+          alignment: 'lawful',
+        }),
+        isEnvoy: true,
+        stealth: false,
+      };
+      // Neutral pandaren (friendliness 0 with human) vs hostile orc (friendliness < 0 with human)
+      const neutralUnit = createGameUnit('s3-war', 'warrior', 'side3', { col: 2, row: 0 }, { race: 'pandaren' });
+      const hostileOrc = createGameUnit('e-orc', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc' });
+      const friendlyMercGuard = createGameUnit('c-merc', 'merc-centaur-raider', 'creep', { col: 3, row: 0 }, {
+        race: 'creep',
+        homeMercCamp: { col: 3, row: 0 },
+      });
+      const pactTroll = createGameUnit('c-troll', 'forest-troll-berserker', 'creep', { col: 1, row: 1 }, {
+        race: 'creep',
+        nestId: 'nest-troll-pact',
+        wildRole: 'patrol',
+      });
+      const nestObj: WildNest = {
+        id: 'nest-troll-pact',
+        family: 'troll',
+        center: { col: 0, row: 1 },
+        level: 1,
+        nextUpgradeTurn: 8,
+        nextSpawnTurn: 8,
+        alive: true,
+        nestKind: 'wild',
+      };
+
+      const st = makeTestState({
+        map,
+        activeSides: ['player', 'enemy', 'side3'],
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'pandaren' },
+        activeFaction: 'side3',
+        nests: [nestObj],
+        nestPacts: { 'nest-troll-pact': { player: { signedTurn: 1, affinityAtSign: 60 } } },
+        mercHatred: { player: 10 }, // merc friendliness = 90 >= 50
+        units: [playerEnvoy, neutralUnit, hostileOrc, friendlyMercGuard, pactTroll],
+      });
+
+      // Neutral faction (pandaren, friendliness 0) CANNOT attack human envoy
+      expect(isEnvoyProtectedFromAttacker(st, 'side3', playerEnvoy, neutralUnit)).toBe(true);
+      expect(attackUnit(st, 's3-war', 'p-envoy', 'greatsword', createFixedRng([0.1])).resolution).toBeNull();
+
+      // Friendly merc guard (hatred 10 -> friendliness 90) & pact-protected wild nest CANNOT attack envoy
+      expect(isEnvoyProtectedFromAttacker(st, 'creep', playerEnvoy, friendlyMercGuard)).toBe(true);
+      expect(isEnvoyProtectedFromAttacker(st, 'creep', playerEnvoy, pactTroll)).toBe(true);
+
+      // Hostile faction (orc, friendliness < 0) CAN attack visible human envoy!
+      const orcTurn: GameState = { ...st, activeFaction: 'enemy' };
+      expect(isEnvoyProtectedFromAttacker(orcTurn, 'enemy', playerEnvoy, hostileOrc)).toBe(false);
+      const hostileAtk = attackUnit(orcTurn, 'e-orc', 'p-envoy', 'greatsword', createFixedRng([0.1, 0.1, 0.9, 0.9]));
+      expect(hostileAtk.resolution).not.toBeNull();
+      expect(hostileAtk.resolution!.defenderHpAfter).toBeLessThan(playerEnvoy.hp);
+    });
+
+    it('prevents pact-protected wild nests from pushing beast-tide surge creeps toward the signatory castle while hostile nests still advance', () => {
+      // On beast-tide-pass, put a wandering troll surge unit right between player's castle (pact signed) and enemy's castle (no pact)
+      const base = createInitialSkirmishState(20261229, 'beast-tide-pass', { player: 'troll', enemy: 'human' }, 2);
+      const trollNest = (base.nests ?? []).find((n) => n.nestKind !== 'raid' && n.family === 'troll')!;
+      expect(trollNest).toBeDefined();
+
+      // Verify unified hostility helpers
+      expect(canHostileAttackFaction(base, 'player', 'enemy')).toBe(true); // troll vs human
+      expect(canNestAttackFaction(base, trollNest.id, 'player')).toBe(true);
+
+      const playerCastleKey = Object.entries(base.castleOwners).find(([, o]) => o === 'player')![0];
+      const enemyCastleKey = Object.entries(base.castleOwners).find(([, o]) => o === 'enemy')![0];
+      const [pc, pr] = playerCastleKey.split(',').map(Number);
+      const [ec, er] = enemyCastleKey.split(',').map(Number);
+      const enemyCastle = { col: ec, row: er };
+
+      // Place a wandering troll surge creep closer to playerCastle than enemyCastle, with a pact signed by player
+      const midPos = {
+        col: Math.round((pc + ec) / 2),
+        row: Math.round((pr + er) / 2),
+      };
+      const surgeTroll: GameUnit = createGameUnit('surge-troll-test', 'forest-troll-berserker', 'creep', midPos, {
+        race: 'creep',
+        nestId: trollNest.id,
+        wildRole: 'wandering',
+      });
+      const pactState: GameState = {
+        ...base,
+        turn: 2,
+        nestPacts: { [trollNest.id]: { player: { signedTurn: 1, affinityAtSign: 60 } } },
+        units: [...base.units, surgeTroll],
+      };
+      expect(canNestAttackFaction(pactState, trollNest.id, 'player')).toBe(false);
+      expect(canNestAttackFaction(pactState, trollNest.id, 'enemy')).toBe(true);
+
+      const order = getTurnOrder(pactState);
+      const afterCreep = endTurn({ ...pactState, activeFaction: order[order.length - 1] });
+      const movedTroll = afterCreep.units.find((u) => u.id === 'surge-troll-test')!;
+      // Because player has a pact, the surge troll advances toward enemyCastle instead of playerCastle!
+      expect(hexDistance(movedTroll.position, enemyCastle)).toBeLessThan(
+        hexDistance(midPos, enemyCastle),
+      );
+    });
+
+    it('keeps starting gold, unit stats, and population identical across casual / normal / hard aiDifficulty and defaults legacy saves to normal', () => {
+      const sCasual = createInitialSkirmishState(7777, 'twin-castles', { player: 'human', enemy: 'orc' }, 2, undefined, {
+        aiDifficulty: 'casual',
+      });
+      const sNormal = createInitialSkirmishState(7777, 'twin-castles', { player: 'human', enemy: 'orc' }, 2, undefined, {
+        aiDifficulty: 'normal',
+      });
+      const sHard = createInitialSkirmishState(7777, 'twin-castles', { player: 'human', enemy: 'orc' }, 2, undefined, {
+        aiDifficulty: 'hard',
+      });
+
+      expect(sCasual.aiDifficulty).toBe('casual');
+      expect(sNormal.aiDifficulty).toBe('normal');
+      expect(sHard.aiDifficulty).toBe('hard');
+
+      // Zero gold / population / unit stat bonuses across all difficulty tiers
+      expect(sCasual.gold).toEqual(sNormal.gold);
+      expect(sHard.gold).toEqual(sNormal.gold);
+      expect(getSidePopulationCap(sCasual, 'enemy')).toBe(getSidePopulationCap(sNormal, 'enemy'));
+      expect(getSidePopulationCap(sHard, 'enemy')).toBe(getSidePopulationCap(sNormal, 'enemy'));
+      expect(getSidePopulationUsed(sCasual, 'enemy')).toBe(getSidePopulationUsed(sNormal, 'enemy'));
+      expect(getSidePopulationUsed(sHard, 'enemy')).toBe(getSidePopulationUsed(sNormal, 'enemy'));
+
+      const summarizeUnits = (st: GameState) =>
+        st.units
+          .filter((u) => u.faction !== 'creep')
+          .map((u) => ({
+            id: u.id,
+            typeId: u.typeId,
+            hp: u.hp,
+            maxHp: u.maxHp,
+            maxMoves: u.maxMoves,
+            weapons: u.weapons,
+          }));
+      expect(summarizeUnits(sCasual)).toEqual(summarizeUnits(sNormal));
+      expect(summarizeUnits(sHard)).toEqual(summarizeUnits(sNormal));
+
+      // Legacy save JSON without aiDifficulty safely falls back to 'normal'
+      const rawJson = serializeGameSave(sHard, true);
+      const parsedObj = JSON.parse(rawJson) as { state: Record<string, unknown> };
+      delete parsedObj.state.aiDifficulty;
+      const loaded = parseGameSave(JSON.stringify(parsedObj));
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        expect(loaded.payload.state.aiDifficulty).toBe('normal');
+        expect(getAiDifficulty(loaded.payload.state)).toBe('normal');
+      }
+    });
+
+    it('supports caravan escorts (cap 3, adjacent assign/unload, population release, combat support, and death evacuation)', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const caravan = createGameUnit('p-caravan', 'kodo-caravan', 'player', { col: 2, row: 1 }, { race: 'goblin' });
+      const g1 = createGameUnit('p-g1', 'warrior', 'player', { col: 1, row: 1 }, { race: 'human' });
+      const g2 = createGameUnit('p-g2', 'warrior', 'player', { col: 2, row: 0 }, { race: 'human' });
+      const g3 = createGameUnit('p-g3', 'warrior', 'player', { col: 3, row: 1 }, { race: 'human' });
+      const g4 = createGameUnit('p-g4', 'warrior', 'player', { col: 2, row: 2 }, { race: 'human' });
+      const farGuard = createGameUnit('p-far', 'warrior', 'player', { col: 5, row: 1 }, { race: 'human' });
+
+      let st: GameState = {
+        ...createInitialSkirmishState(1001, map, { player: 'goblin', enemy: 'orc' }, 2),
+        activeFaction: 'player',
+        units: [caravan, g1, g2, g3, g4, farGuard],
+      };
+
+      const popBefore = getSidePopulationUsed(st, 'player');
+      // Too far (> 1 hex) rejected
+      expect(canAssignCaravanEscort(st, 'p-caravan', 'p-far').ok).toBe(false);
+
+      // Assign up to MAX_CARAVAN_ESCORTS (3), releasing population with no double counting
+      for (const id of ['p-g1', 'p-g2', 'p-g3']) {
+        const res = assignCaravanEscort(st, 'p-caravan', id);
+        expect(res.ok).toBe(true);
+        st = res.state;
+      }
+      expect(st.units.find((u) => u.id === 'p-caravan')!.escorts).toHaveLength(MAX_CARAVAN_ESCORTS);
+      expect(getSidePopulationUsed(st, 'player')).toBe(popBefore - 3);
+
+      // 4th escort blocked by cap 3
+      expect(assignCaravanEscort(st, 'p-caravan', 'p-g4').ok).toBe(false);
+
+      // Unload blocked when all 6 adjacent neighbors are impassable mountains (X, moveCost = 99)
+      const blockedMap = createMapFromAscii([
+        'XXXXXX',
+        'XXGXXX',
+        'XXXXXX',
+      ]);
+      const blockedSt: GameState = {
+        ...st,
+        map: blockedMap,
+        units: [st.units.find((u) => u.id === 'p-caravan')!],
+      };
+      expect(unloadCaravanEscort(blockedSt, 'p-caravan', 'p-g1').ok).toBe(false);
+
+      // Unload succeeds onto open neighbor and restores population count
+      const unloadRes = unloadCaravanEscort(st, 'p-caravan', 'p-g1');
+      expect(unloadRes.ok).toBe(true);
+      expect(unloadRes.state.units.find((u) => u.id === 'p-caravan')!.escorts).toHaveLength(2);
+      expect(getSidePopulationUsed(unloadRes.state, 'player')).toBe(popBefore - 2);
+
+      // Combat support: defending caravan's escorts strike attacker during combat
+      const enemyAtk = createGameUnit('e-atk', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc', hp: 40 });
+      const combatSt: GameState = {
+        ...st,
+        activeFaction: 'enemy',
+        units: [
+          { ...st.units.find((u) => u.id === 'p-caravan')!, hp: 1 },
+          enemyAtk,
+        ],
+      };
+      const atkRes = attackUnit(combatSt, 'e-atk', 'p-caravan', enemyAtk.weapons[0].id, createFixedRng([0.01]));
+      expect(atkRes.resolution?.defenderKilled).toBe(true);
+      // Escorts dealt combat support damage to attacker AND evacuated onto adjacent empty hexes
+      const survivingEnemy = atkRes.state.units.find((u) => u.id === 'e-atk');
+      expect(!survivingEnemy || survivingEnemy.hp < 40).toBe(true);
+      const evacuated = atkRes.state.units.filter((u) => ['p-g1', 'p-g2', 'p-g3'].includes(u.id));
+      expect(evacuated).toHaveLength(3);
+
+      // When caravan dies surrounded by impassable mountains (no empty adjacent hexes), escorts are lost into fallenUnits
+      const trapMap = createMapFromAscii([
+        'XXXXXX',
+        'XGGXXX',
+        'XXXXXX',
+      ]);
+      const trapCaravan = {
+        ...st.units.find((u) => u.id === 'p-caravan')!,
+        hp: 1,
+        position: { col: 2, row: 1 },
+      };
+      const trapEnemy = createGameUnit('e-trap', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc', hp: 40 });
+      const trapSt: GameState = {
+        ...st,
+        map: trapMap,
+        activeFaction: 'enemy',
+        units: [trapCaravan, trapEnemy],
+      };
+      const trapRes = attackUnit(trapSt, 'e-trap', 'p-caravan', trapEnemy.weapons[0].id, createFixedRng([0.01]));
+      expect(trapRes.state.units.some((u) => ['p-g1', 'p-g2', 'p-g3'].includes(u.id))).toBe(false);
+      expect(trapRes.state.fallenUnits.filter((f) => ['p-g1', 'p-g2', 'p-g3'].includes(f.id))).toHaveLength(3);
+    });
+
+    it('gives human wagon caravan lower trade yield than kodo caravan and promotes Lv5 kodo caravan to high-altitude trade airship', () => {
+      const routeMap = createMapFromAscii([
+        'CGGGGC',
+        'XRXRXR',
+        'GGGGGG',
+      ]);
+      const kodo = createGameUnit('kodo', 'kodo-caravan', 'player', { col: 4, row: 0 }, {
+        race: 'human',
+        caravanOrigin: { col: 0, row: 0 },
+      });
+      const wagon = createGameUnit('wagon', 'human-wagon-caravan', 'player', { col: 4, row: 0 }, {
+        race: 'human',
+        caravanOrigin: { col: 0, row: 0 },
+      });
+      const baseSt: GameState = {
+        ...createInitialSkirmishState(1002, routeMap, { player: 'human', enemy: 'dwarf' }, 2),
+        activeFaction: 'player',
+        castleOwners: { '0,0': 'player', '5,0': 'enemy' },
+        buildingHp: buildInitialBuildingHp(routeMap),
+        units: [kodo],
+      };
+      const kodoGold = getCaravanTradeOptions(baseSt, kodo).find((o) => o.canTrade)!.goldEarned;
+      const wagonGold = getCaravanTradeOptions({ ...baseSt, units: [wagon] }, wagon).find((o) => o.canTrade)!.goldEarned;
+      expect(wagonGold).toBeLessThan(kodoGold);
+      expect(isSiegeableBuilding(baseSt, { col: 5, row: 0 }, 'player', wagon)).toBe(false);
+
+      // Lv5 Kodo Caravan promotes to Trade Airship with terrain-ignoring flight and high-altitude protection
+      const lv5Kodo = { ...kodo, level: 5, position: { col: 0, row: 0 } };
+      expect(getUnitPromotionOptions(lv5Kodo)).toContain('trade-airship');
+      const promoSt = advanceUnit(
+        { ...baseSt, gold: createGoldMap({ player: 100, enemy: 100 }), units: [lv5Kodo] },
+        'kodo',
+        'trade-airship',
+      );
+      const airship = promoSt.units.find((u) => u.id === 'kodo')!;
+      expect(airship.typeId).toBe('trade-airship');
+      expect(airship.flying).toBe(true);
+      expect(airship.highAltitudeCapable).toBe(true);
+      expect(isHighAltitudeAirship(airship)).toBe(true);
+
+      // Flying trade airship can traverse mountain & river at cost 1
+      expect(getUnitMoveCost(routeMap, { col: 0, row: 1 }, airship.race, undefined, airship.flying)).toBe(1);
+      expect(getUnitMoveCost(routeMap, { col: 1, row: 1 }, airship.race, undefined, airship.flying)).toBe(1);
+
+      // High altitude: ground unit cannot attack airship, flying unit CAN
+      const groundEnemy = createGameUnit('e-ground', 'warrior', 'enemy', { col: 1, row: 0 }, { race: 'orc' });
+      const flyingEnemy = createGameUnit('e-fly', 'whelp-black', 'enemy', { col: 1, row: 0 }, { race: 'orc', flying: true });
+      expect(canAttackerReachTargetAltitude(groundEnemy, airship)).toBe(false);
+      expect(canAttackerReachTargetAltitude(flyingEnemy, airship)).toBe(true);
+
+      const blockedGroundAtk = attackUnit(
+        { ...promoSt, activeFaction: 'enemy', factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' }, units: [airship, groundEnemy] },
+        'e-ground',
+        'kodo',
+        groundEnemy.weapons[0].id,
+      );
+      expect(blockedGroundAtk.resolution).toBeNull();
+
+      // Airship actively attacks -> switches to low altitude -> ground enemy can attack on next turn -> auto-ascends on owner's next turn
+      const airshipAtk = attackUnit(
+        { ...promoSt, activeFaction: 'player', factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' }, units: [airship, groundEnemy] },
+        'kodo',
+        'e-ground',
+        airship.weapons[0].id,
+        createFixedRng([0.5]),
+      );
+      const lowAirship = airshipAtk.state.units.find((u) => u.id === 'kodo')!;
+      expect(lowAirship.isLowAltitude).toBe(true);
+      expect(isHighAltitudeAirship(lowAirship)).toBe(false);
+      expect(canAttackerReachTargetAltitude(groundEnemy, lowAirship)).toBe(true);
+
+      // End player turn -> enemy turn: still low altitude so ground unit can strike it
+      const enemyTurnSt = endTurn(airshipAtk.state);
+      const enemyTurnAirship = enemyTurnSt.units.find((u) => u.id === 'kodo')!;
+      expect(enemyTurnAirship.isLowAltitude).toBe(true);
+      const groundStrike = attackUnit(
+        enemyTurnSt,
+        'e-ground',
+        'kodo',
+        groundEnemy.weapons[0].id,
+        createFixedRng([0.5]),
+      );
+      expect(groundStrike.resolution).not.toBeNull();
+
+      // End enemy turn -> back to player's turn: auto-ascends to high altitude
+      const nextPlayerTurn = endTurn(groundStrike.state);
+      const ascendedAirship = nextPlayerTurn.units.find((u) => u.id === 'kodo')!;
+      expect(ascendedAirship.isLowAltitude).toBe(false);
+      expect(isHighAltitudeAirship(ascendedAirship)).toBe(true);
+    });
+
+    it('supports undead Death Knight recruitment, high mobility, runic combat, Lv5 specializations, and 0 hero quota impact', () => {
+      const st = createInitialSkirmishState(1003, 'twin-castles', { player: 'undead', enemy: 'human' }, 2, undefined, {
+        sideControl: { player: 'manual', enemy: 'ai' },
+      });
+      const dkTpl = UNIT_TEMPLATES['death-knight'];
+      expect(dkTpl).toBeDefined();
+      expect(dkTpl.maxMoves).toBe(6);
+      expect(dkTpl.isHero).toBeUndefined();
+      expect(FACTION_PRESETS.undead.recruitIds).toContain('death-knight');
+
+      const emptyCastle = Object.entries(st.castleOwners)
+        .filter(([, owner]) => owner === 'player')
+        .map(([k]) => {
+          const [c, r] = k.split(',').map(Number);
+          return { col: c, row: r };
+        })
+        .find((c) => !st.units.some((u) => hexEquals(u.position, c)))!;
+      const recruited = recruitUnit(st, 'death-knight', emptyCastle);
+      expect(recruited.recruitedUnit).not.toBeNull();
+      const dk = recruited.recruitedUnit!;
+      expect(dk.typeId).toBe('death-knight');
+      expect(dk.maxMoves).toBe(6);
+      expect(dk.abilities).toContain('runic-power');
+      // Does NOT consume formal racial or extra hero quota
+      const counts = getSideHeroCounts(recruited.state, 'player');
+      expect(counts.formalRacialHeroCount).toBe(0);
+      expect(counts.extraHeroCount).toBe(0);
+      // Lv5 advancement offers both Blood (tank) and Frost (DPS)
+      expect(getUnitPromotionOptions({ ...dk, level: 5 })).toEqual([
+        'blood-death-knight',
+        'frost-death-knight',
+      ]);
+    });
+
+    it('unlocks high-cost regular fallen unit revival only at Lv5 starting castle without altering hero/lord revival', () => {
+      const base = createInitialSkirmishState(1004, 'twin-castles', { player: 'human', enemy: 'orc' }, 2, undefined, {
+        sideControl: { player: 'manual', enemy: 'ai' },
+      });
+      const keepCoord = base.startingKeepCoords!.player!;
+      const keepKey = hexKey(keepCoord);
+      const emptyCastle = Object.entries(base.castleOwners)
+        .filter(([, owner]) => owner === 'player')
+        .map(([k]) => {
+          const [c, r] = k.split(',').map(Number);
+          return { col: c, row: r };
+        })
+        .find((c) => !base.units.some((u) => hexEquals(u.position, c)))!;
+
+      const fallenRegular: GameUnit = createGameUnit('p-fall-w', 'warrior', 'player', { col: 0, row: 0 }, {
+        race: 'human',
+        level: 2,
+      });
+      const stateWithFallen: GameState = {
+        ...base,
+        gold: createGoldMap({ player: 200, enemy: 100 }),
+        fallenUnits: [
+          {
+            id: fallenRegular.id,
+            typeId: fallenRegular.typeId,
+            name: fallenRegular.name,
+            faction: 'player',
+            race: 'human',
+            level: 2,
+            turnFallen: 2,
+            killerName: '獸人戰士',
+            unitSnapshot: fallenRegular,
+          },
+        ],
+      };
+
+      // Lv4 starting castle -> locked!
+      const lv4State: GameState = {
+        ...stateWithFallen,
+        castleLevels: { ...(stateWithFallen.castleLevels ?? {}), [keepKey]: 4 },
+      };
+      expect(canReviveRegularUnitsAtStartingCastle(lv4State, 'player')).toBe(false);
+      expect(reviveFallenUnit(lv4State, fallenRegular.id, emptyCastle).revivedUnit).toBeNull();
+
+      // Lv5 starting castle -> unlocked with high multiplier cost (> hero revive formula)
+      const lv5State: GameState = {
+        ...stateWithFallen,
+        castleLevels: {
+          ...(stateWithFallen.castleLevels ?? {}),
+          [keepKey]: REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL,
+        },
+      };
+      expect(canReviveRegularUnitsAtStartingCastle(lv5State, 'player')).toBe(true);
+      expect(getRevivableFallenUnits(lv5State, 'player')).toHaveLength(1);
+
+      const regularCost = getRegularUnitReviveCost(
+        stateWithFallen.fallenUnits[0],
+        'human',
+      );
+      const heroFormulaCost = getHeroReviveCost(fallenRegular, 'human');
+      expect(regularCost).toBeGreaterThanOrEqual(
+        UNIT_TEMPLATES.warrior.cost * REGULAR_UNIT_REVIVE_COST_MULTIPLIER,
+      );
+      expect(regularCost).toBeGreaterThan(heroFormulaCost);
+
+      const revived = reviveFallenUnit(lv5State, fallenRegular.id, emptyCastle);
+      expect(revived.revivedUnit).not.toBeNull();
+      expect(revived.costPaid).toBe(regularCost);
+      expect(revived.state.gold.player).toBe(200 - regularCost);
+      // Removed from fallenUnits after revival so it cannot be revived twice
+      expect(getRevivableFallenUnits(revived.state, 'player')).toHaveLength(0);
+      expect(reviveFallenUnit(revived.state, fallenRegular.id, emptyCastle).revivedUnit).toBeNull();
+    });
+
+    it('supports human-cavalry -> dragon-rider and orc-wolf-rider -> orc-kodo-rider with 0 hero quota, permanent dragon feud lock, creep dragon rally, and manual player autonomy', () => {
+      // 1. Human Cavalry & Orc Wolf Rider recruitment, high mobility, 0 hero quota, Lv5 promotions
+      expect(FACTION_PRESETS.human.recruitIds).toContain('human-cavalry');
+      expect(FACTION_PRESETS.orc.recruitIds).toContain('orc-wolf-rider');
+      expect(UNIT_TEMPLATES['human-cavalry'].maxMoves).toBe(7);
+      expect(UNIT_TEMPLATES['orc-wolf-rider'].maxMoves).toBe(7);
+      expect(UNIT_TEMPLATES['human-cavalry'].isHero).toBeUndefined();
+      expect(UNIT_TEMPLATES['orc-wolf-rider'].isHero).toBeUndefined();
+      expect(UNIT_TEMPLATES['orc-kodo-rider'].isCaravan).toBeUndefined();
+
+      const map = createMapFromAscii([
+        'CGGGGG',
+        'GGGGGG',
+        'GGGGGC',
+      ]);
+      const lv5Cav = createGameUnit('p-cav', 'human-cavalry', 'player', { col: 1, row: 0 }, { race: 'human', level: 5 });
+      const lv5Wolf = createGameUnit('e-wolf', 'orc-wolf-rider', 'enemy', { col: 4, row: 2 }, { race: 'orc', level: 5 });
+      expect(getUnitPromotionOptions(lv5Cav)).toEqual(['dragon-rider']);
+      expect(getUnitPromotionOptions(lv5Wolf)).toEqual(['orc-kodo-rider']);
+
+      const initSt: GameState = {
+        ...createInitialSkirmishState(20261230, map, { player: 'human', enemy: 'orc' }, 2),
+        activeFaction: 'player',
+        gold: createGoldMap({ player: 120, enemy: 120 }),
+        castleOwners: { '0,0': 'player', '5,2': 'enemy' },
+        units: [lv5Cav, lv5Wolf],
+      };
+      expect(isDragonRiderFeudActive(initSt)).toBe(false);
+
+      // Promote Orc Wolf Rider -> Orc Kodo Rider (combat rider, NOT caravan, does not trigger dragon feud)
+      const afterOrcPromo = advanceUnit({ ...initSt, activeFaction: 'enemy' }, 'e-wolf', 'orc-kodo-rider');
+      const kodoRider = afterOrcPromo.units.find((u) => u.id === 'e-wolf')!;
+      expect(kodoRider.typeId).toBe('orc-kodo-rider');
+      expect(kodoRider.isCaravan).toBeUndefined();
+      expect(getSideHeroCounts(afterOrcPromo, 'enemy').formalRacialHeroCount).toBe(0);
+      expect(isDragonRiderFeudActive(afterOrcPromo)).toBe(false);
+
+      // Promote Human Cavalry -> Dragon Rider: permanently sets dragonRiderFeudTriggered = true!
+      const afterDragonPromo = advanceUnit({ ...afterOrcPromo, activeFaction: 'player' }, 'p-cav', 'dragon-rider');
+      const dragonRider = afterDragonPromo.units.find((u) => u.id === 'p-cav')!;
+      expect(dragonRider.typeId).toBe('dragon-rider');
+      expect(dragonRider.flying).toBe(true);
+      expect(afterDragonPromo.dragonRiderFeudTriggered).toBe(true);
+      expect(isDragonRiderFeudActive(afterDragonPromo)).toBe(true);
+      expect(getSideHeroCounts(afterDragonPromo, 'player').formalRacialHeroCount).toBe(0);
+
+      // 2. hasDragonBloodline covers dragonkin, raid dragons/whelps, merc dragons, and raid nests, but excludes dragon-rider
+      const dkGuard = createGameUnit('d-1', 'dragonkin-vanguard', 'enemy', { col: 2, row: 0 }, { race: 'dragonkin' });
+      const miniRed = createGameUnit('c-red', 'mini-dragon-red', 'creep', { col: 5, row: 0 }, { race: 'creep' });
+      const mercBlue = createGameUnit('m-blue', 'merc-dragon-blue', 'enemy', { col: 3, row: 1 }, { race: 'dragonkin', mercBranch: 'dragonflight' });
+      expect(hasDragonBloodline(dragonRider)).toBe(false);
+      expect(hasDragonBloodline(dkGuard)).toBe(true);
+      expect(hasDragonBloodline(miniRed)).toBe(true);
+      expect(hasDragonBloodline(mercBlue)).toBe(true);
+      expect(hasDragonBloodline({ nestKind: 'raid', dragonColor: 'red' })).toBe(true);
+      expect(hasDragonBloodline({ nestKind: 'wild' })).toBe(false);
+
+      // Sworn feud overrides formal non-aggression treaty between dragon-rider and dragon bloodline
+      const treatyFeudSt: GameState = {
+        ...afterDragonPromo,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'dragonkin' },
+        treaties: [{ id: 'nap-d', type: 'non_aggression', sideA: 'player', sideB: 'enemy', signedTurn: 1 }],
+        units: [
+          { ...dragonRider, hp: 1 },
+          dkGuard,
+        ],
+      };
+      expect(isDragonFeudHostilePair(treatyFeudSt, dkGuard, dragonRider)).toBe(true);
+      expect(isDragonBloodlineAlliedPair(treatyFeudSt, dkGuard, mercBlue)).toBe(true);
+
+      // Killing the ONLY Dragon Rider does NOT clear dragonRiderFeudTriggered (permanent lock until match end)
+      const killRes = attackUnit(treatyFeudSt, 'd-1', 'p-cav', dkGuard.weapons[0].id, createFixedRng([0.01]));
+      expect(killRes.resolution?.defenderKilled).toBe(true);
+      expect(killRes.state.units.some((u) => u.typeId === 'dragon-rider')).toBe(false);
+      expect(killRes.state.dragonRiderFeudTriggered).toBe(true);
+      expect(isDragonRiderFeudActive(killRes.state)).toBe(true);
+
+      // 3. Manual player controlling a dragonkin unit still decides its own move/wait (no forced AI takeover)
+      const manualDragonSt: GameState = {
+        ...afterDragonPromo,
+        activeFaction: 'player',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dragonkin', enemy: 'human' },
+        units: [
+          createGameUnit('p-dk', 'dragonkin-vanguard', 'player', { col: 0, row: 1 }, { race: 'dragonkin' }),
+          createGameUnit('e-dr', 'dragon-rider', 'enemy', { col: 5, row: 1 }, { race: 'human', flying: true }),
+        ],
+      };
+      const manualMove = moveUnit(manualDragonSt, 'p-dk', { col: 0, row: 2 });
+      expect(manualMove.moved).toBe(true);
+      expect(manualMove.state.units.find((u) => u.id === 'p-dk')?.position).toEqual({ col: 0, row: 2 });
+
+      // 4. Creep mini-dragon rallies across map toward Dragon Rider when feud is active, and ignores allied dragonkin
+      const rallySt: GameState = {
+        ...afterDragonPromo,
+        turn: 2,
+        activeFaction: 'enemy',
+        units: [
+          createGameUnit('p-dr', 'dragon-rider', 'player', { col: 1, row: 0 }, { race: 'human', flying: true }),
+          createGameUnit('p-dk', 'dragonkin-vanguard', 'player', { col: 4, row: 0 }, { race: 'dragonkin' }),
+          createGameUnit('c-red', 'mini-dragon-red', 'creep', { col: 5, row: 0 }, {
+            race: 'creep',
+            homeLair: { col: 5, row: 0 },
+            wildRole: 'guardian',
+            isElite: true,
+          }),
+          createGameUnit('e-dummy', 'warrior', 'enemy', { col: 5, row: 2 }, { race: 'orc' }),
+        ],
+      };
+      const rallyOrder = getTurnOrder(rallySt);
+      const afterCreep = endTurn({
+        ...rallySt,
+        activeFaction: rallyOrder[rallyOrder.length - 1],
+      });
+      const movedDragon = afterCreep.units.find((u) => u.id === 'c-red')!;
+      // Moved closer to p-dr (1,0) and did NOT attack adjacent dragonkin p-dk (4,0)!
+      expect(hexDistance(movedDragon.position, { col: 1, row: 0 })).toBeLessThan(
+        hexDistance({ col: 5, row: 0 }, { col: 1, row: 0 }),
+      );
+      expect(afterCreep.units.find((u) => u.id === 'p-dk')?.hp).toBe(
+        UNIT_TEMPLATES['dragonkin-vanguard'].maxHp,
+      );
     });
   });
 });

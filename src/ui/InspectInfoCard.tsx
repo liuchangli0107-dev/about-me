@@ -41,6 +41,7 @@ import {
   LAIR_SPAWN_INTERVAL,
   MAJOR_RAID_CLEAR_GOLD,
   MAJOR_RAID_PARTICIPATION_GOLD,
+  MAX_CARAVAN_ESCORTS,
   MAX_CASTLE_ANNEX_COUNT,
   MAX_CASTLE_LEVEL,
   MAX_CREEPS_PER_LAIR,
@@ -58,6 +59,7 @@ import {
   WILD_NEST_PATROL_CAPS,
   WILD_NEST_WANDERING_CAP_PER_NEST,
   calcWildKillReward,
+  canAssignCaravanEscort,
   getBuildingHp,
   getBuildingMaxHpAt,
   getBuildingRegenAt,
@@ -86,6 +88,7 @@ import {
   hasNestKinPact,
   isDetectorUnit,
   isGoblinEnterpriseRace,
+  isHighAltitudeAirship,
   isUnownedBuilding,
   type GameState,
   type GameUnit,
@@ -107,6 +110,8 @@ interface InspectInfoCardProps {
   readonly onPromoteUnit?: (unitId: string) => void;
   readonly onSetCaravanRoute?: (unitId: string, toCastle: OffsetCoord) => void;
   readonly onClearCaravanRoute?: (unitId: string) => void;
+  readonly onAssignCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
+  readonly onUnloadCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
   readonly onClose: () => void;
 }
 
@@ -155,6 +160,8 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onPromoteUnit,
   onSetCaravanRoute,
   onClearCaravanRoute,
+  onAssignCaravanEscort,
+  onUnloadCaravanEscort,
   onClose,
 }) => {
   const activeFaction = state.activeFaction;
@@ -515,8 +522,26 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               </span>
             )}
             {unit.isCaravan && (
-              <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-200 border border-orange-500/30 text-[10px] font-mono">
-                🐪 已跑商 {unit.caravanTradesCompleted ?? 0} 趟
+              <>
+                <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-200 border border-orange-500/30 text-[10px] font-mono">
+                  🐪 已跑商 {unit.caravanTradesCompleted ?? 0} 趟
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/35 text-[10px] font-mono">
+                  🛡️ 隨扈 {unit.escorts?.length ?? 0}/{MAX_CARAVAN_ESCORTS}
+                </span>
+              </>
+            )}
+            {unit.highAltitudeCapable && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                  isHighAltitudeAirship(unit)
+                    ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50'
+                    : 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                }`}
+              >
+                {isHighAltitudeAirship(unit)
+                  ? '☁️ 高空飛行（僅飛行可攻）'
+                  : '🛬 低空（地面可攻·下回合升空）'}
               </span>
             )}
           </div>
@@ -726,6 +751,64 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   >
                     ⬆️ 兵種升級（{promoCost}G）
                   </button>
+                </div>
+              );
+            })()}
+
+          {/* Caravan Escort Controls (Assign adjacent <= 1 hex / Unload to adjacent empty hex) */}
+          {isOwn &&
+            unit.isCaravan &&
+            !isAiTurn &&
+            state.winner === null &&
+            (onAssignCaravanEscort || onUnloadCaravanEscort) && (() => {
+              const escorts = unit.escorts ?? [];
+              const assignable = state.units.filter(
+                (u) => canAssignCaravanEscort(state, unit.id, u.id).ok,
+              );
+              return (
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-sky-300">
+                      🛡️ 商隊隨扈 {escorts.length}/{MAX_CARAVAN_ESCORTS}（指派釋放人口 · 遇襲協防／陣亡疏散）
+                    </span>
+                  </div>
+                  {escorts.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {escorts.map((esc) => (
+                        <span
+                          key={esc.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-sky-500/35 text-[10px] text-slate-200"
+                        >
+                          <span>
+                            {esc.name} Lv{esc.level} ({esc.hp}/{esc.maxHp})
+                          </span>
+                          {onUnloadCaravanEscort && (
+                            <button
+                              type="button"
+                              onClick={() => onUnloadCaravanEscort(unit.id, esc.id)}
+                              className="px-1.5 py-0.2 rounded bg-sky-500/25 hover:bg-sky-500/40 text-sky-200 font-bold"
+                            >
+                              ↓ 卸載
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {onAssignCaravanEscort && assignable.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {assignable.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => onAssignCaravanEscort(unit.id, cand.id)}
+                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-500/40 text-[10px] font-semibold transition-colors"
+                        >
+                          ＋ 指派隨扈：{cand.name} Lv{cand.level}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })()}

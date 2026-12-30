@@ -1,13 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { chooseBestUnitAction, runAiTurn, stepAiRecruit } from '../../src/core/ai';
+import {
+  AI_DIFFICULTY_WEIGHTS,
+  chooseBestUnitAction,
+  runAiTurn,
+  stepAiDiplomacyAndEconomy,
+  stepAiRecruit,
+  stepAiUnit,
+} from '../../src/core/ai';
 import { hexKey } from '../../src/core/hex';
 import { createMapFromAscii } from '../../src/core/map';
 import { createFixedRng } from '../../src/core/rng';
 import {
   DEFAULT_FACTION_MATCHUP,
+  ENVOY_TEMPLATE_ID,
   buildDefaultCastleOwners,
+  buildInitialBuildingHp,
   createGameUnit,
   createGoldMap,
+  hasNonAggressionTreaty,
+  type AiDifficulty,
   type GameState,
 } from '../../src/core/state';
 import { parseWmlUnits } from '../../src/core/wml';
@@ -275,6 +286,456 @@ describe('Scoring AI decision making', () => {
       },
     });
     expect(chooseBestUnitAction(ceasefire, 's4')?.kind).not.toBe('move_and_attack');
+  });
+
+  it('deprioritizes rushing shared hybrid heroes in early turns (turn <= 4) so AI recruits core units first', () => {
+    const map = createMapFromAscii([
+      'CGGGG',
+      'GGGGG',
+      'GGGGC',
+    ]);
+    const state = makeAiState({
+      map,
+      turn: 1,
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      castleOwners: { '0,0': 'player', '4,2': 'enemy' },
+      gold: createGoldMap({ player: 100, enemy: 100 }),
+      units: [
+        createGameUnit('p1', 'warrior', 'player', { col: 1, row: 0 }, { race: 'human' }),
+        createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 2 }, { race: 'orc' }),
+      ],
+    });
+    const rec = stepAiRecruit(state);
+    expect(rec.action?.kind).toBe('recruit');
+    if (rec.action?.kind === 'recruit') {
+      expect(rec.action.templateId).not.toBe('hero-hybrid-rexxar');
+      expect(rec.action.templateId).not.toBe('hero-hybrid-garona');
+    }
+  });
+
+  it('never targets friendly/neutral envoys in AI decisions while hostile AI still targets visible envoys', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const envoy = {
+      ...createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 2, row: 0 }, {
+        race: 'human',
+        alignment: 'lawful',
+      }),
+      isEnvoy: true,
+      stealth: false,
+    };
+    const neutralAi = createGameUnit('s3', 'warrior', 'side3', { col: 1, row: 0 }, { race: 'pandaren' });
+    const hostileAi = createGameUnit('e1', 'warrior', 'enemy', { col: 3, row: 0 }, { race: 'orc' });
+
+    const neutralState = makeAiState({
+      map,
+      activeSides: ['player', 'enemy', 'side3'],
+      activeFaction: 'side3',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'pandaren' },
+      units: [envoy, neutralAi, hostileAi],
+    });
+    expect(chooseBestUnitAction(neutralState, 's3')?.kind).not.toBe('move_and_attack');
+
+    const hostileState = makeAiState({
+      map,
+      activeSides: ['player', 'enemy', 'side3'],
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'pandaren' },
+      units: [envoy, neutralAi, hostileAi],
+    });
+    const hostileAction = chooseBestUnitAction(hostileState, 'e1');
+    expect(hostileAction?.kind).toBe('move_and_attack');
+    if (hostileAction?.kind === 'move_and_attack') {
+      expect(hostileAction.targetId).toBe('p-envoy');
+    }
+  });
+
+  it('prevents friendly/neutral/treaty AI from attacking allied units (including hired mercenaries) or sieging allied castles/villages', () => {
+    const map = createMapFromAscii([
+      'CGVGGG',
+      'GGGGGG',
+      'GGCGGE',
+    ].map((r) => r.replace('E', 'C')));
+    // Player = human (Alliance), Side3 = night-elf (Alliance, friendly +50), Enemy = orc (Hostile -60)
+    // Player owns castle (0,0), village (2,0), and has a hired mercenary with race='creep' at (1,0)
+    const pMerc = createGameUnit('p-merc', 'merc-centaur-raider', 'player', { col: 1, row: 0 }, { race: 'creep' });
+    const allyAi = createGameUnit('s3-1', 'warrior', 'side3', { col: 1, row: 1 }, { race: 'night-elf' });
+    const allyAiMerc = createGameUnit('s3-merc', 'merc-centaur-raider', 'side3', { col: 2, row: 1 }, { race: 'creep' });
+    const hostileOrc = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 2 }, { race: 'orc' });
+
+    const state = makeAiState({
+      map,
+      activeSides: ['player', 'enemy', 'side3'],
+      activeFaction: 'side3',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc', side3: 'night-elf' },
+      castleOwners: { '0,0': 'player', '2,2': 'side3', '5,2': 'enemy' },
+      villageOwners: { '2,0': 'player' },
+      buildingHp: buildInitialBuildingHp(map),
+      units: [pMerc, allyAi, allyAiMerc, hostileOrc],
+    });
+
+    // Neither night-elf warrior nor night-elf's hired mercenary should attack player's mercenary or siege player's castle/village!
+    const act1 = chooseBestUnitAction(state, 's3-1');
+    expect(act1?.kind).not.toBe('move_and_siege');
+    if (act1?.kind === 'move_and_attack') {
+      expect(act1.targetId).not.toBe('p-merc');
+    }
+    const actMerc = chooseBestUnitAction(state, 's3-merc');
+    expect(actMerc?.kind).not.toBe('move_and_siege');
+    if (actMerc?.kind === 'move_and_attack') {
+      expect(actMerc.targetId).not.toBe('p-merc');
+    }
+
+    // Even when orc is hostile to player, signing a non-aggression treaty blocks orc from sieging player's castle/village or attacking player,
+    // while orc STILL legally sieges hostile side3's castle (2,2)
+    const orcNextToPlayer: GameState = {
+      ...state,
+      activeFaction: 'enemy',
+      treaties: [{ id: 'nap-1', type: 'non_aggression', sideA: 'player', sideB: 'enemy', signedTurn: 1 }],
+      units: [
+        pMerc,
+        createGameUnit('e-adj', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc' }),
+        createGameUnit('s3-far', 'warrior', 'side3', { col: 5, row: 1 }, { race: 'night-elf' }),
+      ],
+    };
+    const orcWithTreatyAct = chooseBestUnitAction(orcNextToPlayer, 'e-adj');
+    expect(orcWithTreatyAct?.kind).toBe('move_and_siege');
+    if (orcWithTreatyAct?.kind === 'move_and_siege') {
+      // Must target hostile side3 castle (2,2), never treaty-partner player's castle (0,0) or village (2,0)
+      expect(orcWithTreatyAct.targetCoord).toEqual({ col: 2, row: 2 });
+    }
+
+    // With treaty signed with BOTH player and side3 (or only player buildings reachable), orc must not siege player or attack pMerc
+    const orcAllTreaty: GameState = {
+      ...orcNextToPlayer,
+      treaties: [
+        { id: 'nap-1', type: 'non_aggression', sideA: 'player', sideB: 'enemy', signedTurn: 1 },
+        { id: 'nap-2', type: 'mutual_defense', sideA: 'side3', sideB: 'enemy', signedTurn: 1 },
+      ],
+    };
+    const orcAllTreatyAct = chooseBestUnitAction(orcAllTreaty, 'e-adj');
+    expect(orcAllTreatyAct?.kind).not.toBe('move_and_siege');
+    expect(orcAllTreatyAct?.kind).not.toBe('move_and_attack');
+  });
+
+  it('tunes pure tactical weights across casual / normal / hard without breaking hero quota or envoy/treaty protection', () => {
+    // Hard prioritizes high-threat & wild-nest targets more aggressively than casual
+    expect(AI_DIFFICULTY_WEIGHTS.hard.killFocusWeight).toBeGreaterThan(
+      AI_DIFFICULTY_WEIGHTS.normal.killFocusWeight,
+    );
+    expect(AI_DIFFICULTY_WEIGHTS.normal.killFocusWeight).toBeGreaterThan(
+      AI_DIFFICULTY_WEIGHTS.casual.killFocusWeight,
+    );
+    expect(AI_DIFFICULTY_WEIGHTS.hard.nestClearBonus).toBeGreaterThan(
+      AI_DIFFICULTY_WEIGHTS.casual.nestClearBonus,
+    );
+
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const aiAttacker = createGameUnit('e1', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc' });
+    const wildBoss = createGameUnit('w-boss', 'gnoll-warlord', 'creep', { col: 2, row: 1 }, {
+      race: 'creep',
+      nestId: 'nest-1',
+      isElite: true,
+    });
+    // Against a full-HP Lv2 elite boss, cautious casual AI holds back while hard AI commits to clearing the nest
+    const casualVsBoss = chooseBestUnitAction(
+      makeAiState({ map, aiDifficulty: 'casual', units: [aiAttacker, wildBoss] }),
+      'e1',
+    );
+    const hardVsBoss = chooseBestUnitAction(
+      makeAiState({ map, aiDifficulty: 'hard', units: [aiAttacker, wildBoss] }),
+      'e1',
+    );
+    expect(hardVsBoss?.kind).toBe('move_and_attack');
+    expect(hardVsBoss!.score).toBeGreaterThan(casualVsBoss!.score);
+
+    // Against a wounded wild patrol unit, both attack and hard gives a markedly higher focus-fire + nest-clear score
+    const woundedPatrol = createGameUnit('w-patrol', 'gnoll-raider', 'creep', { col: 2, row: 1 }, {
+      race: 'creep',
+      nestId: 'nest-1',
+      hp: 12,
+    });
+    const casualAct = chooseBestUnitAction(
+      makeAiState({ map, aiDifficulty: 'casual', units: [aiAttacker, woundedPatrol] }),
+      'e1',
+    );
+    const hardAct = chooseBestUnitAction(
+      makeAiState({ map, aiDifficulty: 'hard', units: [aiAttacker, woundedPatrol] }),
+      'e1',
+    );
+    expect(casualAct?.kind).toBe('move_and_attack');
+    expect(hardAct?.kind).toBe('move_and_attack');
+    expect(hardAct!.score).toBeGreaterThan(casualAct!.score);
+
+    // Even on hard difficulty, AI still obeys 3-track hero quota and never attacks friendly envoys or treaty partners
+    const castleMap = createMapFromAscii([
+      'CGGGGG',
+      'GGGGGG',
+      'GGGGGC',
+    ]);
+    const alreadyHasExtraHero = createGameUnit('e-h1', 'hero-hybrid-rexxar', 'enemy', { col: 0, row: 1 }, {
+      race: 'orc',
+      isHero: true,
+      isHybridHero: true,
+    });
+    const alreadyHasRacialHero1 = createGameUnit('e-rh1', 'hero-orc', 'enemy', { col: 1, row: 0 }, {
+      race: 'orc',
+      isHero: true,
+    });
+    const alreadyHasRacialHero2 = createGameUnit('e-rh2', 'hero-orc-grommash', 'enemy', { col: 1, row: 1 }, {
+      race: 'orc',
+      isHero: true,
+    });
+    const quotaState = makeAiState({
+      map: castleMap,
+      aiDifficulty: 'hard',
+      turn: 6,
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+      castleOwners: { '0,0': 'enemy', '5,2': 'player' },
+      gold: createGoldMap({ enemy: 200, player: 100 }),
+      units: [
+        alreadyHasExtraHero,
+        alreadyHasRacialHero1,
+        alreadyHasRacialHero2,
+        createGameUnit('p1', 'warrior', 'player', { col: 5, row: 2 }, { race: 'human' }),
+      ],
+    });
+    const recruitStep = stepAiRecruit(quotaState);
+    expect(recruitStep.action?.kind).toBe('recruit');
+    if (recruitStep.action?.kind === 'recruit') {
+      // Must NOT recruit another hero once racial & extra hero quotas are filled
+      expect(recruitStep.action.templateId.startsWith('hero-')).toBe(false);
+    }
+
+    const friendlyEnvoyState = makeAiState({
+      map: castleMap,
+      aiDifficulty: 'hard',
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'night-elf' },
+      castleOwners: { '0,0': 'enemy', '5,2': 'player' },
+      units: [
+        createGameUnit('e-w', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'night-elf' }),
+        createGameUnit('p-envoy', ENVOY_TEMPLATE_ID, 'player', { col: 2, row: 1 }, {
+          race: 'human',
+          isEnvoy: true,
+          stealth: true,
+          revealedToSides: ['enemy'],
+        }),
+      ],
+    });
+    const hardVsFriendlyEnvoy = chooseBestUnitAction(friendlyEnvoyState, 'e-w');
+    expect(hardVsFriendlyEnvoy?.kind).not.toBe('move_and_attack');
+  });
+
+  it('executes caravan trade, diplomatic treaties, and prisoner rescue/exchange for both normal and hard AI', () => {
+    const difficulties: readonly AiDifficulty[] = ['normal', 'hard'];
+
+    for (const diff of difficulties) {
+      // 1. Caravan trade: caravan moves toward friendly castle >= 3 hexes from origin and completes tradeWithCastle
+      const tradeMap = createMapFromAscii([
+        'CGGGGC',
+        'GGGGGG',
+      ]);
+      const caravan = createGameUnit('e-caravan', 'kodo-caravan', 'enemy', { col: 3, row: 0 }, {
+        race: 'goblin',
+        isCaravan: true,
+        caravanOrigin: { col: 0, row: 0 },
+      });
+      const tradeState = makeAiState({
+        map: tradeMap,
+        aiDifficulty: diff,
+        turn: 2,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'goblin' },
+        castleOwners: { '0,0': 'enemy', '5,0': 'player' },
+        gold: createGoldMap({ enemy: 30, player: 30 }),
+        units: [
+          caravan,
+          createGameUnit('p-guard', 'warrior', 'player', { col: 5, row: 1 }, { race: 'human' }),
+        ],
+      });
+      const afterTrade = stepAiUnit(tradeState, 'e-caravan');
+      expect(afterTrade.state.gold.enemy).toBeGreaterThan(30);
+
+      // 2. Diplomacy: friendly gnome AI recruits an envoy and signs non-aggression treaty with dwarf (+50 friendliness)
+      const dipMap = createMapFromAscii([
+        'CGGGC',
+        'GGGGG',
+      ]);
+      const dipState = makeAiState({
+        map: dipMap,
+        aiDifficulty: diff,
+        turn: 1,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dwarf', enemy: 'gnome' },
+        castleOwners: { '0,0': 'enemy', '4,0': 'player' },
+        gold: createGoldMap({ enemy: 80, player: 80 }),
+        units: [
+          createGameUnit('e-lord', 'warrior', 'enemy', { col: 0, row: 1 }, { race: 'gnome' }),
+          createGameUnit('p-lord', 'warrior', 'player', { col: 4, row: 1 }, { race: 'dwarf' }),
+        ],
+      });
+      const afterDipPrep = stepAiDiplomacyAndEconomy(dipState);
+      const spawnedEnvoy = afterDipPrep.units.find(
+        (u) => u.faction === 'enemy' && u.isEnvoy,
+      );
+      expect(spawnedEnvoy).toBeDefined();
+      const afterEnvoyAct = stepAiUnit(afterDipPrep, spawnedEnvoy!.id);
+      expect(hasNonAggressionTreaty(afterEnvoyAct.state, 'enemy', 'player')).toBe(true);
+
+      // 3. Prisoners: AI dispatches a ransom envoy for its captured unit, moves adjacent to captor castle, and completes rescue
+      const prisonerState = makeAiState({
+        map: dipMap,
+        aiDifficulty: diff,
+        turn: 2,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        castleOwners: { '0,0': 'enemy', '4,0': 'player' },
+        gold: createGoldMap({ enemy: 100, player: 50 }),
+        prisoners: [
+          {
+            id: 'pris-1',
+            originalSide: 'enemy',
+            captorSide: 'player',
+            capturedTurn: 1,
+            ransomCost: 20,
+            unitSnapshot: {
+              templateId: 'warrior',
+              name: '被俘獸人戰士',
+              race: 'orc',
+              level: 2,
+              xp: 0,
+              maxXp: 35,
+              maxHp: 40,
+              maxMoves: 5,
+              alignment: 'chaotic',
+              weapons: [
+                { id: 'axe', name: '戰斧', range: 'melee', type: 'blade', damage: 8, strikes: 3 },
+              ],
+            },
+          },
+        ],
+        units: [
+          createGameUnit('e-lord', 'warrior', 'enemy', { col: 0, row: 1 }, { race: 'orc' }),
+          createGameUnit('p-lord', 'warrior', 'player', { col: 4, row: 1 }, { race: 'human' }),
+        ],
+      });
+      const afterPrisonerDispatch = stepAiDiplomacyAndEconomy(prisonerState);
+      const ransomEnvoy = afterPrisonerDispatch.units.find(
+        (u) => u.faction === 'enemy' && u.isEnvoy && u.envoyMission?.type === 'ransom',
+      );
+      expect(ransomEnvoy).toBeDefined();
+      const afterEnvoyMove = stepAiUnit(afterPrisonerDispatch, ransomEnvoy!.id);
+      // Envoy moves within 1 hex of player's castle (4,0) and immediately completes ransom, restoring the prisoner!
+      expect(afterEnvoyMove.state.prisoners?.length ?? 0).toBe(0);
+      expect(
+        afterEnvoyMove.state.units.some(
+          (u) => u.faction === 'enemy' && u.name === '被俘獸人戰士',
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('skips high-altitude trade airships for ground AI attackers, targets them at low altitude, and assigns caravan escorts when guards are plentiful', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    const groundOrc = createGameUnit('e1', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc' });
+    const highAirship = createGameUnit('p-ship', 'trade-airship', 'player', { col: 2, row: 1 }, {
+      race: 'goblin',
+      flying: true,
+      highAltitudeCapable: true,
+      isLowAltitude: false,
+    });
+    const highState = makeAiState({
+      map,
+      aiDifficulty: 'hard',
+      units: [groundOrc, highAirship],
+    });
+    expect(chooseBestUnitAction(highState, 'e1')?.kind).not.toBe('move_and_attack');
+
+    const lowState = makeAiState({
+      map,
+      aiDifficulty: 'hard',
+      units: [groundOrc, { ...highAirship, isLowAltitude: true }],
+    });
+    const lowAct = chooseBestUnitAction(lowState, 'e1');
+    expect(lowAct?.kind).toBe('move_and_attack');
+    if (lowAct?.kind === 'move_and_attack') {
+      expect(lowAct.targetId).toBe('p-ship');
+    }
+
+    // AI caravan assigns an adjacent guard as escort when AI has >= 3 combat units
+    const escortState = makeAiState({
+      map,
+      aiDifficulty: 'normal',
+      activeFaction: 'enemy',
+      units: [
+        createGameUnit('e-car', 'kodo-caravan', 'enemy', { col: 1, row: 1 }, { race: 'goblin' }),
+        createGameUnit('e-g1', 'warrior', 'enemy', { col: 2, row: 1 }, { race: 'orc' }),
+        createGameUnit('e-g2', 'warrior', 'enemy', { col: 4, row: 1 }, { race: 'orc' }),
+        createGameUnit('e-g3', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' }),
+      ],
+    });
+    const afterEscort = stepAiDiplomacyAndEconomy(escortState);
+    expect(afterEscort.units.find((u) => u.id === 'e-car')?.escorts?.length).toBe(1);
+  });
+
+  it('forms a global AI dragon-bloodline alliance and prioritizes attacking Dragon Riders even across treaties once feud is triggered', () => {
+    const map = createMapFromAscii([
+      'GGGGGG',
+      'GGGGGG',
+      'GGGGGG',
+    ]);
+    // Side3 (enemy, dragonkin AI) has a non-aggression treaty with player (human with Dragon Rider),
+    // AND is adjacent to another faction's dragonkin unit (side3 -> enemy dragonkin).
+    // Once dragonRiderFeudTriggered is active:
+    // 1) AI dragonkin does NOT attack another dragon-bloodline unit (global AI dragon alliance)
+    // 2) AI dragonkin overrides treaty and prioritizes attacking the Dragon Rider!
+    const aiDragon = createGameUnit('e-dk', 'dragonkin-vanguard', 'enemy', { col: 2, row: 1 }, { race: 'dragonkin' });
+    const otherDragon = createGameUnit('s3-dk', 'dragonkin-vanguard', 'side3', { col: 3, row: 1 }, { race: 'dragonkin' });
+    const dragonRider = createGameUnit('p-dr', 'dragon-rider', 'player', { col: 1, row: 1 }, { race: 'human', flying: true });
+
+    const feudState = makeAiState({
+      map,
+      dragonRiderFeudTriggered: true,
+      activeSides: ['player', 'enemy', 'side3'],
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'dragonkin', side3: 'dragonkin' },
+      treaties: [{ id: 'nap-1', type: 'non_aggression', sideA: 'player', sideB: 'enemy', signedTurn: 1 }],
+      units: [aiDragon, otherDragon, dragonRider],
+    });
+    const act = chooseBestUnitAction(feudState, 'e-dk');
+    expect(act?.kind).toBe('move_and_attack');
+    if (act?.kind === 'move_and_attack') {
+      expect(act.targetId).toBe('p-dr');
+    }
+
+    // Even when ONLY another dragon-bloodline unit is present (and no Dragon Rider alive anymore),
+    // permanent feud lock keeps AI dragon-bloodline units allied (never attacking each other)
+    const alliedOnlyState = makeAiState({
+      map,
+      dragonRiderFeudTriggered: true,
+      activeSides: ['enemy', 'side3'],
+      activeFaction: 'enemy',
+      factions: { ...DEFAULT_FACTION_MATCHUP, enemy: 'dragonkin', side3: 'orc' },
+      units: [
+        aiDragon,
+        createGameUnit('s3-whelp', 'whelp-red', 'side3', { col: 3, row: 1 }, { race: 'creep', isRaidAlly: true }),
+      ],
+    });
+    const alliedAct = chooseBestUnitAction(alliedOnlyState, 'e-dk');
+    expect(alliedAct?.kind).not.toBe('move_and_attack');
   });
 });
 

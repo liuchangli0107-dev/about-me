@@ -738,8 +738,9 @@
     "race": "goblin",
     "unique": true,
     "isCaravan": true,
-    "specialSummary": "哥布林雙企業（部落污水企業／中立熱砂企業）特有貿易商隊（免維持費）：可穿梭主城之間進行貿易賺取大量金幣（哥布林企業額外 +20%）並提升跨勢力友好度 +15（須友好 ≥ 0；< 0 可付費協調）；具游擊能力方便穿梭戰線",
+    "specialSummary": "哥布林雙企業（部落污水企業／中立熱砂企業）特有貿易商隊（免維持費）：可穿梭主城、中立傭兵營與智慧種族巢穴之間進行貿易（哥布林企業額外 +20%），可編制最多 3 名隨扈；Lv5 可轉職【貿易飛艇】跨越山河並具高空飛行狀態",
     "abilities": ["skirmisher"],
+    "advancesTo": ["trade-airship"],
     "level": 1,
     "cost": 16,
     "alignment": "neutral",
@@ -750,6 +751,79 @@
       { "id": "caravan-blunderbuss", "name": "護衛火槍", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
     ],
     "resistances": { "blade": 10, "pierce": 10, "impact": 15 }
+  },
+  "human-wagon-caravan": {
+    "typeId": "human-wagon-caravan",
+    "name": "人類馬車商隊",
+    "race": "human",
+    "isCaravan": true,
+    "caravanTradeMultiplier": 0.7,
+    "specialSummary": "聯盟暴風城商務馬車（運量為科多獸商隊 70%）：可與友善主城、中立傭兵營與智慧種族巢穴貿易，不可攻城並可編制最多 3 名隨扈護航；具游擊能力",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 14,
+    "alignment": "lawful",
+    "maxHp": 34,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "wagon-ram", "name": "車輪衝撞", "damage": 4, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "guard-crossbow", "name": "護衛輕弩", "damage": 4, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 10, "pierce": 10, "impact": 0 }
+  },
+  "death-knight": {
+    "typeId": "death-knight",
+    "name": "死亡騎士",
+    "race": "undead",
+    "specialSummary": "不死族高機動符文近戰（MP 6 · 非英雄不佔英雄配額）：符文符能攻防兼備（攻+15% / 防-15%），近戰符文劍擊吸血續航、寒冰觸碰緩速；Lv5 可轉職【鮮血死亡騎士（坦克減傷）】或【冰霜死亡騎士（高傷輸出）】",
+    "abilities": ["runic-power"],
+    "advancesTo": ["blood-death-knight", "frost-death-knight"],
+    "level": 1,
+    "cost": 20,
+    "alignment": "chaotic",
+    "maxHp": 42,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "runeblade-strike", "name": "符文打擊", "damage": 7, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "icy-touch", "name": "冰結之觸", "damage": 6, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 10, "cold": 25 }
+  },
+  "human-cavalry": {
+    "typeId": "human-cavalry",
+    "name": "人類騎兵",
+    "race": "human",
+    "specialSummary": "暴風城高機動衝鋒近戰（MP 7 · 非英雄不佔英雄配額）：具游擊突襲能力，擅長騎槍衝鋒；Lv5 可轉職【龍騎兵】（將永久觸發全圖龍族世仇與 AI 龍族聯軍）",
+    "abilities": ["skirmisher"],
+    "advancesTo": ["dragon-rider"],
+    "level": 1,
+    "cost": 19,
+    "alignment": "lawful",
+    "maxHp": 38,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "cavalry-lance", "name": "衝鋒騎槍", "damage": 8, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "horseman-sword", "name": "騎士長劍", "damage": 7, "strikes": 3, "range": "melee", "type": "blade" }
+    ],
+    "resistances": { "blade": 15, "pierce": -10, "impact": 15 }
+  },
+  "orc-wolf-rider": {
+    "typeId": "orc-wolf-rider",
+    "name": "獸人狼騎兵",
+    "race": "orc",
+    "specialSummary": "奧格瑪高機動近戰騎兵（MP 7 · 非英雄不佔英雄配額）：游擊突襲並配網索緩速；Lv5 可轉職【科多獸騎兵】（重裝戰獸騎兵，與科多獸商隊區隔）",
+    "abilities": ["skirmisher"],
+    "advancesTo": ["orc-kodo-rider"],
+    "level": 1,
+    "cost": 18,
+    "alignment": "chaotic",
+    "maxHp": 36,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "wolf-fang-blade", "name": "狼牙彎刀", "damage": 7, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "wolf-snare", "name": "束縛誘網", "damage": 5, "strikes": 2, "range": "ranged", "type": "impact", "specials": ["slow"] }
+    ],
+    "resistances": { "blade": 10, "pierce": 0, "impact": 10 }
   },
   "envoy": {
     "typeId": "envoy",

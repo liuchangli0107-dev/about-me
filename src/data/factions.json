@@ -275,7 +275,7 @@
       "raceId": "human",
       "alignment": "lawful",
       "description": "聯盟核心主力，守序陣營白天 +25%，擅長城堡村莊防守，集結聖騎士、法師、牧師與術士的均衡戰力。",
-      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "mage", "warlock"],
+      "recruitIds": ["warrior", "paladin", "human-cavalry", "hunter", "rogue", "priest", "mage", "warlock", "human-wagon-caravan"],
       "starterIds": ["warrior", "hunter", "paladin"],
       "heroId": "hero-human",
       "heroIds": ["hero-human", "hero-human-antonidas"]
@@ -371,7 +371,7 @@
       "raceId": "orc",
       "alignment": "chaotic",
       "description": "部落鐵血前鋒，混亂陣營黑夜爆發 +25%，丘陵機動靈活，融合薩滿群補、術士吸血與狂戰突擊。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock"],
+      "recruitIds": ["warrior", "orc-wolf-rider", "hunter", "rogue", "priest", "shaman", "mage", "warlock"],
       "starterIds": ["warrior", "hunter", "shaman"],
       "heroId": "hero-orc",
       "heroIds": ["hero-orc", "hero-orc-grommash"]
@@ -395,7 +395,7 @@
       "raceId": "undead",
       "alignment": "chaotic",
       "description": "部落暗影軍團，混亂黑夜 +25%，擅長涉水與林地埋伏，以術士吸血、盜賊劇毒與冰法緩速消耗敵軍。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "recruitIds": ["warrior", "death-knight", "hunter", "rogue", "priest", "mage", "warlock"],
       "starterIds": ["warrior", "rogue", "warlock"],
       "heroId": "hero-undead",
       "heroIds": ["hero-undead", "hero-undead-putress"]

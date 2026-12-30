@@ -15,10 +15,13 @@ import {
   TIME_OF_DAY_ORDER,
   UNIT_ABILITY_LABELS,
   WEAPON_SPECIAL_LABELS,
+  calculateEffectiveHitChance,
   calculateModifiedDamage,
   getHybridAffinityBonus,
   getLeadershipBonus,
   getMercenaryHatredCombatBonus,
+  getRunicDefenseBonus,
+  getRunicOffenseBonus,
   getSwarmBonus,
   hasWeaponSpecial,
   resolveCombat,
@@ -150,9 +153,16 @@ export interface GameUnit extends CombatUnit {
   readonly caravanOrigin?: OffsetCoord;
   readonly caravanTradesCompleted?: number;
   readonly caravanRoute?: CaravanTradeRoute;
+  /** 商隊隨扈單位快照（上限 3 名，指派後釋放人口，戰鬥時參戰、商隊陣亡時優先疏散至鄰近空地） */
+  readonly escorts?: readonly GameUnit[];
+  /** 商隊貿易運量倍率（預設 1.0；人類馬車 0.7、貿易飛艇 1.25） */
+  readonly caravanTradeMultiplier?: number;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
+  /** 是否具備高空／低空飛行切換能力（如貿易飛艇：預設高空僅飛行單位可攻，主動攻擊切換低空至下次行動升空） */
+  readonly highAltitudeCapable?: boolean;
+  readonly isLowAltitude?: boolean;
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
@@ -239,6 +249,8 @@ export interface FallenUnitRecord {
   readonly unique?: boolean;
   readonly turnFallen: number;
   readonly killerName: string;
+  /** 可選：完整單位快照，供滿級（Lv5）初始主堡復活一般陣亡單位時還原等級與技能 */
+  readonly unitSnapshot?: GameUnit;
 }
 
 export interface FallenHeroRecord {
@@ -267,10 +279,12 @@ export interface UnitTemplate {
   readonly affinityRaces?: readonly RaceId[];
   readonly isMercenary?: boolean;
   readonly isCaravan?: boolean;
+  readonly caravanTradeMultiplier?: number;
   readonly isEnvoy?: boolean;
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
+  readonly highAltitudeCapable?: boolean;
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -446,10 +460,30 @@ export interface AdvanceUnitOptions {
   readonly autoResolveAwakening?: boolean;
 }
 
+export type AiDifficulty = 'casual' | 'normal' | 'hard';
+
+export const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'normal';
+
+export const AI_DIFFICULTY_LABELS: Readonly<Record<AiDifficulty, string>> = {
+  casual: '休閒',
+  normal: '標準',
+  hard: '困難',
+};
+
+export function getAiDifficulty(
+  state: Pick<GameState, 'aiDifficulty'>,
+): AiDifficulty {
+  if (state.aiDifficulty === 'casual' || state.aiDifficulty === 'hard') {
+    return state.aiDifficulty;
+  }
+  return DEFAULT_AI_DIFFICULTY;
+}
+
 export interface GameState {
   readonly map: GameMap;
   readonly mapId?: MapPresetId;
   readonly customMapName?: string;
+  readonly aiDifficulty?: AiDifficulty;
   readonly fogOfWar?: boolean;
   readonly exploredHexes?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly activeSides?: readonly PlayableFactionId[];
@@ -474,6 +508,8 @@ export interface GameState {
   readonly mercTreaties?: readonly MercenaryTreaty[];
   readonly buildingHp?: Readonly<Record<string, number>>;
   readonly castleLevels?: Readonly<Record<string, number>>;
+  /** 各參戰勢力開局時的初始主堡座標（用於判定滿級 Lv5 開放復活一般陣亡單位） */
+  readonly startingKeepCoords?: Readonly<Partial<Record<PlayableFactionId, OffsetCoord>>>;
   readonly lairTerritories?: Readonly<Record<string, number>>;
   readonly lairSpecies?: Readonly<Record<string, LairSpeciesId>>;
   readonly nests?: readonly WildNest[];
@@ -483,6 +519,8 @@ export interface GameState {
   readonly nestPacts?: Readonly<Record<string, Readonly<Record<string, NestPactRecord>>>>;
   readonly nestPactCooldownUntil?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly hoggerSpawned?: boolean;
+  /** 一旦任一單位晉升或生成為龍騎兵（dragon-rider）即永久為 true，即使龍騎兵全滅也不解除 */
+  readonly dragonRiderFeudTriggered?: boolean;
   readonly racialHatred?: RacialHatredMap;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
@@ -1958,7 +1996,7 @@ export function getStartingLordClassCandidates(
     if (id === ENVOY_TEMPLATE_ID || id === 'kodo-caravan') return false;
     const tpl = UNIT_TEMPLATES[id];
     if (!tpl) return false;
-    return !tpl.isHero && !tpl.isHybridHero && !tpl.isEnvoy;
+    return !tpl.isHero && !tpl.isHybridHero && !tpl.isEnvoy && !tpl.isCaravan;
   });
 }
 
@@ -2169,6 +2207,115 @@ export function hasNonAggressionTreaty(
       (t.type === 'non_aggression' || t.type === 'mutual_defense') &&
       treatyMatchesPair(t, sideA, sideB),
   );
+}
+
+/**
+ * 統一判定攻擊方勢力是否對目標勢力處於「可主動敵對攻擊／攻城」狀態（以勢力主種族與雙邊條約為準，避免傭兵／混血／招降單位的單兵 race 誤判友軍）：
+ * - 同勢力、互不侵犯／安保條約、或雙方勢力友好度 >= 0（中立／友好／同盟）皆回傳 false。
+ * - 僅友好度 < 0 且無免戰條約之敵對勢力回傳 true。
+ */
+export function canHostileAttackFaction(
+  state: GameState,
+  attackerFaction: FactionId,
+  targetFaction: FactionId,
+): boolean {
+  if (attackerFaction === targetFaction) return false;
+  if (attackerFaction === 'creep' || targetFaction === 'creep') return true;
+  if (hasNonAggressionTreaty(state, attackerFaction, targetFaction)) {
+    return false;
+  }
+  const attackerRace = FACTION_PRESETS[state.factions[attackerFaction]]?.raceId;
+  const targetRace = FACTION_PRESETS[state.factions[targetFaction]]?.raceId;
+  if (!attackerRace || !targetRace) return false;
+  return getRacialFriendliness(attackerRace, targetRace, state.racialHatred) < 0;
+}
+
+/**
+ * 統一判定指定野怪巢穴（含獸潮波次）是否可對目標勢力發動攻擊或作為推進目標：
+ * - 已締結單巢契約（nestPacts）或動態巢穴本巢友好度 >= 60 時回傳 false。
+ */
+export function canNestAttackFaction(
+  state: GameState,
+  nestId: string,
+  targetFaction: FactionId,
+): boolean {
+  if (targetFaction === 'creep') return false;
+  if (hasNestKinPact(state, nestId, targetFaction)) {
+    return false;
+  }
+  const nestObj = state.nests?.find((n) => n.id === nestId);
+  if (
+    nestObj?.nestKind !== 'raid' &&
+    getNestKinAffinity(state, targetFaction, nestId) >= KIN_AFFINITY_PEACE_THRESHOLD
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 判斷外交使者（isEnvoy）是否受外交保護而不可被指定攻擊方攻擊：
+ * - 同一勢力、已簽互不侵犯／互相安保條約
+ * - 攻擊方為一般勢力且與使者種族為「中立（0）或友好／同盟（> 0）」（僅交戰／敵對 < 0 可攻擊使者）
+ * - 攻擊方為中立傭兵營守衛且簽有傭兵條約或友好度 >= 50（仇恨 < 50）
+ * - 攻擊方為動態野怪巢穴成員且與使者勢力簽有單巢契約或本巢友好度達免戰門檻（>= 60）
+ * 注意：交戰／敵對勢力（friendliness < 0）仍可正常攻擊已現形或被偵查單位反隱之使者。
+ */
+export function isEnvoyProtectedFromAttacker(
+  state: GameState,
+  attackerFaction: FactionId,
+  defender: Pick<GameUnit, 'faction' | 'race' | 'isEnvoy'>,
+  attackerUnit?: Pick<GameUnit, 'homeMercCamp' | 'nestId' | 'race'>,
+): boolean {
+  if (!defender.isEnvoy || defender.faction === 'creep') {
+    return false;
+  }
+  if (attackerFaction === defender.faction) {
+    return true;
+  }
+  if (attackerFaction !== 'creep') {
+    if (hasNonAggressionTreaty(state, attackerFaction, defender.faction)) {
+      return true;
+    }
+    const attackerRace =
+      FACTION_PRESETS[state.factions[attackerFaction]]?.raceId ?? attackerUnit?.race;
+    const defenderRace =
+      FACTION_PRESETS[state.factions[defender.faction]]?.raceId ?? defender.race;
+    if (attackerRace && defenderRace) {
+      const friendliness = getRacialFriendliness(
+        attackerRace,
+        defenderRace,
+        state.racialHatred,
+      );
+      if (friendliness >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 攻擊方為 creep（傭兵營守衛或動態野怪巢穴）
+  if (attackerUnit?.homeMercCamp) {
+    if (hasMercNonAggressionTreaty(state, defender.faction)) {
+      return true;
+    }
+    if (getMercFriendliness(state, defender.faction) >= NON_AGGRESSION_MIN_FRIENDLINESS) {
+      return true;
+    }
+  }
+  if (attackerUnit?.nestId) {
+    if (hasNestKinPact(state, attackerUnit.nestId, defender.faction)) {
+      return true;
+    }
+    const nestObj = state.nests?.find((n) => n.id === attackerUnit.nestId);
+    if (
+      nestObj?.nestKind !== 'raid' &&
+      getNestKinAffinity(state, defender.faction, attackerUnit.nestId) >= KIN_AFFINITY_PEACE_THRESHOLD
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function hasMutualDefenseTreaty(
@@ -2551,6 +2698,509 @@ function triggerMutualDefenseRetaliation(
   };
 }
 
+export const DRAGON_RIDER_TEMPLATE_ID = 'dragon-rider';
+
+const DRAGON_FLIGHT_TEMPLATE_ID_SET: ReadonlySet<string> = new Set<string>([
+  'hero-creep-dragon',
+  'hero-dragonkin',
+  'hero-dragonkin-kalecgos',
+  'dragonkin-vanguard',
+  'dragonkin-skystalker',
+  'dragonkin-flamecaster',
+  'dragonkin-warlord',
+  'dragonkin-wyrmguard',
+  'dragonkin-skyreaver',
+  'dragonkin-stormwing',
+  'dragonkin-pyromancer',
+  'dragonkin-chronomancer',
+  'merc-dragon-red',
+  'merc-dragon-green',
+  'merc-dragon-bronze',
+  'merc-dragon-blue',
+  'mini-dragon-red',
+  'mini-dragon-blue',
+  'mini-dragon-green',
+  'mini-dragon-bronze',
+  'mini-dragon-black',
+  'whelp-red',
+  'whelp-blue',
+  'whelp-green',
+  'whelp-bronze',
+  'whelp-black',
+]);
+
+/** 判斷單位是否為龍騎兵（dragon-rider） */
+export function isDragonRiderUnit(
+  unit: Pick<GameUnit, 'typeId'>,
+): boolean {
+  return unit.typeId === DRAGON_RIDER_TEMPLATE_ID;
+}
+
+/** 判斷模板 ID 是否屬於龍族血脈（排除龍騎兵本身） */
+export function isDragonBloodlineTemplateId(typeId: string): boolean {
+  if (typeId === DRAGON_RIDER_TEMPLATE_ID) {
+    return false;
+  }
+  if (DRAGON_FLIGHT_TEMPLATE_ID_SET.has(typeId)) {
+    return true;
+  }
+  const tpl = UNIT_TEMPLATES[typeId];
+  if (!tpl) {
+    return false;
+  }
+  return tpl.race === 'dragonkin' || tpl.mercBranch === 'dragonflight';
+}
+
+/**
+ * 判斷單位或野怪巢穴是否具有龍族血脈（涵蓋半龍人勢力與英雄、五色巨龍／幼龍副本巢穴與收編幼龍盟友、龍族傭兵營與龍族傭兵）。
+ * 龍騎兵（dragon-rider）本身屬龍族世仇對象，回傳 false。
+ */
+export function hasDragonBloodline(
+  entity:
+    | Pick<GameUnit, 'typeId' | 'race' | 'affinityRaces' | 'mercBranch'>
+    | Pick<WildNest, 'nestKind' | 'dragonColor'>,
+): boolean {
+  if ('nestKind' in entity || 'dragonColor' in entity) {
+    const nest = entity as Pick<WildNest, 'nestKind' | 'dragonColor'>;
+    return nest.nestKind === 'raid' || nest.dragonColor !== undefined;
+  }
+  const unit = entity as Pick<
+    GameUnit,
+    'typeId' | 'race' | 'affinityRaces' | 'mercBranch'
+  >;
+  if (unit.typeId === DRAGON_RIDER_TEMPLATE_ID) {
+    return false;
+  }
+  if (
+    unit.race === 'dragonkin' ||
+    unit.mercBranch === 'dragonflight' ||
+    Boolean(unit.affinityRaces?.includes('dragonkin'))
+  ) {
+    return true;
+  }
+  return isDragonBloodlineTemplateId(unit.typeId);
+}
+
+/**
+ * 判斷本局「龍騎兵世仇與全圖龍族聯軍」是否已觸發（單向鎖定：一旦觸發即維持到該局結束，即使龍騎兵全滅亦不解除）。
+ */
+export function isDragonRiderFeudActive(
+  state: Pick<GameState, 'dragonRiderFeudTriggered' | 'units'>,
+): boolean {
+  if (state.dragonRiderFeudTriggered) {
+    return true;
+  }
+  return state.units.some((u) => u.hp > 0 && isDragonRiderUnit(u));
+}
+
+/**
+ * 判斷兩個單位是否因「龍騎兵世仇」互為不可調和世仇（覆蓋一般友好度、互不侵犯／安保條約與傭兵條約）。
+ */
+export function isDragonFeudHostilePair(
+  state: Pick<GameState, 'dragonRiderFeudTriggered' | 'units'>,
+  unitA: Pick<GameUnit, 'faction' | 'typeId' | 'race' | 'affinityRaces' | 'mercBranch'>,
+  unitB: Pick<GameUnit, 'faction' | 'typeId' | 'race' | 'affinityRaces' | 'mercBranch'>,
+): boolean {
+  if (unitA.faction === unitB.faction) return false;
+  if (!isDragonRiderFeudActive(state)) return false;
+  return (
+    (isDragonRiderUnit(unitA) && hasDragonBloodline(unitB)) ||
+    (hasDragonBloodline(unitA) && isDragonRiderUnit(unitB))
+  );
+}
+
+/**
+ * 判斷兩個龍族血脈單位是否因龍騎兵世仇而處於全圖龍族聯軍同盟（AI 龍族互不攻擊，手動玩家仍保有自主操作權）。
+ */
+export function isDragonBloodlineAlliedPair(
+  state: Pick<GameState, 'dragonRiderFeudTriggered' | 'units'>,
+  unitA: Pick<GameUnit, 'typeId' | 'race' | 'affinityRaces' | 'mercBranch'>,
+  unitB: Pick<GameUnit, 'typeId' | 'race' | 'affinityRaces' | 'mercBranch'>,
+): boolean {
+  if (!isDragonRiderFeudActive(state)) return false;
+  return hasDragonBloodline(unitA) && hasDragonBloodline(unitB);
+}
+
+export const MAX_CARAVAN_ESCORTS = 3;
+export const REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL = 5;
+export const REGULAR_UNIT_REVIVE_COST_MULTIPLIER = 2;
+export const REGULAR_UNIT_REVIVE_LEVEL_STEP_GOLD = 8;
+
+/** 判斷單位是否目前處於貿易飛艇高空狀態（高空僅飛行單位可攻擊） */
+export function isHighAltitudeAirship(
+  unit: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude'>,
+): boolean {
+  return Boolean(unit.flying && unit.highAltitudeCapable && !unit.isLowAltitude);
+}
+
+/** 判斷攻擊方是否可命中目標所處高度（高空貿易飛艇僅限飛行單位可攻擊；降為低空後地面單位亦可攻擊） */
+export function canAttackerReachTargetAltitude(
+  attacker: Pick<GameUnit, 'flying'>,
+  defender: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude'>,
+): boolean {
+  if (!isHighAltitudeAirship(defender)) {
+    return true;
+  }
+  return Boolean(attacker.flying);
+}
+
+/** 取得一般（非英雄／非領主／非分身）陣亡單位於滿級初始主堡復活的高倍數金幣費用 */
+export function getRegularUnitReviveCost(
+  record: Pick<FallenUnitRecord, 'typeId' | 'level'>,
+  factionRaceId: RaceId,
+): number {
+  const baseCost = getEffectiveRecruitCost(record.typeId, factionRaceId);
+  return Math.max(
+    24,
+    Math.round(baseCost * REGULAR_UNIT_REVIVE_COST_MULTIPLIER) +
+      Math.max(0, record.level - 1) * REGULAR_UNIT_REVIVE_LEVEL_STEP_GOLD,
+  );
+}
+
+/** 查詢指定勢力之初始主堡資訊（若舊存檔未紀錄 startingKeepCoords 則回退為己方最高等級城堡） */
+export function getStartingCastleKeepInfo(
+  state: GameState,
+  faction: PlayableFactionId,
+): { readonly keepCoord: OffsetCoord; readonly level: number; readonly owned: boolean } | null {
+  const recorded = state.startingKeepCoords?.[faction];
+  if (recorded) {
+    const owned = state.castleOwners[hexKey(recorded)] === faction;
+    const info = owned ? getCastleKeepAndLevel(state, recorded, faction) : null;
+    const level = info?.level ?? state.castleLevels?.[hexKey(recorded)] ?? 1;
+    return { keepCoord: info?.keepCoord ?? recorded, level, owned };
+  }
+  // 舊存檔或手動測試狀態回退：取己方目前等級最高的城堡群主堡
+  let best: { keepCoord: OffsetCoord; level: number; owned: boolean } | null = null;
+  for (const [k, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== faction) continue;
+    const [cStr, rStr] = k.split(',');
+    const coord = { col: Number(cStr), row: Number(rStr) };
+    const info = getCastleKeepAndLevel(state, coord, faction);
+    const level = info?.level ?? state.castleLevels?.[k] ?? 1;
+    if (!best || level > best.level) {
+      best = { keepCoord: info?.keepCoord ?? coord, level, owned: true };
+    }
+  }
+  return best;
+}
+
+/** 檢查勢力之初始主堡是否仍由己方掌控且達滿級（Lv5 及以上），開放復活一般陣亡單位 */
+export function canReviveRegularUnitsAtStartingCastle(
+  state: GameState,
+  faction: PlayableFactionId,
+): boolean {
+  const info = getStartingCastleKeepInfo(state, faction);
+  return Boolean(info && info.owned && info.level >= REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL);
+}
+
+function isEligibleRegularFallenUnit(unit: Pick<GameUnit, 'faction' | 'isHero' | 'isStartingLord' | 'summonerId' | 'isEnvoy' | 'isRaidAlly'>): boolean {
+  return (
+    unit.faction !== 'creep' &&
+    !unit.isHero &&
+    !unit.isStartingLord &&
+    !unit.summonerId &&
+    !unit.isEnvoy &&
+    !unit.isRaidAlly
+  );
+}
+
+/** 取得勢力可於滿級初始主堡復活的非英雄／非領主／非分身陣亡單位清單 */
+export function getRevivableFallenUnits(
+  state: GameState,
+  faction: PlayableFactionId,
+): readonly FallenUnitRecord[] {
+  return state.fallenUnits.filter((rec) => {
+    if (rec.faction !== faction) return false;
+    if (rec.unitSnapshot) {
+      return isEligibleRegularFallenUnit(rec.unitSnapshot);
+    }
+    const tpl = UNIT_TEMPLATES[rec.typeId];
+    if (!tpl) return false;
+    return !tpl.isHero && !tpl.isHybridHero && !tpl.isStartingLord && !tpl.isEnvoy;
+  });
+}
+
+/**
+ * 當勢力初始主堡達滿級（Lv5）時，花費高倍數金幣於城堡空地復活一般陣亡單位（非英雄／非領主／非分身）。
+ * 須檢查人口上限與主堡周圍合法空位，復活後從可復活陣亡名單移除。
+ */
+export function reviveFallenUnit(
+  state: GameState,
+  fallenUnitId: string,
+  castleCoord: OffsetCoord,
+): ReviveHeroResult {
+  if (state.winner !== null) {
+    return { state, revivedUnit: null, costPaid: 0, error: '對戰已結束' };
+  }
+
+  const faction = state.activeFaction;
+  if (!canReviveRegularUnitsAtStartingCastle(state, faction)) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: `需將初始主堡升至滿級（Lv${REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL}）方可復活一般陣亡單位`,
+    };
+  }
+
+  const revivable = getRevivableFallenUnits(state, faction);
+  const record = revivable.find((r) => r.id === fallenUnitId);
+  if (!record) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: '找不到可復活的己方一般陣亡單位',
+    };
+  }
+
+  const key = hexKey(castleCoord);
+  const terrain = getTerrainAt(state.map, castleCoord);
+  if (terrain?.id !== 'castle' || state.castleOwners[key] !== faction) {
+    return { state, revivedUnit: null, costPaid: 0, error: '只能在己方城堡空地復活單位' };
+  }
+  if (state.units.some((u) => u.hp > 0 && hexEquals(u.position, castleCoord))) {
+    return { state, revivedUnit: null, costPaid: 0, error: '該城堡格已有單位駐守' };
+  }
+
+  const factionPreset = getFactionPreset(state.factions[faction]);
+  const restoredBase: GameUnit = record.unitSnapshot
+    ? {
+        ...record.unitSnapshot,
+        id: `${faction === 'player' ? 'p' : 'e'}-urevive-${state.nextUnitSeq}`,
+        position: castleCoord,
+        hp: record.unitSnapshot.maxHp,
+        poisoned: false,
+        slowed: false,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+        ...(record.unitSnapshot.highAltitudeCapable ? { isLowAltitude: false } : {}),
+      }
+    : createGameUnit(
+        `${faction === 'player' ? 'p' : 'e'}-urevive-${state.nextUnitSeq}`,
+        record.typeId,
+        faction,
+        castleCoord,
+        {
+          name: record.name,
+          race: record.race,
+          level: record.level,
+          alignment: factionPreset.alignment,
+          movesLeft: 0,
+          hasMoved: true,
+          hasAttacked: true,
+        },
+      );
+
+  if (!canRecruitUnitByPopulation(state, faction, restoredBase)) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: '人口已達上限，無法復活該陣亡單位',
+    };
+  }
+
+  const cost = getRegularUnitReviveCost(record, factionPreset.raceId);
+  const currentGold = state.gold[faction];
+  if (currentGold < cost) {
+    return {
+      state,
+      revivedUnit: null,
+      costPaid: 0,
+      error: `金幣不足（復活需 ${cost}G，目前僅 ${currentGold}G）`,
+    };
+  }
+
+  const nextGold = currentGold - cost;
+  const nextFallenUnits = state.fallenUnits.filter((r) => r.id !== fallenUnitId);
+  const triggersDragonFeud =
+    isDragonRiderUnit(restoredBase) && !state.dragonRiderFeudTriggered;
+  const extraLogs = triggersDragonFeud
+    ? [
+        `🐉🔥 龍騎兵「${restoredBase.name}」現世！全圖所有龍族血脈與龍騎兵結下永不消解之世仇，AI 龍族血脈即刻結成聯軍集結討伐！`,
+      ]
+    : [];
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: [...state.units, restoredBase],
+    fallenUnits: nextFallenUnits,
+    ...(triggersDragonFeud ? { dragonRiderFeudTriggered: true } : {}),
+    gold: {
+      ...state.gold,
+      [faction]: nextGold,
+    },
+    nextUnitSeq: state.nextUnitSeq + 1,
+    log: appendLog(
+      state.log,
+      `⚱️ ${getSideLabel(state, faction)} 透過滿級主堡花費 ${cost}G 復活了 Lv${restoredBase.level}「${restoredBase.name}」（剩餘 ${nextGold}G）！`,
+      ...extraLogs,
+    ),
+  });
+
+  return {
+    state: nextState,
+    revivedUnit: restoredBase,
+    costPaid: cost,
+  };
+}
+
+export interface CaravanEscortResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly unit?: GameUnit;
+  readonly error?: string;
+}
+
+/** 檢查鄰近（<= 1 格）己方單位是否可指派為商隊隨扈（上限 3 名，釋放人口） */
+export function canAssignCaravanEscort(
+  state: GameState,
+  caravanId: string,
+  escortUnitId: string,
+): { readonly ok: boolean; readonly reason?: string } {
+  if (state.winner !== null) return { ok: false, reason: '對戰已結束' };
+  const caravan = state.units.find((u) => u.id === caravanId && u.hp > 0);
+  const escort = state.units.find((u) => u.id === escortUnitId && u.hp > 0);
+  if (!caravan || !caravan.isCaravan || caravan.faction !== state.activeFaction) {
+    return { ok: false, reason: '找不到有效的己方商隊' };
+  }
+  if ((caravan.escorts?.length ?? 0) >= MAX_CARAVAN_ESCORTS) {
+    return { ok: false, reason: `商隊隨扈已達上限（${MAX_CARAVAN_ESCORTS}/${MAX_CARAVAN_ESCORTS}）` };
+  }
+  if (!escort || escort.faction !== caravan.faction || escort.id === caravan.id) {
+    return { ok: false, reason: '僅可指派己方其他存活單位作為隨扈' };
+  }
+  if (escort.isCaravan || escort.isEnvoy || escort.summonerId) {
+    return { ok: false, reason: '商隊、使者與召喚夥伴不可擔任商隊隨扈' };
+  }
+  if (hexDistance(caravan.position, escort.position) > 1) {
+    return { ok: false, reason: '單位須位於商隊相鄰 1 格內方可編入隨扈' };
+  }
+  return { ok: true };
+}
+
+/** 將鄰近（<= 1 格）己方單位編入商隊隨扈（自場上移入 escorts 快照並釋放人口） */
+export function assignCaravanEscort(
+  state: GameState,
+  caravanId: string,
+  escortUnitId: string,
+): CaravanEscortResult {
+  const check = canAssignCaravanEscort(state, caravanId, escortUnitId);
+  if (!check.ok) {
+    return { state, ok: false, error: check.reason };
+  }
+  const caravan = state.units.find((u) => u.id === caravanId)!;
+  const escort = state.units.find((u) => u.id === escortUnitId)!;
+  const snapshot: GameUnit = {
+    ...escort,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const nextEscorts = [...(caravan.escorts ?? []), snapshot];
+  const nextUnits = state.units
+    .filter((u) => u.id !== escortUnitId)
+    .map((u) => (u.id === caravanId ? { ...u, escorts: nextEscorts } : u));
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🛡️ 「${escort.name}」編入「${caravan.name}」隨扈隊（${nextEscorts.length}/${MAX_CARAVAN_ESCORTS}，已釋放人口）！`,
+    ),
+  });
+  return { state: nextState, ok: true, unit: snapshot };
+}
+
+/** 自商隊卸載指定隨扈至相鄰 1 格合法空地（無空地時阻擋） */
+export function unloadCaravanEscort(
+  state: GameState,
+  caravanId: string,
+  escortUnitId: string,
+  preferredCoord?: OffsetCoord,
+): CaravanEscortResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const caravan = state.units.find(
+    (u) => u.id === caravanId && u.hp > 0 && u.isCaravan && u.faction === state.activeFaction,
+  );
+  if (!caravan) {
+    return { state, ok: false, error: '找不到有效的己方商隊' };
+  }
+  const escorts = caravan.escorts ?? [];
+  const targetEscort = escorts.find((e) => e.id === escortUnitId);
+  if (!targetEscort) {
+    return { state, ok: false, error: '該商隊中找不到指定隨扈' };
+  }
+
+  const occupied = new Set(
+    state.units.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+  );
+  const isValidUnloadHex = (coord: OffsetCoord): boolean => {
+    if (hexDistance(caravan.position, coord) !== 1) return false;
+    if (occupied.has(hexKey(coord))) return false;
+    return (
+      getUnitMoveCost(
+        state.map,
+        coord,
+        targetEscort.race,
+        targetEscort.affinityRaces,
+        targetEscort.flying,
+      ) < 99
+    );
+  };
+
+  let destCoord: OffsetCoord | null = null;
+  if (preferredCoord && isValidUnloadHex(preferredCoord)) {
+    destCoord = preferredCoord;
+  } else {
+    destCoord =
+      getNeighbors(caravan.position, state.map).find((nb) => isValidUnloadHex(nb)) ??
+      null;
+  }
+  if (!destCoord) {
+    return {
+      state,
+      ok: false,
+      error: '商隊周圍沒有合法空地可卸載隨扈',
+    };
+  }
+
+  const restoredEscort: GameUnit = {
+    ...targetEscort,
+    position: destCoord,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const remainingEscorts = escorts.filter((e) => e.id !== escortUnitId);
+  const nextUnits = state.units
+    .map((u) => {
+      if (u.id !== caravanId) return u;
+      const updated = { ...u, escorts: remainingEscorts };
+      if (remainingEscorts.length === 0) {
+        delete (updated as { escorts?: readonly GameUnit[] }).escorts;
+      }
+      return updated;
+    })
+    .concat(restoredEscort);
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `⬇️ 隨扈「${restoredEscort.name}」自「${caravan.name}」卸載至 (${destCoord.col},${destCoord.row})（剩餘隨扈 ${remainingEscorts.length}/${MAX_CARAVAN_ESCORTS}）！`,
+    ),
+  });
+
+  return { state: nextState, ok: true, unit: restoredEscort };
+}
+
 export function getHeroReviveCost(
   hero: GameUnit,
   factionRaceId: RaceId,
@@ -2735,6 +3385,7 @@ export function buildDefaultCastleOwners(
   map: GameMap,
   activeSides: readonly PlayableFactionId[] = ['player', 'enemy'],
   rng?: Rng,
+  humanSides?: ReadonlySet<PlayableFactionId>,
 ): Record<string, PlayableFactionId> {
   const owners: Record<string, PlayableFactionId> = {};
 
@@ -2834,6 +3485,73 @@ export function buildDefaultCastleOwners(
       usedClusterIdx.add(chosen.idx);
       selectedClusters.push(clusters[chosen.idx].keys);
     }
+  }
+
+  if (humanSides && humanSides.size > 0 && humanSides.size < activeSides.length) {
+    // 手動玩家優先：在維持安全距離前提下，優先分配附屬空間完整且靠近無主村莊／城鎮與內環的起點槽位
+    const settlementCoords: OffsetCoord[] = [];
+    for (let r = 0; r < map.rows; r++) {
+      for (let c = 0; c < map.cols; c++) {
+        const tid = map.tiles[r][c];
+        if (tid === 'village' || tid === 'town') {
+          settlementCoords.push({ col: c, row: r });
+        }
+      }
+    }
+    const centerCol = (map.cols - 1) / 2;
+    const centerRow = (map.rows - 1) / 2;
+
+    const scoreClusterForHuman = (keys: readonly string[]): number => {
+      if (keys.length === 0) return -9999;
+      const coords = keys.map((k) => {
+        const [c, r] = k.split(',').map(Number);
+        return { col: c, row: r };
+      });
+      const anchor = coords[0];
+      const openNeighbors = getNeighbors(anchor, map).filter((nb) => {
+        const tid = getTerrainAt(map, nb)?.id;
+        return Boolean(
+          tid &&
+            tid !== 'river' &&
+            tid !== 'mountain' &&
+            tid !== 'lair' &&
+            tid !== 'merc-camp',
+        );
+      }).length;
+      const nearestSettlement =
+        settlementCoords.length > 0
+          ? settlementCoords.reduce(
+              (m, s) => Math.min(m, hexDistance(anchor, s)),
+              Number.POSITIVE_INFINITY,
+            )
+          : 10;
+      const distCenter = Math.hypot(anchor.col - centerCol, anchor.row - centerRow);
+      return openNeighbors * 10 - nearestSettlement * 1.5 - distCenter * 0.25;
+    };
+
+    const scoredPool = selectedClusters.map((keys) => ({
+      keys,
+      score: scoreClusterForHuman(keys),
+      tieBreak: rng ? rng.next() : 0,
+    }));
+    scoredPool.sort((a, b) => {
+      if (Math.abs(b.score - a.score) > 0.5) return b.score - a.score;
+      return b.tieBreak - a.tieBreak;
+    });
+
+    const humanList = activeSides.filter((s) => humanSides.has(s));
+    const aiList = activeSides.filter((s) => !humanSides.has(s));
+    const humanClusters = scoredPool.slice(0, humanList.length).map((x) => x.keys);
+    const aiClustersRaw = scoredPool.slice(humanList.length).map((x) => x.keys);
+    const aiClusters = rng ? shuffleWithRng(aiClustersRaw, rng) : aiClustersRaw;
+
+    for (let i = 0; i < humanList.length && i < humanClusters.length; i++) {
+      assign(humanClusters[i], humanList[i]);
+    }
+    for (let i = 0; i < aiList.length && i < aiClusters.length; i++) {
+      assign(aiClusters[i], aiList[i]);
+    }
+    return owners;
   }
 
   const assignedClusters = rng ? shuffleWithRng(selectedClusters, rng) : selectedClusters;
@@ -3395,6 +4113,13 @@ export function createGameUnit(
       | 'migrationGroupId'
       | 'stealth'
       | 'isEnvoy'
+      | 'caravanOrigin'
+      | 'caravanTradesCompleted'
+      | 'caravanTradeMultiplier'
+      | 'escorts'
+      | 'flying'
+      | 'highAltitudeCapable'
+      | 'isLowAltitude'
       | 'summonerId'
       | 'companionKey'
       | 'companionCooldowns'
@@ -3419,14 +4144,27 @@ export function createGameUnit(
     ...(tpl.isCaravan
       ? {
           isCaravan: true,
-          caravanOrigin: position,
-          caravanTradesCompleted: 0,
+          caravanOrigin: overrides.caravanOrigin ?? position,
+          caravanTradesCompleted: overrides.caravanTradesCompleted ?? 0,
+          ...(overrides.escorts ? { escorts: overrides.escorts } : {}),
+          ...(typeof (overrides.caravanTradeMultiplier ?? tpl.caravanTradeMultiplier) === 'number'
+            ? {
+                caravanTradeMultiplier:
+                  overrides.caravanTradeMultiplier ?? tpl.caravanTradeMultiplier,
+              }
+            : {}),
         }
       : {}),
     ...(tpl.isEnvoy ? { isEnvoy: true } : {}),
     ...(tpl.mercBranch ? { mercBranch: tpl.mercBranch } : {}),
     ...(typeof tpl.upkeepPerTurn === 'number' ? { upkeepPerTurn: tpl.upkeepPerTurn } : {}),
-    ...(tpl.flying ? { flying: true } : {}),
+    ...(tpl.flying || overrides.flying ? { flying: true } : {}),
+    ...(tpl.highAltitudeCapable || overrides.highAltitudeCapable
+      ? {
+          highAltitudeCapable: true,
+          isLowAltitude: overrides.isLowAltitude ?? false,
+        }
+      : {}),
     unique: tpl.unique,
     abilities: tpl.abilities,
     poisoned: overrides.poisoned ?? false,
@@ -4339,9 +5077,12 @@ export function applyRacialCastleTerrain(
 }
 
 export interface CreateSkirmishOptions {
+  readonly aiDifficulty?: AiDifficulty;
   readonly fogOfWar?: boolean;
   readonly customMapName?: string;
   readonly randomizeStart?: boolean;
+  /** 可選：指定各勢力為手動玩家（manual）或 AI，提供時 turnOrder 與起始主堡皆讓手動玩家優先 */
+  readonly sideControl?: Readonly<Partial<Record<PlayableFactionId, 'manual' | 'ai'>>>;
   /** 可選：指定特定勢力開場預設領主的基礎職業 typeId（未指定時由本局 seeded RNG 從該族一般戰鬥兵種決定） */
   readonly startingLordClassBySide?: Readonly<Partial<Record<PlayableFactionId, string>>>;
 }
@@ -4391,14 +5132,28 @@ export function createInitialSkirmishState(
   }
   const fullFactions: Readonly<Record<PlayableFactionId, FactionPresetId>> = fullFactionsMutable;
 
+  const humanSidesSet = options?.sideControl
+    ? new Set<PlayableFactionId>(
+        activeSides.filter((s) => options.sideControl?.[s] === 'manual'),
+      )
+    : undefined;
+
   const castleOwners = buildDefaultCastleOwners(
     map,
     activeSides,
     randomizeStart ? setupRng : undefined,
+    humanSidesSet,
   );
-  const turnOrder: readonly PlayableFactionId[] = randomizeStart
-    ? shuffleWithRng(activeSides, setupRng)
-    : [...activeSides];
+  const turnOrder: readonly PlayableFactionId[] = (() => {
+    if (humanSidesSet && humanSidesSet.size > 0 && humanSidesSet.size < activeSides.length) {
+      const humans = activeSides.filter((s) => humanSidesSet.has(s));
+      const ais = activeSides.filter((s) => !humanSidesSet.has(s));
+      const orderedHumans = randomizeStart ? shuffleWithRng(humans, setupRng) : humans;
+      const orderedAis = randomizeStart ? shuffleWithRng(ais, setupRng) : ais;
+      return [...orderedHumans, ...orderedAis];
+    }
+    return randomizeStart ? shuffleWithRng(activeSides, setupRng) : [...activeSides];
+  })();
   const firstFaction: PlayableFactionId = turnOrder[0] ?? activeSides[0] ?? 'player';
   const adaptedMapBase = applyRacialCastleTerrain(
     map,
@@ -4414,6 +5169,7 @@ export function createInitialSkirmishState(
   const adaptedMap = normalizedCastles.map;
   const normalizedCastleOwners = normalizedCastles.castleOwners;
   const initialCastleLevels = normalizedCastles.castleLevels;
+  const startingKeepCoords = normalizedCastles.startingKeepCoords;
 
   const occupiedKeys = new Set<string>();
   const findClusterStarters = (side: FactionId, count: number): OffsetCoord[] => {
@@ -4610,6 +5366,7 @@ export function createInitialSkirmishState(
     map: adaptedMap,
     ...(mapId ? { mapId } : {}),
     ...(customMapName ? { customMapName } : {}),
+    aiDifficulty: options?.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
     ...(fogOfWar ? { fogOfWar: true } : {}),
     activeSides,
     turnOrder,
@@ -4623,6 +5380,7 @@ export function createInitialSkirmishState(
     villageOwners: {},
     castleOwners: normalizedCastleOwners,
     castleLevels: initialCastleLevels,
+    startingKeepCoords,
     mercCampOwners: {},
     ...(Object.keys(mercCampBranches).length > 0 ? { mercCampBranches } : {}),
     mercHatred: {},
@@ -4713,6 +5471,14 @@ export function transformUnitToTemplate(
     race: unit.race,
     unique: targetTpl.unique ?? unit.unique,
     abilities: targetTpl.abilities,
+    ...(targetTpl.flying ? { flying: true } : {}),
+    ...(targetTpl.isCaravan ? { isCaravan: true } : {}),
+    ...(typeof targetTpl.caravanTradeMultiplier === 'number'
+      ? { caravanTradeMultiplier: targetTpl.caravanTradeMultiplier }
+      : {}),
+    ...(targetTpl.highAltitudeCapable
+      ? { highAltitudeCapable: true, isLowAltitude: false }
+      : {}),
     level: promotedLevel,
     alignment: unit.alignment,
     maxHp: promotedMaxHp,
@@ -4993,10 +5759,18 @@ export function advanceUnit(
   }
 
   const nextUnits = state.units.map((u) => (u.id === unitId ? promoted : u));
+  const triggersDragonFeud =
+    isDragonRiderUnit(promoted) && !state.dragonRiderFeudTriggered;
+  const feudLog = triggersDragonFeud
+    ? [
+        `🐉🔥 龍騎兵「${promoted.name}」現世！全圖所有龍族血脈與龍騎兵結下永不消解之世仇，AI 龍族血脈即刻結成聯軍集結討伐！`,
+      ]
+    : [];
 
   return {
     ...state,
     units: nextUnits,
+    ...(triggersDragonFeud ? { dragonRiderFeudTriggered: true } : {}),
     gold: {
       ...state.gold,
       [faction]: remainingGold,
@@ -5006,7 +5780,7 @@ export function advanceUnit(
       ? { pendingAwakenings: nextPendingAwakenings }
       : {}),
     rngSeed: (state.rngSeed + 1) >>> 0,
-    log: appendLog(state.log, logText),
+    log: appendLog(state.log, logText, ...feudLog),
   };
 }
 
@@ -5188,9 +5962,17 @@ export function recruitUnit(
         (r) => !(r.unit.faction === faction && r.unit.typeId === templateId),
       )
     : state.fallenHeroes;
+  const triggersDragonFeud =
+    isDragonRiderUnit(newUnit) && !state.dragonRiderFeudTriggered;
+  const feudLogs = triggersDragonFeud
+    ? [
+        `🐉🔥 龍騎兵「${newUnit.name}」現世！全圖所有龍族血脈與龍騎兵結下永不消解之世仇，AI 龍族血脈即刻結成聯軍集結討伐！`,
+      ]
+    : [];
   const nextState = refreshFogForState({
     ...state,
     units: [...state.units, newUnit],
+    ...(triggersDragonFeud ? { dragonRiderFeudTriggered: true } : {}),
     ...(nextFallenHeroes !== undefined ? { fallenHeroes: nextFallenHeroes } : {}),
     gold: {
       ...state.gold,
@@ -5200,6 +5982,7 @@ export function recruitUnit(
     log: appendLog(
       state.log,
       `🏰 ${getSideLabel(state, faction)} 花費 ${effectiveCost}G 於城堡 (${castleCoord.col},${castleCoord.row}) 召喚「${newUnit.name}」${affinityTag}（剩餘 ${nextGold}G）。`,
+      ...feudLogs,
     ),
   });
   return {
@@ -5568,10 +6351,12 @@ function normalizeStartingCastles(
   readonly map: GameMap;
   readonly castleOwners: Record<string, PlayableFactionId>;
   readonly castleLevels: Record<string, number>;
+  readonly startingKeepCoords: Partial<Record<PlayableFactionId, OffsetCoord>>;
 } {
   const nextTiles = map.tiles.map((row) => [...row]);
   const nextOwners: Record<string, PlayableFactionId> = { ...castleOwners };
   const castleLevels: Record<string, number> = {};
+  const startingKeepCoords: Partial<Record<PlayableFactionId, OffsetCoord>> = {};
   const centerCol = (map.cols - 1) / 2;
   const centerRow = (map.rows - 1) / 2;
   const distToCenter = (c: OffsetCoord) =>
@@ -5601,6 +6386,7 @@ function normalizeStartingCastles(
 
     const keepKey = hexKey(keepCoord);
     castleLevels[keepKey] = 1;
+    startingKeepCoords[side] = keepCoord;
 
     const existingRing1 = ownedCoords.filter(
       (c) => !hexEquals(c, keepCoord) && hexDistance(keepCoord, c) === 1,
@@ -5657,6 +6443,7 @@ function normalizeStartingCastles(
     map: workingMap,
     castleOwners: nextOwners,
     castleLevels,
+    startingKeepCoords,
   };
 }
 
@@ -6414,6 +7201,189 @@ function getCastleClusterAnchor(
  * - 跨勢力主城且友好度 < 0（非 -100）：不可貿易，可由商隊花費 12G 進行外交協調，協調後擊殺對方世仇單位可提升友好度 +20
  * - 跨勢力主城且友好度 === -100：不可調和世仇，不可貿易亦不可協調
  */
+function applyCaravanTradeGold(
+  rawGold: number,
+  unit: Pick<GameUnit, 'typeId' | 'caravanTradeMultiplier'>,
+  actorRace: RaceId,
+): number {
+  const cargoMult =
+    unit.caravanTradeMultiplier ??
+    UNIT_TEMPLATES[unit.typeId]?.caravanTradeMultiplier ??
+    1;
+  const scaled = Math.max(1, Math.round(rawGold * cargoMult));
+  return actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
+    ? Math.round(scaled * 1.2)
+    : scaled;
+}
+
+function buildFallenUnitRecord(
+  unit: GameUnit,
+  turnFallen: number,
+  killerName: string,
+): FallenUnitRecord {
+  return {
+    id: unit.id,
+    typeId: unit.typeId,
+    name: unit.name,
+    faction: unit.faction,
+    race: unit.race,
+    level: unit.level,
+    unique: unit.unique,
+    turnFallen,
+    killerName,
+    ...(isEligibleRegularFallenUnit(unit)
+      ? { unitSnapshot: { ...unit, hp: 0, poisoned: false, slowed: false } }
+      : {}),
+  };
+}
+
+function resolveCaravanEscortSupport(
+  state: GameState,
+  caravan: GameUnit,
+  target: GameUnit,
+  targetDefense: number,
+  rng: Rng,
+): {
+  readonly targetHpAfter: number;
+  readonly totalDamage: number;
+  readonly targetKilled: boolean;
+  readonly logs: readonly string[];
+} {
+  const escorts = caravan.escorts ?? [];
+  if (escorts.length === 0 || target.hp <= 0) {
+    return {
+      targetHpAfter: target.hp,
+      totalDamage: 0,
+      targetKilled: false,
+      logs: [],
+    };
+  }
+  let hp = target.hp;
+  let totalDamage = 0;
+  const logs: string[] = [];
+
+  for (const escort of escorts) {
+    if (hp <= 0) break;
+    if (escort.hp <= 0 || escort.weapons.length === 0) continue;
+    const weapon = [...escort.weapons].sort(
+      (a, b) => b.damage * b.strikes - a.damage * a.strikes,
+    )[0];
+    const targetRes = Math.min(
+      75,
+      (target.resistances?.[weapon.type] ?? 0) + getRunicDefenseBonus(target),
+    );
+    const dmg = calculateModifiedDamage(
+      weapon.damage,
+      escort.alignment,
+      state.timeOfDay,
+      targetRes,
+      0,
+      Boolean(escort.slowed),
+      0,
+      getRunicOffenseBonus(escort),
+    );
+    const hitChance = calculateEffectiveHitChance(targetDefense, weapon, true);
+    const strikes = Math.max(1, Math.min(2, weapon.strikes));
+    let dealt = 0;
+    for (let i = 0; i < strikes && hp > 0; i++) {
+      if (rng.next() * 100 < hitChance) {
+        const applied = Math.min(hp, dmg);
+        hp -= applied;
+        dealt += applied;
+        totalDamage += applied;
+      }
+    }
+    if (dealt > 0) {
+      logs.push(
+        `🛡️ 隨扈「${escort.name}」自「${caravan.name}」協防出擊，對 ${target.name} 造成 ${dealt} 傷害${hp <= 0 ? '並將其擊倒' : ''}！`,
+      );
+    } else {
+      logs.push(
+        `🛡️ 隨扈「${escort.name}」自「${caravan.name}」協防出擊，未能命中 ${target.name}。`,
+      );
+    }
+  }
+
+  return {
+    targetHpAfter: hp,
+    totalDamage,
+    targetKilled: hp <= 0,
+    logs,
+  };
+}
+
+function evacuateCaravanEscorts(
+  state: GameState,
+  caravan: GameUnit,
+  existingUnits: readonly GameUnit[],
+  killerName: string,
+  turn: number,
+): {
+  readonly evacuatedUnits: readonly GameUnit[];
+  readonly lostFallen: readonly FallenUnitRecord[];
+  readonly lostHeroes: readonly FallenHeroRecord[];
+  readonly logs: readonly string[];
+} {
+  const escorts = caravan.escorts ?? [];
+  if (escorts.length === 0) {
+    return { evacuatedUnits: [], lostFallen: [], lostHeroes: [], logs: [] };
+  }
+  const occupied = new Set(
+    existingUnits.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+  );
+  const evacuatedUnits: GameUnit[] = [];
+  const lostFallen: FallenUnitRecord[] = [];
+  const lostHeroes: FallenHeroRecord[] = [];
+  const logs: string[] = [];
+
+  for (const escort of escorts) {
+    const dest = getNeighbors(caravan.position, state.map).find(
+      (nb) =>
+        !occupied.has(hexKey(nb)) &&
+        getUnitMoveCost(
+          state.map,
+          nb,
+          escort.race,
+          escort.affinityRaces,
+          escort.flying,
+        ) < 99,
+    );
+    if (dest) {
+      occupied.add(hexKey(dest));
+      evacuatedUnits.push({
+        ...escort,
+        position: dest,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      });
+      logs.push(
+        `🛟 商隊「${caravan.name}」遭毀，隨扈「${escort.name}」緊急疏散至 (${dest.col},${dest.row})！`,
+      );
+    } else {
+      lostFallen.push(
+        buildFallenUnitRecord(
+          escort,
+          turn,
+          `${killerName}（商隊覆滅無空地疏散）`,
+        ),
+      );
+      if (escort.isHero && escort.faction !== 'creep') {
+        lostHeroes.push({
+          unit: { ...escort, hp: 0, poisoned: false, slowed: false },
+          turnFallen: turn,
+          killerName: `${killerName}（商隊覆滅無空地疏散）`,
+        });
+      }
+      logs.push(
+        `💀 商隊「${caravan.name}」遭毀且周圍無空地疏散，隨扈「${escort.name}」隨之折損！`,
+      );
+    }
+  }
+
+  return { evacuatedUnits, lostFallen, lostHeroes, logs };
+}
+
 export function getCaravanTradeOptions(
   state: GameState,
   unit: GameUnit,
@@ -6466,10 +7436,7 @@ export function getCaravanTradeOptions(
           CARAVAN_TRADE_BASE_GOLD +
           Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
           CARAVAN_TRADE_CROSS_FACTION_BONUS;
-        const goldEarned =
-          actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
-            ? Math.round(rawGold * 1.2)
-            : rawGold;
+        const goldEarned = applyCaravanTradeGold(rawGold, unit, actorRace);
 
         options.push({
           targetCastleCoord: coord,
@@ -6510,10 +7477,7 @@ export function getCaravanTradeOptions(
           CARAVAN_TRADE_BASE_GOLD +
           Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
           (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
-        const goldEarned =
-          actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
-            ? Math.round(rawGold * 1.2)
-            : rawGold;
+        const goldEarned = applyCaravanTradeGold(rawGold, unit, actorRace);
         options.push({
           targetCastleCoord: coord,
           targetCastleOwner: campOwner,
@@ -6564,10 +7528,7 @@ export function getCaravanTradeOptions(
         CARAVAN_TRADE_BASE_GOLD +
         Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
         CARAVAN_TRADE_CROSS_FACTION_BONUS;
-      const goldEarned =
-        actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
-          ? Math.round(rawGold * 1.2)
-          : rawGold;
+      const goldEarned = applyCaravanTradeGold(rawGold, unit, actorRace);
 
       options.push({
         targetCastleCoord: coord,
@@ -6652,10 +7613,7 @@ export function getCaravanTradeOptions(
       CARAVAN_TRADE_BASE_GOLD +
       Math.min(18, Math.floor(Math.max(CARAVAN_MIN_ROUTE_DISTANCE, routeDist) * 1.2)) +
       (isCrossFaction ? CARAVAN_TRADE_CROSS_FACTION_BONUS : 0);
-    const goldEarned =
-      actorRace === 'goblin' || actorRace === 'bilgewater-goblin'
-        ? Math.round(rawGold * 1.2)
-        : rawGold;
+    const goldEarned = applyCaravanTradeGold(rawGold, unit, actorRace);
     const partnerGoldEarned =
       isCrossFaction && canTrade ? CARAVAN_TRADE_PARTNER_GOLD : 0;
     const friendlinessGain =
@@ -6924,8 +7882,7 @@ export function getCaravanRouteTargets(
         CARAVAN_TRADE_BASE_GOLD +
         Math.min(18, Math.floor(dist * 1.1)) +
         crossBonus;
-      const estimatedGold =
-        actorRace === 'goblin' ? Math.round(rawGold * 1.2) : rawGold;
+      const estimatedGold = applyCaravanTradeGold(rawGold, unit, actorRace);
       const label =
         owner === unit.faction
           ? `己方城堡 (${anchor.col},${anchor.row})`
@@ -7915,13 +8872,21 @@ export function attackUnit(
 
   const attacker = state.units.find((u) => u.id === attackerId);
   const defender = state.units.find((u) => u.id === defenderId);
+  const dragonFeudOverride =
+    attacker && defender
+      ? isDragonFeudHostilePair(state, attacker, defender)
+      : false;
   if (
     !attacker ||
     !defender ||
     attacker.faction !== state.activeFaction ||
     defender.faction === attacker.faction ||
-    hasNonAggressionTreaty(state, attacker.faction, defender.faction) ||
-    (defender.faction === 'creep' &&
+    (!dragonFeudOverride &&
+      hasNonAggressionTreaty(state, attacker.faction, defender.faction)) ||
+    isEnvoyProtectedFromAttacker(state, attacker.faction, defender, attacker) ||
+    !canAttackerReachTargetAltitude(attacker, defender) ||
+    (!dragonFeudOverride &&
+      defender.faction === 'creep' &&
       Boolean(defender.homeMercCamp) &&
       hasMercNonAggressionTreaty(state, attacker.faction)) ||
     attacker.hasAttacked ||
@@ -8052,17 +9017,7 @@ export function attackUnit(
         if (attacker.typeId === 'hero-hybrid-rexxar') {
           deadSummonerIds.add(attacker.id);
         }
-        newlyFallen.push({
-          id: attacker.id,
-          typeId: attacker.typeId,
-          name: attacker.name,
-          faction: attacker.faction,
-          race: attacker.race,
-          level: attacker.level,
-          unique: attacker.unique,
-          turnFallen: state.turn,
-          killerName: defender.name,
-        });
+        newlyFallen.push(buildFallenUnitRecord(attacker, state.turn, defender.name));
         if (attacker.isHero) {
           newlyFallenHeroes.push({
             unit: { ...attacker, hp: 0, poisoned: false, slowed: false },
@@ -8081,7 +9036,13 @@ export function attackUnit(
         movesLeft: 0,
         hasMoved: true,
         hasAttacked: true,
+        ...(u.highAltitudeCapable ? { isLowAltitude: true } : {}),
       };
+      if (u.highAltitudeCapable) {
+        newLogs.push(
+          `🛬 貿易飛艇「${u.name}」主動出擊切換為低空狀態（下次升空前地面單位可攻擊）！`,
+        );
+      }
       if (resolution.attackerDrainedHp > 0) {
         newLogs.push(`🩸 ${u.name} 吸取生命回復 +${resolution.attackerDrainedHp} HP！`);
       }
@@ -8122,17 +9083,7 @@ export function attackUnit(
         if (defender.typeId === 'hero-hybrid-rexxar') {
           deadSummonerIds.add(defender.id);
         }
-        newlyFallen.push({
-          id: defender.id,
-          typeId: defender.typeId,
-          name: defender.name,
-          faction: defender.faction,
-          race: defender.race,
-          level: defender.level,
-          unique: defender.unique,
-          turnFallen: state.turn,
-          killerName: attacker.name,
-        });
+        newlyFallen.push(buildFallenUnitRecord(defender, state.turn, attacker.name));
         if (defender.isHero && defender.faction !== 'creep') {
           newlyFallenHeroes.push({
             unit: { ...defender, hp: 0, poisoned: false, slowed: false },
@@ -8186,6 +9137,95 @@ export function attackUnit(
     `[Seed ${state.rngSeed}] ${attacker.name}（${weapon.name}）vs ${defender.name}：${strikeSummary}`,
   );
 
+  // 商隊隨扈協防參戰與商隊陣亡疏散結算
+  if (attacker.isCaravan && (attacker.escorts?.length ?? 0) > 0) {
+    const survivingDefIdx = nextUnits.findIndex((u) => u.id === defender.id && u.hp > 0);
+    if (survivingDefIdx >= 0) {
+      const escortRes = resolveCaravanEscortSupport(
+        state,
+        attacker,
+        nextUnits[survivingDefIdx],
+        defenderDefense,
+        rng,
+      );
+      newLogs.push(...escortRes.logs);
+      if (escortRes.targetKilled) {
+        const fallenDef = nextUnits[survivingDefIdx];
+        nextUnits.splice(survivingDefIdx, 1);
+        newlyFallen.push(
+          buildFallenUnitRecord(fallenDef, state.turn, `${attacker.name}隨扈`),
+        );
+        if (fallenDef.isHero && fallenDef.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...fallenDef, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: `${attacker.name}隨扈`,
+          });
+        }
+      } else if (escortRes.totalDamage > 0) {
+        nextUnits[survivingDefIdx] = {
+          ...nextUnits[survivingDefIdx],
+          hp: escortRes.targetHpAfter,
+        };
+      }
+    }
+  }
+  if (defender.isCaravan && (defender.escorts?.length ?? 0) > 0) {
+    const survivingAtkIdx = nextUnits.findIndex((u) => u.id === attacker.id && u.hp > 0);
+    if (survivingAtkIdx >= 0) {
+      const escortRes = resolveCaravanEscortSupport(
+        state,
+        defender,
+        nextUnits[survivingAtkIdx],
+        attackerDefense,
+        rng,
+      );
+      newLogs.push(...escortRes.logs);
+      if (escortRes.targetKilled) {
+        const fallenAtk = nextUnits[survivingAtkIdx];
+        nextUnits.splice(survivingAtkIdx, 1);
+        newlyFallen.push(
+          buildFallenUnitRecord(fallenAtk, state.turn, `${defender.name}隨扈`),
+        );
+        if (fallenAtk.isHero && fallenAtk.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...fallenAtk, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: `${defender.name}隨扈`,
+          });
+        }
+      } else if (escortRes.totalDamage > 0) {
+        nextUnits[survivingAtkIdx] = {
+          ...nextUnits[survivingAtkIdx],
+          hp: escortRes.targetHpAfter,
+        };
+      }
+    }
+  }
+  // 商隊陣亡時優先疏散隨扈至鄰近空地，無格才折損
+  if (
+    attacker.isCaravan &&
+    (attacker.escorts?.length ?? 0) > 0 &&
+    !nextUnits.some((u) => u.id === attacker.id && u.hp > 0)
+  ) {
+    const evac = evacuateCaravanEscorts(state, attacker, nextUnits, defender.name, state.turn);
+    nextUnits.push(...evac.evacuatedUnits);
+    newlyFallen.push(...evac.lostFallen);
+    newlyFallenHeroes.push(...evac.lostHeroes);
+    newLogs.push(...evac.logs);
+  }
+  if (
+    defender.isCaravan &&
+    (defender.escorts?.length ?? 0) > 0 &&
+    !nextUnits.some((u) => u.id === defender.id && u.hp > 0)
+  ) {
+    const evac = evacuateCaravanEscorts(state, defender, nextUnits, attacker.name, state.turn);
+    nextUnits.push(...evac.evacuatedUnits);
+    newlyFallen.push(...evac.lostFallen);
+    newlyFallenHeroes.push(...evac.lostHeroes);
+    newLogs.push(...evac.logs);
+  }
+
   // 龍族吐息範圍攻擊（breath）：對與主目標相鄰的所有其他敵方單位濺射 40% 實際傷害
   const splashHits: BreathSplashHit[] = [];
   let finalUnits = nextUnits;
@@ -8227,17 +9267,9 @@ export function attackUnit(
           if (u.typeId === 'hero-hybrid-rexxar') {
             deadSummonerIds.add(u.id);
           }
-          newlyFallen.push({
-            id: u.id,
-            typeId: u.typeId,
-            name: u.name,
-            faction: u.faction,
-            race: u.race,
-            level: u.level,
-            unique: u.unique,
-            turnFallen: state.turn,
-            killerName: `${attacker.name}（吐息濺射）`,
-          });
+          newlyFallen.push(
+            buildFallenUnitRecord(u, state.turn, `${attacker.name}（吐息濺射）`),
+          );
           if (u.isHero && u.faction !== 'creep') {
             newlyFallenHeroes.push({
               unit: { ...u, hp: 0, poisoned: false, slowed: false },
@@ -8931,9 +9963,14 @@ export function endTurn(state: GameState): GameState {
 
     const unitRest = { ...u } as GameUnit & { companionCooldowns?: unknown };
     delete unitRest.companionCooldowns;
+    const ascendFromLowAltitude = Boolean(u.highAltitudeCapable && u.isLowAltitude);
+    if (ascendFromLowAltitude) {
+      newLogs.push(`🛫 貿易飛艇「${u.name}」自動重新升至高空飛行狀態！`);
+    }
     return {
       ...(unitRest as GameUnit),
       ...(nextCompanionCooldowns ? { companionCooldowns: nextCompanionCooldowns } : {}),
+      ...(u.highAltitudeCapable ? { isLowAltitude: false } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,
       movesLeft: refreshedMoves,
@@ -9769,6 +10806,19 @@ export function runCreepPhase(state: GameState): GameState {
       nests: nextNests,
       lairTerritories: nextTerritories,
     };
+    const isDragonBloodlineCreep = hasDragonBloodline(creep);
+    const dragonFeudActive = isDragonRiderFeudActive({
+      dragonRiderFeudTriggered: state.dragonRiderFeudTriggered,
+      units: nextUnits,
+    });
+    const livingDragonRiders =
+      dragonFeudActive && isDragonBloodlineCreep
+        ? nextUnits.filter(
+            (u) => u.faction !== 'creep' && u.hp > 0 && isDragonRiderUnit(u),
+          )
+        : [];
+    const dragonFeudRallying = livingDragonRiders.length > 0;
+
     const reach = computeReachableForUnit(workingState, creep);
     const legalPositions: OffsetCoord[] = [
       creep.position,
@@ -9779,7 +10829,7 @@ export function runCreepPhase(state: GameState): GameState {
           const tid = getTerrainAt(state.map, coord)?.id;
           if (tid === 'lair') return false;
           if (isMercGuard && (tid === 'merc-camp' || dist < 1)) return false;
-          if (isWandering) return true;
+          if (isWandering || dragonFeudRallying) return true;
           // 前 6 回合保護：初始精英怪嚴守巢穴 1~2 格內，不主動追向主堡
           if (isGuardian && state.turn <= WILD_NEST_EARLY_GUARD_TURNS) {
             return dist <= radius;
@@ -9795,26 +10845,29 @@ export function runCreepPhase(state: GameState): GameState {
 
     const isDragonCreep =
       creep.typeId === CREEP_DRAGON_HERO_TEMPLATE_ID ||
-      (isMercGuard && creep.mercBranch === 'dragonflight');
-    const intruders = nextUnits.filter(
-      (u) =>
-        u.faction !== 'creep' &&
-        u.hp > 0 &&
-        !(creep.nestId && hasNestKinPact(state, creep.nestId, u.faction)) &&
-        !(
-          creep.nestId &&
-          wildNest?.nestKind !== 'raid' &&
-          getNestKinAffinity(state, u.faction, creep.nestId) >= KIN_AFFINITY_PEACE_THRESHOLD
-        ) &&
+      (isMercGuard && creep.mercBranch === 'dragonflight') ||
+      isDragonBloodlineCreep;
+    const intruders = nextUnits.filter((u) => {
+      if (u.faction === 'creep' || u.hp <= 0) return false;
+      if (!canAttackerReachTargetAltitude(creep, u)) return false;
+      if (isEnvoyProtectedFromAttacker(state, 'creep', u, creep)) return false;
+      // 龍騎兵世仇啟動後：全圖龍族血脈結盟，龍族野怪／副本龍／龍族傭兵不攻擊其他龍族血脈，並無視距離與條約鎖定龍騎兵
+      if (dragonFeudActive && isDragonBloodlineCreep) {
+        if (hasDragonBloodline(u)) return false;
+        if (isDragonRiderUnit(u)) return true;
+      }
+      return (
+        !(creep.nestId && !canNestAttackFaction(state, creep.nestId, u.faction)) &&
         (creep.sparringTruceSides?.[u.faction] ?? 0) < state.turn &&
         (creep.duelTruceUntilTurn?.[u.faction] ?? 0) < state.turn &&
         !(isMercGuard && hasMercNonAggressionTreaty(state, u.faction)) &&
         !(isDragonCreep && u.race === 'dragonkin' && getMercHatred(state, u.faction) < 20) &&
-        hexDistance(u.position, homeAnchor) <= radius,
-    );
+        hexDistance(u.position, homeAnchor) <= radius
+      );
+    });
 
     if (intruders.length > 0) {
-      // 嘗試找一個領域內可達格直接攻擊入侵者（營地傭兵優先鎖定高傭兵仇恨目標）
+      // 嘗試找一個領域內可達格直接攻擊入侵者（龍騎兵世仇時優先鎖定龍騎兵，營地傭兵其次鎖定高仇恨目標）
       let bestMove: OffsetCoord | null = null;
       let bestTarget: GameUnit | null = null;
       let bestScore = Number.NEGATIVE_INFINITY;
@@ -9823,7 +10876,16 @@ export function runCreepPhase(state: GameState): GameState {
         for (const intruder of intruders) {
           if (hexDistance(pos, intruder.position) !== 1) continue;
           const hatredPriority = isMercGuard ? getMercHatred(state, intruder.faction) * 0.5 : 0;
-          const score = 100 - intruder.hp + (intruder.maxHp - intruder.hp) + hatredPriority;
+          const dragonFeudPriority =
+            dragonFeudActive && isDragonBloodlineCreep && isDragonRiderUnit(intruder)
+              ? 120
+              : 0;
+          const score =
+            100 -
+            intruder.hp +
+            (intruder.maxHp - intruder.hp) +
+            hatredPriority +
+            dragonFeudPriority;
           if (score > bestScore) {
             bestScore = score;
             bestMove = pos;
@@ -9950,17 +11012,9 @@ export function runCreepPhase(state: GameState): GameState {
           });
         }
         if (resolution.defenderKilled) {
-          newlyFallen.push({
-            id: updatedDefender.id,
-            typeId: updatedDefender.typeId,
-            name: updatedDefender.name,
-            faction: updatedDefender.faction,
-            race: updatedDefender.race,
-            level: updatedDefender.level,
-            unique: updatedDefender.unique,
-            turnFallen: state.turn,
-            killerName: updatedCreep.name,
-          });
+          newlyFallen.push(
+            buildFallenUnitRecord(updatedDefender, state.turn, updatedCreep.name),
+          );
           if (updatedDefender.isHero && updatedDefender.faction !== 'creep') {
             fallenHeroes = upsertFallenHeroRecords(fallenHeroes, [
               {
@@ -9972,6 +11026,36 @@ export function runCreepPhase(state: GameState): GameState {
           }
         }
 
+        // 防守商隊隨扈協防反擊野怪；若商隊被野怪擊毀則疏散隨扈至鄰近空地
+        if (updatedDefender.isCaravan && (updatedDefender.escorts?.length ?? 0) > 0) {
+          if (updatedCreep.hp > 0) {
+            const creepDef = getUnitTerrainDefense(
+              state.map,
+              updatedCreep.position,
+              updatedCreep.race,
+              updatedCreep.affinityRaces,
+            );
+            const escortRes = resolveCaravanEscortSupport(
+              state,
+              updatedDefender,
+              updatedCreep,
+              creepDef,
+              rng,
+            );
+            creepLogs.push(...escortRes.logs);
+            updatedCreep = { ...updatedCreep, hp: escortRes.targetHpAfter };
+            if (escortRes.targetKilled) {
+              newlyFallen.push(
+                buildFallenUnitRecord(
+                  updatedCreep,
+                  state.turn,
+                  `${updatedDefender.name}隨扈`,
+                ),
+              );
+            }
+          }
+        }
+
         nextUnits = nextUnits
           .map((u) => {
             if (u.id === updatedCreep.id) return updatedCreep;
@@ -9979,6 +11063,25 @@ export function runCreepPhase(state: GameState): GameState {
             return u;
           })
           .filter((u) => u.hp > 0);
+        if (
+          resolution.defenderKilled &&
+          updatedDefender.isCaravan &&
+          (updatedDefender.escorts?.length ?? 0) > 0
+        ) {
+          const evac = evacuateCaravanEscorts(
+            state,
+            updatedDefender,
+            nextUnits,
+            updatedCreep.name,
+            state.turn,
+          );
+          nextUnits = [...nextUnits, ...evac.evacuatedUnits];
+          newlyFallen.push(...evac.lostFallen);
+          if (evac.lostHeroes.length > 0) {
+            fallenHeroes = upsertFallenHeroRecords(fallenHeroes, evac.lostHeroes);
+          }
+          creepLogs.push(...evac.logs);
+        }
         if (newlyFallen.length > 0) {
           fallenUnits = [...newlyFallen, ...fallenUnits];
         }
@@ -9991,11 +11094,15 @@ export function runCreepPhase(state: GameState): GameState {
         continue;
       }
 
-      // 領域內有入侵者但暫時打不到：在領域內朝入侵者逼近
+      // 領域內有入侵者但暫時打不到：龍騎兵世仇時優先朝龍騎兵集結逼近，否則朝最近入侵者逼近
+      const chaseTargets =
+        dragonFeudRallying && intruders.some((i) => isDragonRiderUnit(i))
+          ? intruders.filter((i) => isDragonRiderUnit(i))
+          : intruders;
       let closestPos = creep.position;
       let closestDist = Number.POSITIVE_INFINITY;
       for (const pos of legalPositions) {
-        for (const intruder of intruders) {
+        for (const intruder of chaseTargets) {
           const d = hexDistance(pos, intruder.position);
           if (d < closestDist) {
             closestDist = d;
@@ -10011,8 +11118,19 @@ export function runCreepPhase(state: GameState): GameState {
         );
       }
     } else {
-      // 領域內無入侵者：獸潮地圖上的遊蕩獸群主動朝最近玩家／AI 主堡推進，其餘維持巡邏
+      // 領域內無入侵者：獸潮地圖上的遊蕩獸群主動朝最近「非契約／非友好免戰」參戰主堡推進，其餘維持巡邏
       const isBeastTideMap = Boolean(state.mapId && MAP_PRESETS[state.mapId]?.beastTide);
+      const hostileTargetCastles =
+        isBeastTideMap && isWandering
+          ? activeCastleCoords.filter((c) => {
+              const owner = state.castleOwners[hexKey(c)];
+              if (!owner) return false;
+              if (creep.nestId && !canNestAttackFaction(state, creep.nestId, owner)) {
+                return false;
+              }
+              return true;
+            })
+          : [];
       let bestPatrolPos = creep.position;
       let bestPatrolScore = Number.NEGATIVE_INFINITY;
       for (const pos of legalPositions) {
@@ -10034,8 +11152,8 @@ export function runCreepPhase(state: GameState): GameState {
         let ringPref = isMercGuard
           ? (distFromHome === 1 ? 12 : 8)
           : distFromHome * 10;
-        if (isBeastTideMap && isWandering && activeCastleCoords.length > 0) {
-          const minCastleDist = activeCastleCoords.reduce(
+        if (isBeastTideMap && isWandering && hostileTargetCastles.length > 0) {
+          const minCastleDist = hostileTargetCastles.reduce(
             (m, c) => Math.min(m, hexDistance(pos, c)),
             Number.POSITIVE_INFINITY,
           );

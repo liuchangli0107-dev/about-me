@@ -19,13 +19,17 @@ import {
   HYBRID_AFFINITY_COST_DISCOUNT,
   HYBRID_HERO_TEMPLATE_IDS,
   MAX_CASTLE_LEVEL,
+  REGULAR_UNIT_REVIVE_COST_MULTIPLIER,
+  REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL,
   UNIT_TEMPLATES,
   getEffectiveRecruitCost,
   getHeroReviveCost,
+  getRegularUnitReviveCost,
   getUnitPopulationCost,
   hasParentRaceAffinity,
   isGoblinRace,
   type FallenHeroRecord,
+  type FallenUnitRecord,
   type SideHeroCounts,
   type UpgradeBuildingInfo,
 } from '../core/state';
@@ -42,12 +46,16 @@ interface RecruitModalProps {
   readonly livingHybridHeroIds?: readonly string[];
   readonly takenHeroIds?: readonly string[];
   readonly fallenHeroes?: readonly FallenHeroRecord[];
+  readonly fallenUnits?: readonly FallenUnitRecord[];
+  readonly startingCastleLevel?: number;
+  readonly canReviveRegularUnits?: boolean;
   readonly availableCastles: readonly OffsetCoord[];
   readonly selectedCastle: OffsetCoord;
   readonly castleUpgradeInfo?: UpgradeBuildingInfo | null;
   readonly onSelectCastle: (coord: OffsetCoord) => void;
   readonly onRecruit: (templateId: string, castle: OffsetCoord) => void;
   readonly onReviveHero?: (heroUnitId: string, castle: OffsetCoord) => void;
+  readonly onReviveFallenUnit?: (fallenUnitId: string, castle: OffsetCoord) => void;
   readonly onUpgradeCastle?: (castle: OffsetCoord) => void;
   readonly onCancel: () => void;
 }
@@ -64,12 +72,16 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   livingHybridHeroIds = [],
   takenHeroIds,
   fallenHeroes = [],
+  fallenUnits = [],
+  startingCastleLevel = 1,
+  canReviveRegularUnits = false,
   availableCastles,
   selectedCastle,
   castleUpgradeInfo,
   onSelectCastle,
   onRecruit,
   onReviveHero,
+  onReviveFallenUnit,
   onUpgradeCastle,
   onCancel,
 }) => {
@@ -270,6 +282,70 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Lv5 Starting Castle Regular Fallen Unit Revival */}
+          {onReviveFallenUnit && fallenUnits.length > 0 && (
+            <div className="pb-3 mb-2 border-b border-amber-500/35 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-bold text-amber-300">
+                <span>
+                  ⚱️ 滿級初始主堡復活陣亡單位（需初始主堡 Lv{REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL} · {REGULAR_UNIT_REVIVE_COST_MULTIPLIER} 倍造價＋等級費）
+                </span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  目前初始主堡 Lv{startingCastleLevel}
+                </span>
+              </div>
+              {!canReviveRegularUnits ? (
+                <div className="px-3 py-2 rounded-xl bg-slate-800/70 border border-slate-700 text-[11px] text-slate-400">
+                  🔒 尚有 {fallenUnits.length} 名一般陣亡單位可復活；請先將初始主堡升至滿級（Lv{REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL}）以解鎖。
+                </div>
+              ) : (
+                fallenUnits.map((rec) => {
+                  const reviveCost = getRegularUnitReviveCost(rec, preset.raceId);
+                  const popCost = getUnitPopulationCost(
+                    rec.unitSnapshot ?? { level: rec.level, typeId: rec.typeId },
+                  );
+                  const hasPopRoom = populationUsed + popCost <= populationCap;
+                  const canAfford = gold >= reviveCost && hasPopRoom;
+                  return (
+                    <div
+                      key={`revive-unit-${rec.id}`}
+                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                        canAfford
+                          ? 'bg-amber-950/35 border-amber-400/65 hover:border-amber-300'
+                          : 'bg-slate-900/60 border-amber-500/20 opacity-60'
+                      }`}
+                    >
+                      <div className="flex-1 min-w-[200px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-amber-100">
+                            ⚱️ {rec.name}
+                          </span>
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                            Lv{rec.level} · 人口 {popCost}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-1">
+                          第 {rec.turnFallen} 回合陣亡（擊殺者：{rec.killerName}）
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => onReviveFallenUnit(rec.id, selectedCastle)}
+                        className="px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
+                      >
+                        {!hasPopRoom
+                          ? '人口已滿'
+                          : gold >= reviveCost
+                            ? `⚱️ 復活 (${reviveCost}G)`
+                            : `需 ${reviveCost}G`}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           )}
 

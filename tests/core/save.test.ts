@@ -5,6 +5,7 @@ import {
   serializeGameSave,
 } from '../../src/core/save';
 import {
+  createGameUnit,
   createInitialSkirmishState,
   endTurn,
   getTurnOrder,
@@ -122,6 +123,68 @@ describe('Save/Load serialization and validation', () => {
       expect(getTurnOrder(legacyParsed.payload.state)).toEqual(
         legacyParsed.payload.state.activeSides,
       );
+    }
+  });
+
+  it('preserves caravan escorts, trade airship altitude state, and startingKeepCoords on round-trip and defaults legacy escorts safely', () => {
+    const base = createInitialSkirmishState(20261230, 'twin-castles', { player: 'goblin', enemy: 'orc' }, 2);
+    const escortSnap = createGameUnit('esc-1', 'warrior', 'player', { col: 2, row: 2 }, { race: 'goblin', level: 2 });
+    const airship = createGameUnit('ship-1', 'trade-airship', 'player', { col: 3, row: 3 }, {
+      race: 'goblin',
+      flying: true,
+      highAltitudeCapable: true,
+      isLowAltitude: true,
+      escorts: [escortSnap],
+    });
+    const customState = {
+      ...base,
+      units: [...base.units, airship],
+    };
+    const raw = serializeGameSave(customState, true);
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const loadedShip = parsed.payload.state.units.find((u) => u.id === 'ship-1')!;
+      expect(loadedShip.highAltitudeCapable).toBe(true);
+      expect(loadedShip.isLowAltitude).toBe(true);
+      expect(loadedShip.escorts).toHaveLength(1);
+      expect(loadedShip.escorts![0].id).toBe('esc-1');
+      expect(parsed.payload.state.startingKeepCoords?.player).toEqual(
+        base.startingKeepCoords?.player,
+      );
+    }
+
+    // Legacy save without escorts field treats unit.escorts ?? [] safely
+    const legacyObj = JSON.parse(raw);
+    const shipObj = legacyObj.state.units.find((u: { id: string }) => u.id === 'ship-1');
+    delete shipObj.escorts;
+    const legacyParsed = parseGameSave(JSON.stringify(legacyObj));
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      const loadedLegacyShip = legacyParsed.payload.state.units.find((u) => u.id === 'ship-1')!;
+      expect(loadedLegacyShip.escorts ?? []).toEqual([]);
+    }
+  });
+
+  it('preserves dragonRiderFeudTriggered on round-trip and defaults legacy saves to false', () => {
+    const base = createInitialSkirmishState(20261231, 'twin-castles', { player: 'human', enemy: 'dragonkin' }, 2);
+    const feudState = {
+      ...base,
+      dragonRiderFeudTriggered: true,
+    };
+    const raw = serializeGameSave(feudState, true);
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.state.dragonRiderFeudTriggered).toBe(true);
+    }
+
+    const legacyObj = JSON.parse(raw);
+    delete legacyObj.state.dragonRiderFeudTriggered;
+    const legacyParsed = parseGameSave(JSON.stringify(legacyObj));
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(Boolean(legacyParsed.payload.state.dragonRiderFeudTriggered)).toBe(false);
     }
   });
 });

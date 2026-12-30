@@ -378,13 +378,15 @@ const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setBusyAction('start');
     setError('');
     try {
+      const sideControl = buildSideControlFromSeats(selectedRoom.seats);
       const initialState = createInitialSkirmishState(
         undefined,
         selectedRoom.mapId,
         DEFAULT_FACTION_MATCHUP,
         selectedRoom.playerCount,
+        undefined,
+        { sideControl },
       );
-      const sideControl = buildSideControlFromSeats(selectedRoom.seats);
       const payload = createSavePayload(
         initialState,
         sideControl,

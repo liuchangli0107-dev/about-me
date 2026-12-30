@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   chooseBestAdvancement,
+  stepAiDiplomacyAndEconomy,
   stepAiHireMercenary,
   stepAiPromote,
   stepAiRecruit,
@@ -74,11 +75,14 @@ import {
   REXXAR_COMPANIONS,
   WILD_FAMILY_DEFS,
   advanceUnit,
+  assignCaravanEscort,
   attackBuilding,
   attackUnit,
   buildVillageWithTownCore,
+  canAttackerReachTargetAltitude,
   canCompleteEnvoyMission,
   canPromoteUnit,
+  canReviveRegularUnitsAtStartingCastle,
   canSignNestKinPact,
   canSubjugateCreep,
   canUndo,
@@ -92,9 +96,11 @@ import {
   endTurn,
   CARAVAN_TRADE_XP_GAIN,
   clearCaravanTradeRoute,
+  DEFAULT_AI_DIFFICULTY,
   getAccessibleGoblinCaravanCastles,
   getAccessibleMercCamps,
   getActiveSides,
+  getAiDifficulty,
   getAvailableTwoHeadedAwakeningSkills,
   getBuildingHp,
   getBuildingUpgradeInfo,
@@ -111,18 +117,22 @@ import {
   getMinRecruitCost,
   getPromotionCost,
   getRecruitableCastleHexes,
+  getRevivableFallenUnits,
   getRevivableHeroes,
   getShrineBonus,
   getSideHeroCounts,
   getSideLabel,
   getSidePopulationCap,
   getSidePopulationUsed,
+  getStartingCastleKeepInfo,
   getStartingLordClassCandidates,
   getUnitMaxLevel,
   getUnitPromotionOptions,
   hasMercNonAggressionTreaty,
   hasNonAggressionTreaty,
   hireMercenary,
+  isDragonFeudHostilePair,
+  isEnvoyProtectedFromAttacker,
   isSapientWildFamily,
   isSiegeableBuilding,
   isUnitVisibleToSides,
@@ -132,6 +142,7 @@ import {
   recallRexxarCompanions,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  reviveFallenUnit,
   reviveHero,
   setCaravanTradeRoute,
   signOrCancelMercTreaty,
@@ -142,8 +153,10 @@ import {
   toggleFogOfWar,
   tradeWithCastle,
   undoLastAction,
+  unloadCaravanEscort,
   upgradeBuilding,
   waitUnit,
+  type AiDifficulty,
   type DiplomaticTreatyType,
   type EnvoyMissionType,
   type HistoryState,
@@ -247,6 +260,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     Partial<Record<PlayableFactionId, string>>
   >({});
   const [mapDraft, setMapDraft] = useState<MapPresetId>(DEFAULT_MAP_PRESET_ID);
+  const [aiDifficultyDraft, setAiDifficultyDraft] = useState<AiDifficulty>(
+    DEFAULT_AI_DIFFICULTY,
+  );
   const [playerCountDraft, setPlayerCountDraft] = useState<PlayerCount>(2);
   const [racialHatredDraft, setRacialHatredDraft] = useState<RacialHatredMap>({});
   const [showFactionModal, setShowFactionModal] = useState<boolean>(false);
@@ -302,7 +318,19 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const [cloudError, setCloudError] = useState<string>('');
   const [saveNotice, setSaveNotice] = useState<string>('');
   const [history, setHistory] = useState<HistoryState>(() =>
-    createHistoryState(createInitialSkirmishState()),
+    createHistoryState(
+      createInitialSkirmishState(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          aiDifficulty: DEFAULT_AI_DIFFICULTY,
+          sideControl: DEFAULT_SIDE_CONTROL,
+        },
+      ),
+    ),
   );
   const gameState = history.present;
   const undoAvailable = canUndo(history);
@@ -361,10 +389,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [gameState.pendingAwakenings, gameState.units, isMultiplayer, activeRoom, user?.id, sideControl]);
   const activeAwakening = localPendingAwakenings[0] ?? null;
+  const activeAwakeningTurnKey = activeAwakening
+    ? `${activeAwakening.entry.unitId}:${gameState.turn}:${gameState.activeFaction}`
+    : null;
   const showAwakeningModal = Boolean(
     activeAwakening &&
       gameState.winner === null &&
-      awakeningMinimizedUnitId !== activeAwakening.entry.unitId,
+      awakeningMinimizedUnitId !== activeAwakeningTurnKey,
   );
   const aiProcessedRef = useRef<Set<string>>(new Set());
   const aiPromotedTurnRef = useRef<string>('');
@@ -461,15 +492,20 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       return ids;
     }
     for (const u of gameState.units) {
+      const dragonFeudOverride = isDragonFeudHostilePair(gameState, selectedUnit, u);
       if (
         u.faction !== selectedUnit.faction &&
         isUnitVisibleToSides(gameState, u, [selectedUnit.faction as PlayableFactionId]) &&
-        !hasNonAggressionTreaty(gameState, selectedUnit.faction, u.faction) &&
-        !(
-          u.faction === 'creep' &&
-          Boolean(u.homeMercCamp) &&
-          hasMercNonAggressionTreaty(gameState, selectedUnit.faction)
-        ) &&
+        canAttackerReachTargetAltitude(selectedUnit, u) &&
+        (dragonFeudOverride ||
+          !hasNonAggressionTreaty(gameState, selectedUnit.faction, u.faction)) &&
+        !isEnvoyProtectedFromAttacker(gameState, selectedUnit.faction, u, selectedUnit) &&
+        (dragonFeudOverride ||
+          !(
+            u.faction === 'creep' &&
+            Boolean(u.homeMercCamp) &&
+            hasMercNonAggressionTreaty(gameState, selectedUnit.faction)
+          )) &&
         hexDistance(selectedUnit.position, u.position) === 1
       ) {
         ids.add(u.id);
@@ -804,8 +840,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       activeCount,
       gameState.racialHatred,
       {
+        aiDifficulty: aiDifficultyDraft,
         fogOfWar: Boolean(gameState.fogOfWar),
         customMapName: gameState.customMapName,
+        sideControl,
         startingLordClassBySide: startingLordClassDraft,
       },
     );
@@ -849,8 +887,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       nextPlayerCount,
       gameState.racialHatred,
       {
+        aiDifficulty: aiDifficultyDraft,
         fogOfWar: nextFogOfWar,
         customMapName,
+        sideControl,
         startingLordClassBySide: startingLordClassDraft,
       },
     );
@@ -885,7 +925,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       activeCount,
       gameState.racialHatred,
       {
+        aiDifficulty: aiDifficultyDraft,
         fogOfWar: Boolean(gameState.fogOfWar),
+        sideControl,
         startingLordClassBySide: startingLordClassDraft,
       },
     );
@@ -914,8 +956,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       clampedCount,
       gameState.racialHatred,
       {
+        aiDifficulty: aiDifficultyDraft,
         fogOfWar: Boolean(gameState.fogOfWar),
         customMapName: gameState.customMapName,
+        sideControl,
         startingLordClassBySide: startingLordClassDraft,
       },
     );
@@ -941,7 +985,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       playerCountDraft,
       racialHatredDraft,
       {
+        aiDifficulty: aiDifficultyDraft,
         fogOfWar: Boolean(gameState.fogOfWar),
+        sideControl,
         startingLordClassBySide: startingLordClassDraft,
       },
     );
@@ -1047,6 +1093,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     setSideControl({ ...payload.sideControl });
     setFactionDraft({ ...payload.state.factions });
     setMapDraft(payload.state.mapId ?? DEFAULT_MAP_PRESET_ID);
+    setAiDifficultyDraft(getAiDifficulty(payload.state));
     setPlayerCountDraft(getActiveSides(payload.state).length as PlayerCount);
     setRacialHatredDraft({ ...(payload.state.racialHatred ?? {}) });
     setPendingCombat(null);
@@ -1359,14 +1406,15 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     );
 
     const timer = window.setTimeout(() => {
-      // Run Lv5+ AI gold promotions once at the start of each AI faction's turn
+      // Run Lv5+ AI gold promotions & diplomacy/trade/prisoner checks once at the start of each AI faction's turn
       if (aiPromotedTurnRef.current !== turnKey) {
         aiPromotedTurnRef.current = turnKey;
         const promotedState = stepAiPromote(gameState);
-        if (promotedState !== gameState) {
+        const preparedState = stepAiDiplomacyAndEconomy(promotedState);
+        if (preparedState !== gameState) {
           setHistory((prev) => ({
             past: prev.past,
-            present: promotedState,
+            present: preparedState,
           }));
           setAiStepTick((t) => t + 1);
           return;
@@ -2672,6 +2720,51 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
   };
 
+  const handleReviveFallenUnitConfirm = (
+    fallenUnitId: string,
+    castleCoord: OffsetCoord,
+  ) => {
+    const res = reviveFallenUnit(gameState, fallenUnitId, castleCoord);
+    if (res.revivedUnit) {
+      playSoundEffect('recruit', soundEnabled);
+      pushFloatingText(
+        castleCoord,
+        `⚱️ 復活 ${res.revivedUnit.name} Lv${res.revivedUnit.level}`,
+        '#fcd34d',
+        -10,
+        1400,
+      );
+      setHistory((prev) => commitState(prev, res.state));
+      setSelectedUnitId(res.revivedUnit.id);
+      setRecruitCastle(null);
+      setSaveNotice(
+        `⚱️ 已透過滿級主堡花費 ${res.costPaid}G 復活 Lv${res.revivedUnit.level}「${res.revivedUnit.name}」！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleAssignCaravanEscort = (caravanId: string, escortUnitId: string) => {
+    const res = assignCaravanEscort(gameState, caravanId, escortUnitId);
+    if (res.ok && res.unit) {
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`🛡️ 「${res.unit.name}」已編入商隊隨扈（已釋放人口）！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleUnloadCaravanEscort = (caravanId: string, escortUnitId: string) => {
+    const res = unloadCaravanEscort(gameState, caravanId, escortUnitId);
+    if (res.ok && res.unit) {
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`⬇️ 隨扈「${res.unit.name}」已卸載至鄰近空地！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
   const handleHireMercenary = (
     templateId: string,
     campCoord: OffsetCoord,
@@ -3403,6 +3496,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                     onClick={() => {
                       setFactionDraft({ ...gameState.factions });
                       setMapDraft(gameState.mapId ?? DEFAULT_MAP_PRESET_ID);
+                      setAiDifficultyDraft(getAiDifficulty(gameState));
                       setPlayerCountDraft(currentPlayerCount);
                       setRacialHatredDraft({ ...(gameState.racialHatred ?? {}) });
                       setShowFactionModal(true);
@@ -4603,6 +4697,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
             onSetCaravanRoute={handleSetCaravanRoute}
             onClearCaravanRoute={handleClearCaravanRoute}
+            onAssignCaravanEscort={handleAssignCaravanEscort}
+            onUnloadCaravanEscort={handleUnloadCaravanEscort}
             onClose={() => setInspectedTarget(null)}
           />
         )}
@@ -4941,6 +5037,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             )
             .map((u) => u.typeId)}
           fallenHeroes={getRevivableHeroes(gameState, gameState.activeFaction)}
+          fallenUnits={getRevivableFallenUnits(gameState, gameState.activeFaction)}
+          startingCastleLevel={
+            getStartingCastleKeepInfo(gameState, gameState.activeFaction)?.level ?? 1
+          }
+          canReviveRegularUnits={canReviveRegularUnitsAtStartingCastle(
+            gameState,
+            gameState.activeFaction,
+          )}
           availableCastles={availableCastles}
           selectedCastle={recruitCastle}
           castleUpgradeInfo={getBuildingUpgradeInfo(
@@ -4951,6 +5055,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           onSelectCastle={setRecruitCastle}
           onRecruit={handleRecruitConfirm}
           onReviveHero={handleReviveHeroConfirm}
+          onReviveFallenUnit={handleReviveFallenUnitConfirm}
           onUpgradeCastle={(castleCoord) => handleUpgradeBuilding(castleCoord)}
           onCancel={() => setRecruitCastle(null)}
         />
@@ -4960,11 +5065,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
         <FactionSetupModal
           playerCount={playerCountDraft}
           selectedMapId={mapDraft}
+          aiDifficulty={aiDifficultyDraft}
           factions={factionDraft}
           startingLordClassBySide={startingLordClassDraft}
           racialHatred={racialHatredDraft}
           onSelectPlayerCount={setPlayerCountDraft}
           onSelectMapId={setMapDraft}
+          onSelectAiDifficulty={setAiDifficultyDraft}
           onSelectFaction={(side, id) => {
             setFactionDraft((prev) => ({ ...prev, [side]: id }));
             setStartingLordClassDraft((prev) => {
@@ -5042,7 +5149,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           picksRequired={activeAwakening.entry.picksRequired}
           error={awakeningError}
           onConfirm={handleConfirmAwakeningSkills}
-          onMinimize={() => setAwakeningMinimizedUnitId(activeAwakening.entry.unitId)}
+          onMinimize={() => setAwakeningMinimizedUnitId(activeAwakeningTurnKey)}
         />
       )}
       {/* Unit Codex / Encyclopedia Modal */}

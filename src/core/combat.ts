@@ -30,7 +30,9 @@ export type UnitAbility =
   | 'leadership'
   | 'skirmisher'
   | 'swarm'
-  | 'devour';
+  | 'devour'
+  | 'runic-power'
+  | 'runic-bulwark';
 export type Alignment = 'lawful' | 'neutral' | 'chaotic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -44,7 +46,27 @@ export const UNIT_ABILITY_LABELS: Readonly<Record<UnitAbility, string>> = {
   skirmisher: '游擊(無視ZoC)',
   swarm: '群聚(+10%/友)',
   devour: '吞噬(擊殺習技)',
+  'runic-power': '符文符能(攻+15%/防-15%)',
+  'runic-bulwark': '鮮血符盾(減傷+25%)',
 };
+
+export const RUNIC_POWER_OFFENSE_BONUS = 15;
+export const RUNIC_POWER_DEFENSE_BONUS = 15;
+export const RUNIC_BULWARK_DEFENSE_BONUS = 25;
+
+export function getRunicOffenseBonus(unit: Pick<CombatUnit, 'abilities'>): number {
+  return unit.abilities?.includes('runic-power') ? RUNIC_POWER_OFFENSE_BONUS : 0;
+}
+
+export function getRunicDefenseBonus(unit: Pick<CombatUnit, 'abilities'>): number {
+  if (unit.abilities?.includes('runic-bulwark')) {
+    return RUNIC_BULWARK_DEFENSE_BONUS;
+  }
+  if (unit.abilities?.includes('runic-power')) {
+    return RUNIC_POWER_DEFENSE_BONUS;
+  }
+  return 0;
+}
 
 export const SWARM_BONUS_PER_ALLY = 10;
 export const SWARM_MAX_BONUS = 40;
@@ -555,7 +577,12 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
   const defenderWeapon = selectDefenderWeapon(defender, attackerWeapon.range);
 
   const atkTodBonus = getTimeOfDayBonus(attacker.alignment, timeOfDay);
-  const defResVsAtk = defender.resistances?.[attackerWeapon.type] ?? 0;
+  const atkRunicBonus = getRunicOffenseBonus(attacker);
+  const defResVsAtk = Math.min(
+    75,
+    (defender.resistances?.[attackerWeapon.type] ?? 0) +
+      getRunicDefenseBonus(defender),
+  );
   const atkDamage = calculateModifiedDamage(
     attackerWeapon.damage,
     attacker.alignment,
@@ -564,7 +591,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
     attackerLeadershipBonus,
     Boolean(attacker.slowed),
     attackerAffinityBonus,
-    attackerSwarmBonus,
+    attackerSwarmBonus + atkRunicBonus,
     attackerShrineBonus,
     attackerMercHatredBonus,
   );
@@ -578,8 +605,13 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
   );
 
   const defTodBonus = getTimeOfDayBonus(defender.alignment, timeOfDay);
+  const defRunicBonus = getRunicOffenseBonus(defender);
   const atkResVsDef = defenderWeapon
-    ? (attacker.resistances?.[defenderWeapon.type] ?? 0)
+    ? Math.min(
+        75,
+        (attacker.resistances?.[defenderWeapon.type] ?? 0) +
+          getRunicDefenseBonus(attacker),
+      )
     : 0;
   const defDamage = defenderWeapon
     ? calculateModifiedDamage(
@@ -590,7 +622,7 @@ export function predictCombat(params: PredictCombatParams): CombatPrediction {
         defenderLeadershipBonus,
         Boolean(defender.slowed),
         defenderAffinityBonus,
-        defenderSwarmBonus,
+        defenderSwarmBonus + defRunicBonus,
         defenderShrineBonus,
         defenderMercHatredBonus,
       )
@@ -708,7 +740,7 @@ export function resolveCombat(
           prediction.attacker.leadershipBonus,
           true,
           prediction.attacker.affinityBonus,
-          prediction.attacker.swarmBonus,
+          prediction.attacker.swarmBonus + getRunicOffenseBonus(attacker),
           prediction.attacker.shrineBonus,
         )
       : 0;
@@ -722,7 +754,7 @@ export function resolveCombat(
           prediction.defender.leadershipBonus,
           true,
           prediction.defender.affinityBonus,
-          prediction.defender.swarmBonus,
+          prediction.defender.swarmBonus + getRunicOffenseBonus(defender),
           prediction.defender.shrineBonus,
         )
       : 0;

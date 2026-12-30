@@ -27,21 +27,25 @@ import {
   type PlayerCount,
 } from '../core/pathfinding';
 import {
+  DEFAULT_AI_DIFFICULTY,
   FACTION_LABELS,
   STARTING_LORD_DAMAGE_BONUS,
   STARTING_LORD_HP_BONUS,
   UNIT_TEMPLATES,
   getStartingLordClassCandidates,
+  type AiDifficulty,
 } from '../core/state';
 
 interface FactionSetupModalProps {
   readonly playerCount: PlayerCount;
   readonly selectedMapId: MapPresetId;
+  readonly aiDifficulty?: AiDifficulty;
   readonly factions: Readonly<Record<PlayableFactionId, FactionPresetId>>;
   readonly startingLordClassBySide?: Readonly<Partial<Record<PlayableFactionId, string>>>;
   readonly racialHatred: RacialHatredMap;
   readonly onSelectPlayerCount: (count: PlayerCount) => void;
   readonly onSelectMapId: (mapId: MapPresetId) => void;
+  readonly onSelectAiDifficulty?: (difficulty: AiDifficulty) => void;
   readonly onSelectFaction: (side: PlayableFactionId, id: FactionPresetId) => void;
   readonly onSelectStartingLordClass?: (
     side: PlayableFactionId,
@@ -92,11 +96,13 @@ const CAMP_BADGE: Readonly<Record<CampId, string>> = {
 const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
   playerCount,
   selectedMapId,
+  aiDifficulty = DEFAULT_AI_DIFFICULTY,
   factions,
   startingLordClassBySide = {},
   racialHatred,
   onSelectPlayerCount,
   onSelectMapId,
+  onSelectAiDifficulty,
   onSelectFaction,
   onSelectStartingLordClass,
   onChangeRacialHatred,
@@ -424,6 +430,53 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
             </select>
           </div>
         </div>
+
+        {/* AI Difficulty Selector (Pure Tactical Weights) */}
+        {onSelectAiDifficulty && (
+          <div className="px-6 py-3 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-amber-300">
+                🧠 AI 智慧等級（純戰術權重微調，無資源／屬性作弊）
+              </div>
+              <p className="text-[11px] text-slate-400">
+                休閒偏保守延後搶英雄；標準與困難皆會執行商隊貿易、外交條約與戰俘處理，困難更積極集火、拆巢與搶外環據點。
+              </p>
+            </div>
+            <div
+              role="group"
+              aria-label="選擇 AI 智慧等級"
+              className="flex items-center gap-1.5 bg-slate-950/70 p-1 rounded-xl border border-slate-700/80"
+            >
+              {(
+                [
+                  { id: 'casual', label: '🌱 休閒' },
+                  { id: 'normal', label: '⚖️ 標準' },
+                  { id: 'hard', label: '🔥 困難' },
+                ] as const
+              ).map((opt) => {
+                const active = aiDifficulty === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSelectAiDifficulty(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      active
+                        ? opt.id === 'hard'
+                          ? 'bg-rose-600 text-white shadow'
+                          : opt.id === 'casual'
+                            ? 'bg-emerald-600 text-white shadow'
+                            : 'bg-sky-600 text-white shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Map Selector */}
         <div className="px-6 pt-4 pb-2 border-b border-slate-800">
