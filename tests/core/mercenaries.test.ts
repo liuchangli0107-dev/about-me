@@ -85,7 +85,11 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     for (const id of MAP_PRESET_IDS) {
       const map = createMapFromPreset(id);
       const camps = getMercCampCoords(map);
-      expect(camps.length).toBeGreaterThanOrEqual(2);
+      if (id === 'beast-tide-pass') {
+        expect(camps.length).toBe(0);
+      } else {
+        expect(camps.length).toBeGreaterThanOrEqual(2);
+      }
     }
 
     expect(MERCENARY_BRANCH_IDS).toEqual([

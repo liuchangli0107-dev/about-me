@@ -160,12 +160,19 @@ export type MapPresetId =
   | 'sixteen-castles'
   | 'azeroth-grand-war';
 
+export interface BeastTideDragonSite {
+  readonly color: 'red' | 'blue' | 'green' | 'bronze' | 'black';
+  readonly coord: OffsetCoord;
+}
+
 export interface BeastTideConfig {
   readonly initialWildNests: number;
   readonly minCastleNestDistance: number;
   readonly startTurn: number;
   readonly interval: number;
   readonly extraSpawnsPerNest: number;
+  readonly miniDragonRaidSites?: readonly BeastTideDragonSite[];
+  readonly wildNestAnchorSites?: readonly OffsetCoord[];
 }
 
 export interface BeastTideWaveInfo {
@@ -1225,11 +1232,7 @@ function buildBeastTidePass(): BuiltPreset {
     if (grid[r][34] !== 'C') grid[r][34] = 'G';
   }
 
-  // 側翼雙中立傭兵營地（M）
-  placePointBuilding(grid, placed, 6, 19, 'M', MIN_BUILDING_SPACING, 'G');
-  placePointBuilding(grid, placed, 47, 19, 'M', MIN_BUILDING_SPACING, 'G');
-
-  // 外環高風險無主城鎮（T，出城高報酬誘因）
+  // 外環高風險無主城鎮（T，出城高報酬誘因；本圖不配置傭兵營地）
   placePointBuilding(grid, placed, 27, 2, 'T', MIN_BUILDING_SPACING, 'G');
   placePointBuilding(grid, placed, 27, 35, 'T', MIN_BUILDING_SPACING, 'G');
 
@@ -1238,6 +1241,58 @@ function buildBeastTidePass(): BuiltPreset {
   placePointBuilding(grid, placed, 48, 4, 'V', MIN_BUILDING_SPACING, 'G');
   placePointBuilding(grid, placed, 5, 34, 'V', MIN_BUILDING_SPACING, 'G');
   placePointBuilding(grid, placed, 48, 34, 'V', MIN_BUILDING_SPACING, 'G');
+
+  // 外環五色巨龍迷你巢穴地貌標定（確保核心格與 6 鄰格皆為合法可通行自然地形，遠離主堡與城鎮村莊）
+  const dragonSiteTerrains: ReadonlyArray<{
+    readonly coord: OffsetCoord;
+    readonly tile: string;
+  }> = [
+    { coord: { col: 5, row: 19 }, tile: 'H' },   // red（西翼荒丘）
+    { coord: { col: 15, row: 2 }, tile: 'S' },   // blue（北西雪原）
+    { coord: { col: 39, row: 2 }, tile: 'F' },   // green（北東密林）
+    { coord: { col: 48, row: 19 }, tile: 'D' },  // bronze（東翼沙原）
+    { coord: { col: 39, row: 35 }, tile: 'H' },  // black（南東岩丘）
+  ];
+  for (const site of dragonSiteTerrains) {
+    grid[site.coord.row][site.coord.col] = site.tile;
+    for (let r = Math.max(0, site.coord.row - 1); r <= Math.min(rows - 1, site.coord.row + 1); r++) {
+      for (let c = Math.max(0, site.coord.col - 1); c <= Math.min(cols - 1, site.coord.col + 1); c++) {
+        if (
+          (c !== site.coord.col || r !== site.coord.row) &&
+          hexDistance({ col: c, row: r }, site.coord) === 1 &&
+          (grid[r][c] === 'R' || grid[r][c] === 'X')
+        ) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
+
+  // 外環 7 族動態野怪巢穴均勻錨點（與 5 座龍巢合圍成東西南北各 3 座、兩兩間距 >= 9 格之均勻環陣）
+  const wildAnchorCoords: readonly OffsetCoord[] = [
+    { col: 5, row: 10 },  // 西北上翼
+    { col: 5, row: 28 },  // 西南下翼
+    { col: 15, row: 35 }, // 南西外環
+    { col: 24, row: 3 },  // 北中外環
+    { col: 48, row: 10 }, // 東北上翼
+    { col: 48, row: 28 }, // 東南下翼
+    { col: 30, row: 34 }, // 南中外環
+  ];
+  for (const anchor of wildAnchorCoords) {
+    if (grid[anchor.row][anchor.col] === 'R' || grid[anchor.row][anchor.col] === 'X') {
+      grid[anchor.row][anchor.col] = 'G';
+    }
+    for (let r = Math.max(0, anchor.row - 1); r <= Math.min(rows - 1, anchor.row + 1); r++) {
+      for (let c = Math.max(0, anchor.col - 1); c <= Math.min(cols - 1, anchor.col + 1); c++) {
+        if (
+          hexDistance({ col: c, row: r }, anchor) === 1 &&
+          (grid[r][c] === 'R' || grid[r][c] === 'X')
+        ) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
 
   const nwS = startersFromCastle(nw, cols, rows, grid);
   const neS = startersFromCastle(ne, cols, rows, grid);
@@ -1311,13 +1366,29 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
     sizeLabel: '54×38 · 獸潮',
     castleCount: 4,
     description:
-      '2,052 格中型獸潮防禦戰場（最多 4 人）！內環 4 城道路互連、中環河橋隘口與側翼雙傭兵營，外環滿編 7 族野怪巢穴合圍並自第 3 回合起每 4 回合發動獸潮波次（清巢即停刷）。',
+      '2,052 格中型獸潮防禦戰場（最多 4 人，無傭兵營地）！內環 4 城道路互連、中環河橋隘口，外環滿編 7 族動態野怪巢穴合圍並駐紮五色巨龍迷你巢穴，自第 3 回合起每 4 回合發動獸潮波次（清巢即停刷）。',
     beastTide: {
       initialWildNests: 7,
       minCastleNestDistance: 7,
       startTurn: 3,
       interval: 4,
       extraSpawnsPerNest: 1,
+      miniDragonRaidSites: [
+        { color: 'red', coord: { col: 5, row: 19 } },
+        { color: 'blue', coord: { col: 15, row: 2 } },
+        { color: 'green', coord: { col: 39, row: 2 } },
+        { color: 'bronze', coord: { col: 48, row: 19 } },
+        { color: 'black', coord: { col: 39, row: 35 } },
+      ],
+      wildNestAnchorSites: [
+        { col: 5, row: 10 },
+        { col: 5, row: 28 },
+        { col: 15, row: 35 },
+        { col: 24, row: 3 },
+        { col: 48, row: 10 },
+        { col: 48, row: 28 },
+        { col: 30, row: 34 },
+      ],
     },
     ...BUILT_BEAST_TIDE_PASS,
   },

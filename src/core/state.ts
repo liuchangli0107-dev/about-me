@@ -4473,33 +4473,156 @@ export function buildInitialWildNests(
     return familyBag.pop()!;
   };
 
+  const spawnRaidDragonNest = (
+    raidTier: 'major' | 'mini',
+    dragonColor: DragonFlightColor,
+    raidCenter: OffsetCoord,
+  ) => {
+    const flightDef = DRAGON_FLIGHT_DEFS[dragonColor];
+    const raidNestId = `raid-${raidTier}-${dragonColor}-${seq++}`;
+    const bossId = `raid-boss-${seq++}`;
+    const bossTplId =
+      raidTier === 'major' ? CREEP_DRAGON_HERO_TEMPLATE_ID : flightDef.adultTemplateId;
+    occupiedKeys.add(hexKey(raidCenter));
+    placedCenters.push(raidCenter);
+
+    const bossUnit = createGameUnit(bossId, bossTplId, 'creep', raidCenter, {
+      race: 'creep',
+      nestId: raidNestId,
+      wildRole: 'guardian',
+      isElite: true,
+      isDetectorElite: true,
+    });
+    guardians.push(bossUnit);
+
+    const whelpPositions = getNeighbors(raidCenter, map)
+      .filter((nb) => {
+        if (occupiedKeys.has(hexKey(nb))) return false;
+        const tid = getTerrainAt(map, nb)?.id;
+        return Boolean(
+          tid &&
+            tid !== 'lair' &&
+            tid !== 'castle' &&
+            tid !== 'merc-camp' &&
+            tid !== 'village' &&
+            tid !== 'town' &&
+            tid !== 'river' &&
+            tid !== 'mountain',
+        );
+      })
+      .slice(0, 2);
+
+    let totalRaidHp = bossUnit.maxHp;
+    for (const wPos of whelpPositions) {
+      occupiedKeys.add(hexKey(wPos));
+      const whelp = createGameUnit(
+        `raid-whelp-${seq++}`,
+        flightDef.whelpTemplateId,
+        'creep',
+        wPos,
+        {
+          race: 'creep',
+          nestId: raidNestId,
+          wildRole: 'patrol',
+          isElite: false,
+          isDetectorElite: false,
+        },
+      );
+      totalRaidHp += whelp.maxHp;
+      guardians.push(whelp);
+    }
+
+    nests.push({
+      id: raidNestId,
+      family: 'lion',
+      center: raidCenter,
+      level: raidTier === 'major' ? 3 : 2,
+      guardianUnitId: bossId,
+      nextUpgradeTurn: 9999,
+      nextSpawnTurn: 9999,
+      alive: true,
+      nestKind: 'raid',
+      raidTier,
+      dragonColor,
+      raidState: 'idle',
+      raidDamageBySide: {},
+      raidTotalHp: totalRaidHp,
+    });
+  };
+
   const beastTide = mapId ? MAP_PRESETS[mapId]?.beastTide : undefined;
+
+  // 若地圖配置固定五色巨龍迷你巢穴（如 beast-tide-pass），優先落位以確保外環 7 族動態野巢與其零重疊且維持安全間距
+  const hasFixedFiveFlightRaids = Boolean(beastTide?.miniDragonRaidSites?.length);
+  if (hasFixedFiveFlightRaids && beastTide?.miniDragonRaidSites) {
+    for (const site of beastTide.miniDragonRaidSites) {
+      if (
+        isValidWildNestSite(
+          map,
+          site.coord,
+          castleCoords,
+          placedCenters,
+          WILD_NEST_MIN_CASTLE_DIST,
+          castleOwners,
+          {},
+          undefined,
+          occupiedKeys,
+          WILD_NEST_MIN_NEST_DIST,
+        )
+      ) {
+        spawnRaidDragonNest('mini', site.color, site.coord);
+      }
+    }
+  }
+
   const maxWildNests = beastTide ? beastTide.initialWildNests : getMaxWildNestsForMap(map);
   const castleDistSchedule = beastTide
     ? [beastTide.minCastleNestDistance]
     : [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST];
+  const fixedWildAnchors = beastTide?.wildNestAnchorSites
+    ? shuffleWithRng([...beastTide.wildNestAnchorSites], nestRng)
+    : null;
   for (let i = 0; i < maxWildNests; i++) {
     let chosen: OffsetCoord | null = null;
-    for (const minDist of castleDistSchedule) {
-      for (const coord of shuffledCandidates) {
-        if (
-          isValidWildNestSite(
-            map,
-            coord,
-            castleCoords,
-            placedCenters,
-            minDist,
-            castleOwners,
-            {},
-            undefined,
-            occupiedKeys,
-          )
-        ) {
-          chosen = coord;
-          break;
+    const anchorCandidate = fixedWildAnchors?.[i];
+    if (
+      anchorCandidate &&
+      isValidWildNestSite(
+        map,
+        anchorCandidate,
+        castleCoords,
+        placedCenters,
+        castleDistSchedule[0],
+        castleOwners,
+        {},
+        undefined,
+        occupiedKeys,
+      )
+    ) {
+      chosen = anchorCandidate;
+    }
+    if (!chosen) {
+      for (const minDist of castleDistSchedule) {
+        for (const coord of shuffledCandidates) {
+          if (
+            isValidWildNestSite(
+              map,
+              coord,
+              castleCoords,
+              placedCenters,
+              minDist,
+              castleOwners,
+              {},
+              undefined,
+              occupiedKeys,
+            )
+          ) {
+            chosen = coord;
+            break;
+          }
         }
+        if (chosen) break;
       }
-      if (chosen) break;
     }
 
     if (!chosen) break;
@@ -4539,12 +4662,14 @@ export function buildInitialWildNests(
     });
   }
 
-  // 靜態龍族副本巢穴：大型圖生成 1 座 major（奧妮克希亞）；中型圖生成 1 座 mini（五色巨龍迷你巢穴）
-  const raidTier: 'major' | 'mini' | null = isMajorRaidEligibleMap(map)
-    ? 'major'
-    : isMiniRaidEligibleMap(map)
-      ? 'mini'
-      : null;
+  // 靜態龍族副本巢穴（未設定固定五色巢穴之地圖）：大型圖生成 1 座 major（奧妮克希亞）；中型圖生成 1 座 mini（五色巨龍迷你巢穴）
+  const raidTier: 'major' | 'mini' | null = hasFixedFiveFlightRaids
+    ? null
+    : isMajorRaidEligibleMap(map)
+      ? 'major'
+      : isMiniRaidEligibleMap(map)
+        ? 'mini'
+        : null;
 
   if (raidTier) {
     const dragonColor: DragonFlightColor =
@@ -4605,73 +4730,7 @@ export function buildInitialWildNests(
     }
 
     if (raidCenter) {
-      const raidNestId = `raid-${raidTier}-${dragonColor}-${seq++}`;
-      const bossId = `raid-boss-${seq++}`;
-      const bossTplId =
-        raidTier === 'major' ? CREEP_DRAGON_HERO_TEMPLATE_ID : flightDef.adultTemplateId;
-      occupiedKeys.add(hexKey(raidCenter));
-      placedCenters.push(raidCenter);
-
-      const bossUnit = createGameUnit(bossId, bossTplId, 'creep', raidCenter, {
-        race: 'creep',
-        nestId: raidNestId,
-        wildRole: 'guardian',
-        isElite: true,
-        isDetectorElite: true,
-      });
-      guardians.push(bossUnit);
-
-      const whelpPositions = getNeighbors(raidCenter, map)
-        .filter((nb) => {
-          if (occupiedKeys.has(hexKey(nb))) return false;
-          const tid = getTerrainAt(map, nb)?.id;
-          return Boolean(
-            tid &&
-              tid !== 'lair' &&
-              tid !== 'castle' &&
-              tid !== 'merc-camp' &&
-              tid !== 'river' &&
-              tid !== 'mountain',
-          );
-        })
-        .slice(0, 2);
-
-      let totalRaidHp = bossUnit.maxHp;
-      for (const wPos of whelpPositions) {
-        occupiedKeys.add(hexKey(wPos));
-        const whelp = createGameUnit(
-          `raid-whelp-${seq++}`,
-          flightDef.whelpTemplateId,
-          'creep',
-          wPos,
-          {
-            race: 'creep',
-            nestId: raidNestId,
-            wildRole: 'patrol',
-            isElite: false,
-            isDetectorElite: false,
-          },
-        );
-        totalRaidHp += whelp.maxHp;
-        guardians.push(whelp);
-      }
-
-      nests.push({
-        id: raidNestId,
-        family: 'lion',
-        center: raidCenter,
-        level: raidTier === 'major' ? 3 : 2,
-        guardianUnitId: bossId,
-        nextUpgradeTurn: 9999,
-        nextSpawnTurn: 9999,
-        alive: true,
-        nestKind: 'raid',
-        raidTier,
-        dragonColor,
-        raidState: 'idle',
-        raidDamageBySide: {},
-        raidTotalHp: totalRaidHp,
-      });
+      spawnRaidDragonNest(raidTier, dragonColor, raidCenter);
     }
   }
 

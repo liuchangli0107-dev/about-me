@@ -31,6 +31,7 @@ import {
   createMapFromAscii,
   createMapFromPreset,
   getBeastTideWaveInfo,
+  getMercCampCoords,
   getMinBuildingDistance,
   getTerrainAt,
 } from '../../src/core/map';
@@ -938,7 +939,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(state.map.cols).toBe(cols);
       expect(state.map.rows).toBe(rows);
       expect(state.units.filter((u) => u.faction !== 'creep')).toHaveLength(2);
-      expect(state.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp)).length).toBeGreaterThanOrEqual(2);
+      const mercGuards = state.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp));
+      if (mapId === 'beast-tide-pass') {
+        expect(mercGuards).toHaveLength(0);
+      } else {
+        expect(mercGuards.length).toBeGreaterThanOrEqual(2);
+      }
 
       const occupied = new Set<string>();
       for (const u of state.units) {
@@ -5725,17 +5731,59 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           }
         }
 
+        // Zero mercenary camps or merc guards on beast-tide-pass
+        expect(getMercCampCoords(st.map)).toHaveLength(0);
+        expect(Object.keys(st.mercCampBranches ?? {})).toHaveLength(0);
+        expect(st.units.filter((u) => Boolean(u.homeMercCamp))).toHaveLength(0);
+
         const wildNests = (st.nests ?? []).filter((n) => n.nestKind !== 'raid' && n.alive);
         expect(wildNests).toHaveLength(7);
         expect(new Set(wildNests.map((n) => n.family)).size).toBe(7);
-        for (let i = 0; i < wildNests.length; i++) {
-          for (const cc of allCastleCoords) {
-            expect(hexDistance(wildNests[i].center, cc)).toBeGreaterThanOrEqual(7);
+
+        // All 5 chromatic mini dragon raid nests (red, blue, green, bronze, black) present with 1 adult + 2 whelps each
+        const dragonNests = (st.nests ?? []).filter((n) => n.nestKind === 'raid' && n.alive);
+        expect(dragonNests).toHaveLength(5);
+        expect(new Set(dragonNests.map((n) => n.dragonColor))).toEqual(
+          new Set(['red', 'blue', 'green', 'bronze', 'black']),
+        );
+        for (const dn of dragonNests) {
+          expect(dn.raidTier).toBe('mini');
+          expect(hasDragonBloodline(dn)).toBe(true);
+          const members = st.units.filter((u) => u.nestId === dn.id && u.hp > 0);
+          expect(members).toHaveLength(3);
+          for (const m of members) {
+            expect(hasDragonBloodline(m)).toBe(true);
           }
-          for (let j = i + 1; j < wildNests.length; j++) {
-            expect(hexDistance(wildNests[i].center, wildNests[j].center)).toBeGreaterThanOrEqual(4);
+          const tile = getTerrainAt(st.map, dn.center)?.id;
+          expect(tile).toBeDefined();
+          expect(['castle', 'village', 'town', 'merc-camp', 'river', 'mountain', 'lair']).not.toContain(tile);
+          for (const cc of allCastleCoords) {
+            expect(hexDistance(dn.center, cc)).toBeGreaterThanOrEqual(7);
           }
         }
+
+        // All 12 nest centers & spawned units have zero coordinate overlaps, pairwise distance >= 8,
+        // safe distance >= 7 from castles, and balanced coverage across all 4 quadrants (NW / NE / SW / SE) & sides (N / S / W / E)
+        const allNests = [...wildNests, ...dragonNests];
+        const centerKeys = new Set(allNests.map((n) => hexKey(n.center)));
+        expect(centerKeys.size).toBe(12);
+        const unitPosKeys = new Set(st.units.map((u) => hexKey(u.position)));
+        expect(unitPosKeys.size).toBe(st.units.length);
+        for (let i = 0; i < allNests.length; i++) {
+          for (const cc of allCastleCoords) {
+            expect(hexDistance(allNests[i].center, cc)).toBeGreaterThanOrEqual(7);
+          }
+          for (let j = i + 1; j < allNests.length; j++) {
+            expect(hexDistance(allNests[i].center, allNests[j].center)).toBeGreaterThanOrEqual(8);
+          }
+        }
+        // Verify all 4 quadrants (NW / NE / SW / SE) have wild nests so no side is left empty
+        const midCol = st.map.cols / 2;
+        const midRow = st.map.rows / 2;
+        expect(wildNests.some((n) => n.center.col < midCol && n.center.row < midRow)).toBe(true);
+        expect(wildNests.some((n) => n.center.col >= midCol && n.center.row < midRow)).toBe(true);
+        expect(wildNests.some((n) => n.center.col < midCol && n.center.row >= midRow)).toBe(true);
+        expect(wildNests.some((n) => n.center.col >= midCol && n.center.row >= midRow)).toBe(true);
       }
 
       // Verify Lv1 -> Lv5 reaches full 6 annexes without hitting rivers/mountains
@@ -5751,13 +5799,41 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       }
       expect(getOwnedCastleCluster(upgSt, keepCoord, 'player')).toHaveLength(7);
 
-      // Save & load preserves beast-tide-pass cleanly
+      // Verify caravan trade options & AI turn operate cleanly with 0 mercenary camps
+      const caravanSample = createGameUnit('test-car', 'kodo-caravan', 'player', keepCoord, { race: 'goblin' });
+      expect(Array.isArray(getCaravanTradeOptions(upgSt, caravanSample))).toBe(true);
+      const aiAfter = runAiTurn(upgSt, createFixedRng([0.3]));
+      expect(aiAfter.state.mapId).toBe('beast-tide-pass');
+
+      // Verify triggering dragonRiderFeudTriggered includes all 5 dragon nests & units in the dragon bloodline alliance
+      const dragonRiderSample = createGameUnit('dr-1', 'dragon-rider', 'player', keepCoord, {
+        race: 'human',
+        flying: true,
+      });
+      const feudSt: GameState = {
+        ...upgSt,
+        dragonRiderFeudTriggered: true,
+        units: [...upgSt.units, dragonRiderSample],
+      };
+      const feudDragonNests = (feudSt.nests ?? []).filter((n) => n.nestKind === 'raid' && n.alive);
+      expect(feudDragonNests).toHaveLength(5);
+      const feudDragonUnits = feudSt.units.filter((u) =>
+        feudDragonNests.some((dn) => dn.id === u.nestId),
+      );
+      expect(feudDragonUnits).toHaveLength(15);
+      for (const du of feudDragonUnits) {
+        expect(isDragonFeudHostilePair(feudSt, du, dragonRiderSample)).toBe(true);
+        expect(isDragonBloodlineAlliedPair(feudSt, du, feudDragonUnits[0])).toBe(true);
+      }
+
+      // Save & load preserves beast-tide-pass cleanly (7 wild + 5 mini dragon nests)
       const json = serializeGameSave(upgSt, { player: 'manual', enemy: 'ai' });
       const parsed = parseGameSave(json);
       expect(parsed.ok).toBe(true);
       if (parsed.ok) {
         expect(parsed.payload.state.mapId).toBe('beast-tide-pass');
         expect(parsed.payload.state.nests?.filter((n) => n.nestKind !== 'raid')).toHaveLength(7);
+        expect(parsed.payload.state.nests?.filter((n) => n.nestKind === 'raid')).toHaveLength(5);
       }
     });
 
