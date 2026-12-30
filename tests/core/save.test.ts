@@ -242,4 +242,112 @@ describe('Save/Load serialization and validation', () => {
       ).toBe(true);
     }
   });
+
+  it('round-trips 8-player (beast-tide-pass-8p) and 12-player (beast-tide-pass-12p) states with all nests intact', () => {
+    for (const { mapId, count, expectedWild } of [
+      { mapId: 'beast-tide-pass-8p' as const, count: 8 as const, expectedWild: 7 },
+      { mapId: 'beast-tide-pass-12p' as const, count: 12 as const, expectedWild: 9 },
+    ]) {
+      const state = createInitialSkirmishState(20261230, mapId, undefined, count, undefined, {
+        sideControl: { player: 'manual', side3: 'manual' },
+      });
+      const raw = serializeGameSave(state, { player: 'manual', side3: 'manual' });
+      const parsed = parseGameSave(raw);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        const loaded = parsed.payload.state;
+        expect(loaded.mapId).toBe(mapId);
+        expect(loaded.activeSides).toHaveLength(count);
+        expect(loaded.turnOrder).toHaveLength(count);
+        expect(loaded.nests).toHaveLength(expectedWild + 5);
+        expect(loaded.nests?.filter((n) => n.nestKind === 'wild')).toHaveLength(expectedWild);
+        expect(loaded.nests?.filter((n) => n.nestKind === 'raid')).toHaveLength(5);
+        expect(Object.keys(loaded.startingKeepCoords ?? {})).toHaveLength(count);
+      }
+    }
+  });
+
+  it('preserves 21-player All-Race Grand Brawl state (allRaceBrawl flag, 12 merc camps, 7 wild + 5 mini dragons + 1 Onyxia) on round-trip', () => {
+    const brawl = createInitialSkirmishState(20261230, 'azeroth-grand-war', undefined, 21, undefined, {
+      sideControl: { player: 'manual' },
+    });
+    const raw = serializeGameSave(brawl, { player: 'manual' });
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const loaded = parsed.payload.state;
+      expect(loaded.allRaceBrawl).toBe(true);
+      expect(loaded.activeSides).toHaveLength(21);
+      expect(loaded.nests?.filter((n) => n.nestKind === 'wild')).toHaveLength(7);
+      expect(loaded.nests?.filter((n) => n.nestKind === 'raid' && n.raidTier === 'mini')).toHaveLength(5);
+      expect(loaded.nests?.filter((n) => n.nestKind === 'raid' && n.raidTier === 'major')).toHaveLength(1);
+    }
+  });
+
+  it('preserves classic elite / rare-elite, new wild poolFamily, and Beast Tide wave leader fields across save/load round-trip', () => {
+    const base = createInitialSkirmishState(20261230, 'beast-tide-pass-12p', undefined, 12);
+    const waveLeader = createGameUnit('wl-1', 'rare-elite', 'creep', { col: 43, row: 24 }, {
+      race: 'creep',
+      nestId: base.nests?.find((n) => n.nestKind === 'wild')?.id,
+      wildRole: 'wandering',
+      isElite: true,
+      eliteTier: 'rare-elite',
+      isWaveLeader: true,
+      isDetectorElite: true,
+    });
+    const devilsaurLeader = createGameUnit('wl-dino', 'devilsaur', 'creep', { col: 44, row: 24 }, {
+      race: 'creep',
+      nestId: base.nests?.find((n) => n.nestKind === 'wild')?.id,
+      wildRole: 'wandering',
+      isElite: true,
+      eliteTier: 'rare-elite',
+      isWaveLeader: true,
+      isDetectorElite: true,
+    });
+    const moltenGiant = createGameUnit('wl-molten', 'molten-giant', 'creep', { col: 45, row: 24 }, {
+      race: 'creep',
+      wildRole: 'wandering',
+      isElite: true,
+      eliteTier: 'elite',
+    });
+    const withLeader = {
+      ...base,
+      units: [...base.units, waveLeader, devilsaurLeader, moltenGiant],
+    };
+    const raw = serializeGameSave(withLeader, true);
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const loadedLeader = parsed.payload.state.units.find((u) => u.id === 'wl-1')!;
+      expect(loadedLeader.eliteTier).toBe('rare-elite');
+      expect(loadedLeader.isWaveLeader).toBe(true);
+      expect(loadedLeader.isDetectorElite).toBe(true);
+
+      const loadedDino = parsed.payload.state.units.find((u) => u.id === 'wl-dino')!;
+      expect(loadedDino.typeId).toBe('devilsaur');
+      expect(loadedDino.eliteTier).toBe('rare-elite');
+      expect(loadedDino.isWaveLeader).toBe(true);
+
+      const loadedMolten = parsed.payload.state.units.find((u) => u.id === 'wl-molten')!;
+      expect(loadedMolten.typeId).toBe('molten-giant');
+      expect(loadedMolten.eliteTier).toBe('elite');
+
+      // WildNest poolFamily is preserved across save/load
+      const wildPoolFamilies = (parsed.payload.state.nests ?? [])
+        .filter((n) => n.nestKind === 'wild')
+        .map((n) => n.poolFamily);
+      expect(wildPoolFamilies.length).toBe(9);
+      expect(wildPoolFamilies.every((f) => Boolean(f))).toBe(true);
+
+      // Opening rare spawns are also preserved (excluding our injected wl-molten)
+      const openingRares = parsed.payload.state.units.filter(
+        (u) =>
+          u.faction === 'creep' &&
+          !u.isWaveLeader &&
+          u.id !== 'wl-molten' &&
+          Boolean(u.eliteTier),
+      );
+      expect(openingRares).toHaveLength(2);
+    }
+  });
 });

@@ -308,6 +308,16 @@ function validateGameState(raw: unknown): raw is GameState {
       return false;
     }
     if (
+      u.eliteTier !== undefined &&
+      u.eliteTier !== 'elite' &&
+      u.eliteTier !== 'rare-elite'
+    ) {
+      return false;
+    }
+    if (u.isWaveLeader !== undefined && typeof u.isWaveLeader !== 'boolean') {
+      return false;
+    }
+    if (
       u.companionKey !== undefined &&
       u.companionKey !== 'misha' &&
       u.companionKey !== 'huffer' &&
@@ -489,6 +499,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       : {}),
     ...(state.dragonRiderFeudTriggered !== undefined
       ? { dragonRiderFeudTriggered: Boolean(state.dragonRiderFeudTriggered) }
+      : {}),
+    ...(state.allRaceBrawl !== undefined
+      ? { allRaceBrawl: Boolean(state.allRaceBrawl) }
       : {}),
     researchedRacialTechs: isRecord(state.researchedRacialTechs)
       ? (normalizeRecord<readonly string[]>(state.researchedRacialTechs) as Readonly<

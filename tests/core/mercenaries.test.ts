@@ -8,6 +8,7 @@ import {
 import { getUnitMoveCost } from '../../src/core/factions';
 import { hexDistance, hexEquals, hexKey } from '../../src/core/hex';
 import {
+  MAP_PRESETS,
   MAP_PRESET_IDS,
   createMapFromAscii,
   createMapFromPreset,
@@ -85,7 +86,7 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     for (const id of MAP_PRESET_IDS) {
       const map = createMapFromPreset(id);
       const camps = getMercCampCoords(map);
-      if (id === 'beast-tide-pass') {
+      if (MAP_PRESETS[id].beastTide) {
         expect(camps.length).toBe(0);
       } else {
         expect(camps.length).toBeGreaterThanOrEqual(2);
@@ -533,5 +534,40 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     expect(getMercHatred(atkRes.state, 'player')).toBeGreaterThanOrEqual(
       MERC_HATRED_PER_UNIT_ATTACK,
     );
+  });
+
+  it('rotates mercenary camp branches across seeds on non-Beast-Tide maps while strictly preserving 0 camps on all Beast Tide maps', () => {
+    // 1. Non-Beast-Tide map (twin-castles) rotates mercenary branch combos across different seeds without duplicates
+    const branchSignatures = new Set<string>();
+    for (let seed = 1; seed <= 12; seed++) {
+      const st = createInitialSkirmishState(seed, 'twin-castles', undefined, 4);
+      const camps = getMercCampCoords(st.map);
+      expect(camps.length).toBeGreaterThanOrEqual(2);
+      const branches = camps.map((c) => getMercCampBranch(st, c));
+      if (camps.length <= MERCENARY_BRANCH_IDS.length) {
+        expect(new Set(branches).size).toBe(camps.length);
+      }
+      branchSignatures.add(branches.join(','));
+    }
+    expect(branchSignatures.size).toBeGreaterThanOrEqual(3);
+
+    // 2. All-Race Grand Brawl (azeroth-grand-war, 12 camps) rotates camp order across seeds while still covering all 8 branches
+    const brawl1 = createInitialSkirmishState(101, 'azeroth-grand-war', undefined, 4);
+    const brawl2 = createInitialSkirmishState(202, 'azeroth-grand-war', undefined, 4);
+    const brawlCamps = getMercCampCoords(brawl1.map);
+    expect(brawlCamps).toHaveLength(12);
+    const branches1 = brawlCamps.map((c) => getMercCampBranch(brawl1, c));
+    const branches2 = brawlCamps.map((c) => getMercCampBranch(brawl2, c));
+    expect(new Set(branches1)).toEqual(new Set(MERCENARY_BRANCH_IDS));
+    expect(new Set(branches2)).toEqual(new Set(MERCENARY_BRANCH_IDS));
+    expect(branches1.join(',')).not.toBe(branches2.join(','));
+
+    // 3. Pure Beast Tide maps (4p / 8p / 12p) strictly keep 0 merc camps & 0 merc guards across seeds
+    for (const btMap of ['beast-tide-pass', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
+      const bt = createInitialSkirmishState(777, btMap, undefined, 4);
+      expect(getMercCampCoords(bt.map)).toHaveLength(0);
+      expect(Object.keys(bt.mercCampBranches ?? {})).toHaveLength(0);
+      expect(bt.units.filter((u) => Boolean(u.homeMercCamp))).toHaveLength(0);
+    }
   });
 });

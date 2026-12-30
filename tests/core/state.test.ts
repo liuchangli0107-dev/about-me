@@ -31,6 +31,7 @@ import {
   createMapFromAscii,
   createMapFromPreset,
   getBeastTideWaveInfo,
+  getMapMaxPlayers,
   getMercCampCoords,
   getMinBuildingDistance,
   getTerrainAt,
@@ -40,9 +41,14 @@ import { createFixedRng } from '../../src/core/rng';
 import { parseGameSave, serializeGameSave } from '../../src/core/save';
 import {
   BASE_TURN_INCOME,
-  ACTIVE_WILD_FAMILY_IDS,
+  ALL_WILD_FAMILY_IDS,
   CARAVAN_MEDIATION_COST,
+  BEAST_TIDE_WAVE_LEADER_MAX_ALIVE,
+  BEAST_TIDE_WAVE_LEADER_MIN_WAVE,
+  BEAST_TIDE_WAVE_LEADER_ROTATION,
   CARAVAN_MEDIATION_PARTNER_GOLD,
+  CLASSIC_ELITE_DEFS,
+  CLASSIC_ELITE_IDS,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_HERO_TEMPLATE_ID,
   DRAGON_FLIGHT_DEFS,
@@ -51,6 +57,7 @@ import {
   ENVOY_DISPATCH_COST,
   ENVOY_TEMPLATE_ID,
   MAX_ACTIVE_ENVOYS_PER_SIDE,
+  GOBLIN_BLAST_T3_MAX_GOLD_PER_DEATH,
   GOBLIN_CASTLE_CARAVAN_COMMISSION,
   GOLD_PER_VILLAGE,
   HEALER_ABILITY_AMOUNT,
@@ -73,6 +80,7 @@ import {
   MAX_HERO_LEVEL,
   MAX_UNIT_LEVEL,
   MAX_CARAVAN_ESCORTS,
+  MERCENARY_BRANCH_IDS,
   MINI_RAID_CLEAR_GOLD,
   MINI_RAID_PARTICIPATION_GOLD,
   MEDIATION_FEUD_KILL_FRIENDLINESS_GAIN,
@@ -92,6 +100,7 @@ import {
   VILLAGE_HEAL_AMOUNT,
   VILLAGE_TO_TOWN_COST,
   WILD_FAMILY_DEFS,
+  WILD_FAMILY_POOL_DEFS,
   WILD_GLOBAL_MAX_CAP,
   WILD_NEST_CLEAR_BOUNTY,
   WILD_NEST_EARLY_GUARD_TURNS,
@@ -117,10 +126,12 @@ import {
   getBuildingTerritoryRadius,
   getGlobalWildCap,
   getMaxWildNestsForMap,
+  getMercCampBranch,
   getNestKinAffinity,
   getNestPactCooldownRemaining,
   getNestPactCost,
   getNestTerritory,
+  getNestWildFamilyId,
   hasNestKinPact,
   isMajorRaidEligibleMap,
   isMiniRaidEligibleMap,
@@ -928,6 +939,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'forest-ambush': [52, 34],
       'twin-castles': [54, 38],
       'beast-tide-pass': [54, 38],
+      'beast-tide-pass-8p': [72, 52],
+      'beast-tide-pass-12p': [88, 64],
       'six-kingdoms': [66, 44],
       'eight-realms': [76, 52],
       'sixteen-castles': [96, 66],
@@ -938,7 +951,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'azeroth-grand-war': [124, 82],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(13);
+    expect(MAP_PRESET_IDS).toHaveLength(15);
     for (const mapId of MAP_PRESET_IDS) {
       const presetMap = createMapFromPreset(mapId);
       expect(getMinBuildingDistance(presetMap)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
@@ -949,7 +962,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(state.map.rows).toBe(rows);
       expect(state.units.filter((u) => u.faction !== 'creep')).toHaveLength(2);
       const mercGuards = state.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp));
-      if (mapId === 'beast-tide-pass') {
+      if (MAP_PRESETS[mapId].beastTide) {
         expect(mercGuards).toHaveLength(0);
       } else {
         expect(mercGuards.length).toBeGreaterThanOrEqual(2);
@@ -1562,7 +1575,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     // 1. Legacy map presets have monster lairs that cannot be captured, entered, or sieged
     // (beast-tide-pass uses pure dynamic state.nests with 7 wild families instead of legacy lairs)
     for (const mapId of MAP_PRESET_IDS) {
-      if (mapId === 'beast-tide-pass') continue;
+      if (MAP_PRESETS[mapId].beastTide) continue;
       const st = createInitialSkirmishState(700, mapId);
       const lairs = getLairCoords(st.map);
       expect(lairs.length).toBeGreaterThanOrEqual(2);
@@ -4910,12 +4923,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(nests1).toEqual(nests2);
     });
 
-    it('across 70 seeds on twin-castles: covers all 7 wild families near P1, no duplicates when <=7, rotates castles & turnOrder[0], and keeps distance invariants', () => {
+    it('across 140 seeds on twin-castles: covers all non-snow wild families near P1, no duplicates when <=10, rotates castles & turnOrder[0], and keeps distance invariants', () => {
       const nearestFamilyCounts: Record<string, number> = {};
       const firstTurnCounts: Record<string, number> = {};
       const p1CastleSlots = new Set<string>();
 
-      for (let i = 0; i < 70; i++) {
+      for (let i = 0; i < 140; i++) {
         const seed = 10001 + i * 7919;
         const st = createInitialSkirmishState(seed, 'twin-castles', undefined, 4);
 
@@ -4942,8 +4955,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         const wildNests = (st.nests ?? []).filter((n) => n.nestKind !== 'raid' && n.alive);
         expect(wildNests.length).toBeGreaterThan(0);
 
-        if (wildNests.length <= ACTIVE_WILD_FAMILY_IDS.length) {
-          const uniqueFams = new Set(wildNests.map((n) => n.family));
+        if (wildNests.length <= ALL_WILD_FAMILY_IDS.length) {
+          const uniqueFams = new Set(wildNests.map((n) => getNestWildFamilyId(n)));
           expect(uniqueFams.size).toBe(wildNests.length);
         }
 
@@ -4970,10 +4983,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
             nearest = n;
           }
         }
-        nearestFamilyCounts[nearest.family] = (nearestFamilyCounts[nearest.family] ?? 0) + 1;
+        const nearestFam = getNestWildFamilyId(nearest);
+        nearestFamilyCounts[nearestFam] = (nearestFamilyCounts[nearestFam] ?? 0) + 1;
       }
 
-      for (const fam of ACTIVE_WILD_FAMILY_IDS) {
+      for (const fam of ALL_WILD_FAMILY_IDS) {
+        if (fam === 'frost-wolf') continue; // twin-castles has no snow terrain
         expect(nearestFamilyCounts[fam] ?? 0).toBeGreaterThan(0);
       }
       expect(p1CastleSlots.size).toBeGreaterThanOrEqual(3);
@@ -5673,7 +5688,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
         const wildNests = (st.nests ?? []).filter((n) => n.nestKind !== 'raid' && n.alive);
         expect(wildNests).toHaveLength(7);
-        expect(new Set(wildNests.map((n) => n.family)).size).toBe(7);
+        expect(new Set(wildNests.map((n) => getNestWildFamilyId(n))).size).toBe(7);
 
         // All 5 chromatic mini dragon raid nests (red, blue, green, bronze, black) present with 1 adult + 2 whelps each
         const dragonNests = (st.nests ?? []).filter((n) => n.nestKind === 'raid' && n.alive);
@@ -6120,7 +6135,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     it('prevents pact-protected wild nests from pushing beast-tide surge creeps toward the signatory castle while hostile nests still advance', () => {
       // On beast-tide-pass, put a wandering troll surge unit right between player's castle (pact signed) and enemy's castle (no pact)
       const base = createInitialSkirmishState(20261229, 'beast-tide-pass', { player: 'troll', enemy: 'human' }, 2);
-      const trollNest = (base.nests ?? []).find((n) => n.nestKind !== 'raid' && n.family === 'troll')!;
+      const trollNest =
+        (base.nests ?? []).find(
+          (n) => n.nestKind !== 'raid' && getNestWildFamilyId(n) === 'troll',
+        ) ?? (base.nests ?? []).find((n) => n.nestKind !== 'raid')!;
       expect(trollNest).toBeDefined();
 
       // Verify unified hostility helpers
@@ -6953,6 +6971,571 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(healedDk.poisoned).toBe(false);
       expect(healedDk.slowed).toBe(false);
       expect(healedDk.hp).toBe(38); // 20 + 12 + 6 low-HP bonus
+    });
+  });
+
+  describe('8-Player and 12-Player Beast Tide Pass Maps (beast-tide-pass-8p & beast-tide-pass-12p)', () => {
+    it('supports 8-player and 12-player setups with human-first turnOrder, 7+ wild + 5 mini dragon nests, 0 merc camps, central pressure on 12p, and strict spacing invariants', () => {
+      const configs = [
+        { mapId: 'beast-tide-pass-8p' as const, cols: 72, rows: 52, maxPlayers: 8 as const, expectedWild: 7 },
+        { mapId: 'beast-tide-pass-12p' as const, cols: 88, rows: 64, maxPlayers: 12 as const, expectedWild: 9 },
+      ];
+
+      for (const cfg of configs) {
+        expect(getMapMaxPlayers(cfg.mapId)).toBe(cfg.maxPlayers);
+        const rawMap = createMapFromPreset(cfg.mapId);
+        expect(rawMap.cols).toBe(cfg.cols);
+        expect(rawMap.rows).toBe(cfg.rows);
+        expect(getMercCampCoords(rawMap)).toHaveLength(0);
+        expect(getMinBuildingDistance(rawMap)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
+
+        const st = createInitialSkirmishState(20261230, cfg.mapId, undefined, cfg.maxPlayers, undefined, {
+          sideControl: { player: 'manual', side4: 'manual' },
+        });
+        expect(st.activeSides).toHaveLength(cfg.maxPlayers);
+        expect(st.turnOrder).toHaveLength(cfg.maxPlayers);
+        // Manual players always appear first in turnOrder
+        const firstTwo = new Set(st.turnOrder!.slice(0, 2));
+        expect(firstTwo.has('player')).toBe(true);
+        expect(firstTwo.has('side4')).toBe(true);
+
+        // 0 merc guards
+        const mercGuards = st.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp));
+        expect(mercGuards).toHaveLength(0);
+
+        // 7 distinct dynamic wild families (+2 central wild nests on 12p) + 5 colored mini dragon raid nests
+        const allNests = st.nests ?? [];
+        expect(allNests).toHaveLength(cfg.expectedWild + 5);
+        const wildNests = allNests.filter((n) => n.nestKind === 'wild');
+        const raidNests = allNests.filter((n) => n.nestKind === 'raid');
+        expect(wildNests).toHaveLength(cfg.expectedWild);
+        expect(new Set(wildNests.map((n) => getNestWildFamilyId(n))).size).toBe(
+          cfg.expectedWild,
+        );
+        expect(raidNests).toHaveLength(5);
+        expect(new Set(raidNests.map((n) => n.dragonColor))).toEqual(
+          new Set(['red', 'blue', 'green', 'bronze', 'black']),
+        );
+        expect(raidNests.every((n) => n.raidTier === 'mini')).toBe(true);
+
+        // All nest centers & 6 neighbors are valid passable natural terrain, pairwise >= 9, castle (incl. annexes) >= 10
+        const castleHexes: OffsetCoord[] = [];
+        for (const k of Object.keys(st.castleOwners)) {
+          const [cStr, rStr] = k.split(',');
+          castleHexes.push({ col: Number(cStr), row: Number(rStr) });
+        }
+        // Also include all 6 neighbors of every starting keep (Lv5 max annex expansion)
+        const allCastleCheckHexes: OffsetCoord[] = [...castleHexes];
+        for (const keep of Object.values(st.startingKeepCoords ?? {})) {
+          if (!keep) continue;
+          allCastleCheckHexes.push(keep, ...getNeighbors(keep, st.map));
+        }
+
+        const seenCenters = new Set<string>();
+        const invalidNestTerrains = new Set(['river', 'mountain', 'castle', 'town', 'village', 'merc-camp', 'lair', 'shrine']);
+        for (const nest of allNests) {
+          const ck = hexKey(nest.center);
+          expect(seenCenters.has(ck)).toBe(false);
+          seenCenters.add(ck);
+          const centerTid = getTerrainAt(st.map, nest.center)?.id;
+          expect(centerTid).toBeDefined();
+          expect(invalidNestTerrains.has(centerTid!)).toBe(false);
+          for (const nb of getNeighbors(nest.center, st.map)) {
+            const nbTid = getTerrainAt(st.map, nb)?.id;
+            expect(nbTid).toBeDefined();
+            expect(invalidNestTerrains.has(nbTid!)).toBe(false);
+          }
+          for (const ch of allCastleCheckHexes) {
+            expect(hexDistance(nest.center, ch)).toBeGreaterThanOrEqual(10);
+          }
+        }
+        for (let i = 0; i < allNests.length; i++) {
+          for (let j = i + 1; j < allNests.length; j++) {
+            expect(hexDistance(allNests[i].center, allNests[j].center)).toBeGreaterThanOrEqual(9);
+          }
+        }
+
+        // Balanced 4-quadrant distribution (>= 3 nests per quadrant, >= 1 wild nest per quadrant)
+        const midC = st.map.cols / 2;
+        const midR = st.map.rows / 2;
+        const quadCounts = { nw: 0, ne: 0, sw: 0, se: 0 };
+        const wildQuadCounts = { nw: 0, ne: 0, sw: 0, se: 0 };
+        for (const n of allNests) {
+          const q =
+            n.center.row < midR
+              ? n.center.col < midC
+                ? 'nw'
+                : 'ne'
+              : n.center.col < midC
+                ? 'sw'
+                : 'se';
+          quadCounts[q]++;
+          if (n.nestKind === 'wild') wildQuadCounts[q]++;
+        }
+        expect(quadCounts.nw).toBeGreaterThanOrEqual(3);
+        expect(quadCounts.ne).toBeGreaterThanOrEqual(3);
+        expect(quadCounts.sw).toBeGreaterThanOrEqual(3);
+        expect(quadCounts.se).toBeGreaterThanOrEqual(3);
+        expect(wildQuadCounts.nw).toBeGreaterThanOrEqual(1);
+        expect(wildQuadCounts.ne).toBeGreaterThanOrEqual(1);
+        expect(wildQuadCounts.sw).toBeGreaterThanOrEqual(1);
+        expect(wildQuadCounts.se).toBeGreaterThanOrEqual(1);
+
+        // 12p central two castles (35,31) & (51,31) now face direct wild nest pressure (dist 12 instead of 32)
+        if (cfg.mapId === 'beast-tide-pass-12p') {
+          const centralCastles: OffsetCoord[] = [
+            { col: 35, row: 31 },
+            { col: 51, row: 31 },
+          ];
+          for (const cc of centralCastles) {
+            const minWildDist = Math.min(
+              ...wildNests.map((wn) => hexDistance(cc, wn.center)),
+            );
+            expect(minWildDist).toBeLessThanOrEqual(12);
+          }
+
+          // Wandering surge from central nest (43,23) marches south toward central castles due to centralPressureBias
+          const centralNorthNest = wildNests.find(
+            (n) => n.center.col === 43 && n.center.row === 23,
+          )!;
+          expect(centralNorthNest).toBeDefined();
+          const surgeUnit = createGameUnit(
+            'c-central-surge',
+            WILD_FAMILY_DEFS[centralNorthNest.family].basicTemplateId,
+            'creep',
+            { col: 43, row: 24 },
+            {
+              race: 'creep',
+              nestId: centralNorthNest.id,
+              wildRole: 'wandering',
+            },
+          );
+          const surgeSt: GameState = {
+            ...st,
+            turn: 3,
+            units: [...st.units, surgeUnit],
+          };
+          const afterCreep = runCreepPhase(surgeSt);
+          const movedSurge = afterCreep.units.find((u) => u.id === 'c-central-surge')!;
+          const distBefore = Math.min(
+            hexDistance({ col: 43, row: 24 }, { col: 35, row: 31 }),
+            hexDistance({ col: 43, row: 24 }, { col: 51, row: 31 }),
+          );
+          const distAfter = Math.min(
+            hexDistance(movedSurge.position, { col: 35, row: 31 }),
+            hexDistance(movedSurge.position, { col: 51, row: 31 }),
+          );
+          expect(distAfter).toBeLessThan(distBefore);
+        }
+
+        // Dragon rider feud includes all 5 mini dragon nests & Lv3 racial tech works cleanly
+        const dragonUnits = st.units.filter((u) =>
+          raidNests.some((rn) => rn.id === u.nestId),
+        );
+        expect(dragonUnits.length).toBeGreaterThanOrEqual(15); // 5 nests * (1 adult + 2 whelps)
+        expect(dragonUnits.every((u) => hasDragonBloodline(u))).toBe(true);
+
+        const firstSide = st.activeFaction;
+        const keepCoord = st.startingKeepCoords![firstSide]!;
+        const lv3Ready: GameState = {
+          ...st,
+          castleLevels: { ...(st.castleLevels ?? {}), [hexKey(keepCoord)]: 3 },
+          gold: { ...st.gold, [firstSide]: 120 },
+        };
+        const techTree = getRacialTechTreeForRace(FACTION_PRESETS[lv3Ready.factions[firstSide]].raceId)!;
+        const resTech = researchRacialTech(lv3Ready, techTree.tiers[0].id);
+        expect(resTech.researched).toBe(true);
+        expect(getResearchedRacialTechs(resTech.state, firstSide)).toContain(techTree.tiers[0].id);
+      }
+
+      // Existing 4-player beast-tide-pass remains untouched
+      expect(getMapMaxPlayers('beast-tide-pass')).toBe(4);
+      const orig4p = createMapFromPreset('beast-tide-pass');
+      expect(orig4p.cols).toBe(54);
+      expect(orig4p.rows).toBe(38);
+    });
+  });
+
+  describe('All-Race Grand Brawl (全種族大亂鬥: 全 21 族 + 全 8 傭兵分支 + 全 7 動態野巢 + 5 色巨龍 + 奧妮克希亞)', () => {
+    it('fields all 21 races, all 8 mercenary branches (12 camps), all 7 wild families, 5 colored mini dragons, and Onyxia with balanced non-choked castles', () => {
+      const st = createInitialSkirmishState(20261230, 'azeroth-grand-war', undefined, 21, undefined, {
+        sideControl: { player: 'manual' },
+      });
+      expect(st.allRaceBrawl).toBe(true);
+      expect(st.activeSides).toHaveLength(21);
+      expect(st.turnOrder?.[0]).toBe('player');
+      expect(getMinBuildingDistance(st.map)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
+
+      // 全部 21 族皆不重複上場且都有種族技能樹（哥布林／地精合併、食人妖納入）
+      const fieldedRaces = new Set(st.activeSides!.map((s) => FACTION_PRESETS[st.factions[s]].raceId));
+      expect(fieldedRaces.size).toBe(21);
+      for (const r of fieldedRaces) {
+        expect(getRacialTechTreeForRace(r)).not.toBeNull();
+      }
+      expect(getRacialTechGroupForRace('gnome')).toBe('goblin');
+      expect(getRacialTechGroupForRace('troll')).toBe('troll');
+
+      // 全部 21 座主堡周圍 <= 2 格均無河無山阻擋（Lv5 滿 6 附屬完全公平）
+      for (const keep of Object.values(st.startingKeepCoords ?? {})) {
+        if (!keep) continue;
+        for (const nb of getNeighbors(keep, st.map)) {
+          const tid = getTerrainAt(st.map, nb)?.id;
+          expect(tid).not.toBe('river');
+          expect(tid).not.toBe('mountain');
+        }
+      }
+
+      // 12 座傭兵營地與 12 名守衛，涵蓋全 8 大傭兵種族分支
+      const camps = getMercCampCoords(st.map);
+      expect(camps).toHaveLength(12);
+      const branches = new Set(camps.map((c) => getMercCampBranch(st, c)));
+      expect(branches).toEqual(new Set(MERCENARY_BRANCH_IDS));
+      expect(st.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp))).toHaveLength(12);
+
+      // 全 7 族動態野怪巢穴 + 5 色巨龍迷你巢穴 + 1 座奧妮克希亞大型副本，零重疊
+      const nests = st.nests ?? [];
+      const wildNests = nests.filter((n) => n.nestKind === 'wild');
+      const miniDragons = nests.filter((n) => n.nestKind === 'raid' && n.raidTier === 'mini');
+      const majorRaids = nests.filter((n) => n.nestKind === 'raid' && n.raidTier === 'major');
+      expect(wildNests).toHaveLength(7);
+      expect(new Set(wildNests.map((n) => getNestWildFamilyId(n))).size).toBe(7);
+      expect(miniDragons).toHaveLength(5);
+      expect(new Set(miniDragons.map((n) => n.dragonColor))).toEqual(
+        new Set(['red', 'blue', 'green', 'bronze', 'black']),
+      );
+      expect(majorRaids).toHaveLength(1);
+
+      const occupied = new Set<string>();
+      for (const u of st.units) {
+        const k = hexKey(u.position);
+        expect(occupied.has(k)).toBe(false);
+        occupied.add(k);
+      }
+
+      // AI 可於大亂鬥場次正常推進一回合不卡死
+      const aiTurn = runAiTurn(endTurn(st));
+      expect(aiTurn.state.winner).toBeNull();
+    });
+
+    it('supports explicit allRaceBrawl flag on mercenary maps without breaking 0-merc invariant on Beast Tide maps', () => {
+      const eightBrawl = createInitialSkirmishState(20261230, 'eight-realms', undefined, 8, undefined, {
+        allRaceBrawl: true,
+      });
+      expect(eightBrawl.allRaceBrawl).toBe(true);
+      expect(getMercCampCoords(eightBrawl.map).length).toBeGreaterThanOrEqual(4);
+      expect((eightBrawl.nests ?? []).filter((n) => n.nestKind === 'wild')).toHaveLength(7);
+      expect((eightBrawl.nests ?? []).filter((n) => n.nestKind === 'raid' && n.raidTier === 'mini')).toHaveLength(5);
+
+      // 純獸潮地圖即使帶入 allRaceBrawl 旗標仍維持 0 傭兵營地不變量
+      for (const btMap of ['beast-tide-pass', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
+        const bt = createInitialSkirmishState(20261230, btMap, undefined, 4, undefined, {
+          allRaceBrawl: true,
+        });
+        expect(bt.allRaceBrawl).toBeUndefined();
+        expect(getMercCampCoords(bt.map)).toHaveLength(0);
+      }
+    });
+
+    it('enforces multiplayer brawl balance caps: no same-turn movement stacking on Crusade Horn and 45G cap on Goblin T3 death blast', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      // 1. 兩名人類單位同回合接連吹響聖戰號角：每位友軍每回合僅獲得 1 次 +2 移動力
+      const h1 = createGameUnit('h1', 'warrior', 'player', { col: 0, row: 1 }, { race: 'human' });
+      const h2 = createGameUnit('h2', 'warrior', 'player', { col: 1, row: 1 }, { race: 'human' });
+      const enemy = createGameUnit('e1', 'warrior', 'enemy', { col: 5, row: 1 }, { race: 'orc' });
+      const hornSt = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'human', enemy: 'orc' },
+        researchedRacialTechs: { player: ['human-t3'] },
+        units: [h1, h2, enemy],
+      });
+      const after1 = castUnitRacialActiveSkill(hornSt, 'h1', 'human-crusade-horn');
+      expect(after1.cast).toBe(true);
+      expect(after1.state.units.find((u) => u.id === 'h1')?.movesLeft).toBe(h1.maxMoves + 2);
+      const after2 = castUnitRacialActiveSkill(after1.state, 'h2', 'human-crusade-horn');
+      expect(after2.cast).toBe(true);
+      expect(after2.state.units.find((u) => u.id === 'h1')?.movesLeft).toBe(h1.maxMoves + 2);
+
+      // 2. 哥布林 T3 殉爆同時炸死 4 名敵軍時，單次返金受 45G 上限約束
+      const gob = createGameUnit('p-gob', 'goblin-sapper', 'player', { col: 2, row: 1 }, { race: 'goblin', hp: 1 });
+      const foes = [
+        createGameUnit('e-a', 'warrior', 'enemy', { col: 3, row: 1 }, { race: 'orc', hp: 5 }),
+        createGameUnit('e-b', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc', hp: 5 }),
+        createGameUnit('e-c', 'warrior', 'enemy', { col: 1, row: 1 }, { race: 'orc', hp: 5 }),
+        createGameUnit('e-d', 'warrior', 'enemy', { col: 2, row: 2 }, { race: 'orc', hp: 5 }),
+      ];
+      const blastSt = makeTestState({
+        map,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc' },
+        gold: createGoldMap({ player: 0, enemy: 10 }),
+        researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
+        units: [gob, ...foes],
+      });
+      const blastRes = attackUnit(blastSt, 'e-a', 'p-gob', 'greatsword', createFixedRng([0.01]));
+      expect(blastRes.resolution?.defenderKilled).toBe(true);
+      expect(blastRes.state.gold.player).toBe(GOBLIN_BLAST_T3_MAX_GOLD_PER_DEATH);
+    });
+  });
+
+  describe('Classic Elites & Rare Elites (開局／野區稀有刷新 + 後期獸潮波次領袖)', () => {
+    it('defines all 6 classic elites with predictCombat-consistent stats/abilities and spawns collision-free rare elites on medium/large maps with extra kill gold', () => {
+      // 1. 6 種經典精英怪定義齊全（含新增魔暴龍 devilsaur 與熔岩巨人 molten-giant）
+      expect(CLASSIC_ELITE_IDS).toEqual([
+        'rare-elite',
+        'warbringer',
+        'devilsaur',
+        'mogu-warlock',
+        'molten-giant',
+        'elemental-avatar',
+      ]);
+      expect(BEAST_TIDE_WAVE_LEADER_ROTATION).toEqual(CLASSIC_ELITE_IDS);
+      for (const id of CLASSIC_ELITE_IDS) {
+        const tpl = UNIT_TEMPLATES[id];
+        const def = CLASSIC_ELITE_DEFS[id];
+        expect(tpl).toBeDefined();
+        expect(def.killGold).toBeGreaterThanOrEqual(28);
+        expect(['elite', 'rare-elite']).toContain(def.eliteTier);
+      }
+
+      // 魔暴龍 devilsaur（rare-elite, +65G, skirmisher, 反潛行偵查）與熔岩巨人 molten-giant（elite, +36G, runic-bulwark）數值與 predictCombat 一致
+      expect(CLASSIC_ELITE_DEFS.devilsaur.eliteTier).toBe('rare-elite');
+      expect(CLASSIC_ELITE_DEFS.devilsaur.killGold).toBe(65);
+      expect(CLASSIC_ELITE_DEFS.devilsaur.isDetectorElite).toBe(true);
+      expect(UNIT_TEMPLATES.devilsaur.abilities).toContain('skirmisher');
+      expect(CLASSIC_ELITE_DEFS['molten-giant'].eliteTier).toBe('elite');
+      expect(CLASSIC_ELITE_DEFS['molten-giant'].killGold).toBe(36);
+      expect(UNIT_TEMPLATES['molten-giant'].abilities).toContain('runic-bulwark');
+
+      const molten = createGameUnit('c-molten', 'molten-giant', 'creep', { col: 1, row: 0 }, {
+        isElite: true,
+        eliteTier: 'elite',
+      });
+      const dummySoldier = createGameUnit('p-w0', 'warrior', 'player', { col: 0, row: 0 });
+      const moltenPred = predictCombat({
+        attacker: dummySoldier,
+        defender: molten,
+        attackerWeapon: dummySoldier.weapons[0],
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'dawn',
+      });
+      // blade res 30% + runic-bulwark 25% = 55% effective damage mitigation
+      expect(moltenPred.attacker.targetResistance).toBeGreaterThanOrEqual(55);
+
+      const dino = createGameUnit('c-dino', 'devilsaur', 'creep', { col: 1, row: 0 }, {
+        isElite: true,
+        eliteTier: 'rare-elite',
+        isDetectorElite: true,
+      });
+      expect(isDetectorUnit(dino)).toBe(true);
+      expect(calcWildKillReward(dummySoldier, dino)?.gold).toBe(65);
+      expect(calcWildKillReward(dummySoldier, molten)?.gold).toBe(36);
+
+      // 元素化身 runic-power 與 predictCombat 數值完全一致
+      const elem = createGameUnit('c-elem', 'elemental-avatar', 'creep', { col: 1, row: 0 }, {
+        isElite: true,
+        eliteTier: 'elite',
+      });
+      const dummy = createGameUnit('p-w', 'warrior', 'player', { col: 0, row: 0 });
+      const pred = predictCombat({
+        attacker: elem,
+        defender: dummy,
+        attackerWeapon: elem.weapons[0],
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'day',
+      });
+      // runic-power grants +15% offense (9 * 1.15 = 10.35 -> 10) and +15% defense against retaliation
+      expect(pred.attacker.damagePerStrike).toBeGreaterThan(elem.weapons[0].damage);
+      expect(pred.defender.targetResistance).toBeGreaterThanOrEqual(30);
+
+      // 2. 開局稀有刷新：中型圖 1 隻（銀龍稀有精英）、大型 12 人圖 2 隻，座標合法無重疊且距主堡 >= 7、距巢穴 >= 5
+      const med = createInitialSkirmishState(20261230, 'beast-tide-pass', undefined, 4);
+      const medRares = med.units.filter((u) => u.faction === 'creep' && Boolean(u.eliteTier));
+      expect(medRares).toHaveLength(1);
+      expect(medRares[0].typeId).toBe('rare-elite');
+      expect(medRares[0].eliteTier).toBe('rare-elite');
+      expect(isDetectorUnit(medRares[0])).toBe(true);
+
+      const large12 = createInitialSkirmishState(20261230, 'beast-tide-pass-12p', undefined, 12);
+      const largeRares = large12.units.filter((u) => u.faction === 'creep' && Boolean(u.eliteTier));
+      expect(largeRares).toHaveLength(2);
+      expect(largeRares.some((u) => u.eliteTier === 'rare-elite')).toBe(true);
+      expect(getMercCampCoords(large12.map)).toHaveLength(0);
+
+      const allCastles12: OffsetCoord[] = [];
+      for (const keep of Object.values(large12.startingKeepCoords ?? {})) {
+        if (!keep) continue;
+        allCastles12.push(keep, ...getNeighbors(keep, large12.map));
+      }
+      for (const r of largeRares) {
+        const tid = getTerrainAt(large12.map, r.position)?.id;
+        expect(['grassland', 'forest', 'hills', 'desert', 'snow']).toContain(tid);
+        for (const ch of allCastles12) {
+          expect(hexDistance(r.position, ch)).toBeGreaterThanOrEqual(7);
+        }
+        for (const n of large12.nests ?? []) {
+          expect(hexDistance(r.position, n.center)).toBeGreaterThanOrEqual(5);
+        }
+      }
+
+      // 3. 擊殺野區銀龍稀有精英發放 +60G 額外賞金，且抗性（物 20%／元素魔抗 30%）與 predictCombat 一致
+      expect(CLASSIC_ELITE_DEFS['rare-elite'].killGold).toBe(60);
+      expect(UNIT_TEMPLATES['rare-elite'].resistances).toEqual({
+        blade: 20,
+        pierce: 20,
+        impact: 20,
+        fire: 30,
+        cold: 30,
+      });
+
+      const killMap = createMapFromAscii(['GGGGG', 'GGGGG']);
+      const heroKiller = createGameUnit('p-h', 'warrior', 'player', { col: 0, row: 0 }, { race: 'human' });
+      const mageAttacker = createGameUnit('p-m', 'mage', 'player', { col: 0, row: 1 }, { race: 'human' });
+      const lowRare = createGameUnit('c-rare', 'rare-elite', 'creep', { col: 1, row: 0 }, {
+        hp: 1,
+        isElite: true,
+        eliteTier: 'rare-elite',
+        isDetectorElite: true,
+      });
+      const physPred = predictCombat({
+        attacker: heroKiller,
+        defender: lowRare,
+        attackerWeapon: heroKiller.weapons[0],
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'dawn',
+      });
+      expect(physPred.attacker.targetResistance).toBe(20);
+      const magicPred = predictCombat({
+        attacker: mageAttacker,
+        defender: lowRare,
+        attackerWeapon: mageAttacker.weapons.find((w) => w.type === 'fire' || w.type === 'cold')!,
+        attackerDefense: 40,
+        defenderDefense: 40,
+        timeOfDay: 'dawn',
+      });
+      expect(magicPred.attacker.targetResistance).toBe(30);
+
+      const killSt = makeTestState({
+        map: killMap,
+        gold: createGoldMap({ player: 10, enemy: 10 }),
+        units: [heroKiller, lowRare, createGameUnit('e-k', 'warrior', 'enemy', { col: 4, row: 0 })],
+      });
+      const res = attackUnit(killSt, 'p-h', 'c-rare', 'greatsword', createFixedRng([0.01]));
+      expect(res.resolution?.defenderKilled).toBe(true);
+      expect(res.state.gold.player).toBe(70);
+
+      // 召喚物被哥布林 T3 自爆炸死不計入返金
+      const gob = createGameUnit('p-gob', 'goblin-sapper', 'player', { col: 1, row: 0 }, { race: 'goblin', hp: 1 });
+      const killerOrc = createGameUnit('e-orc', 'warrior', 'enemy', { col: 2, row: 0 }, { race: 'orc', hp: 38 });
+      const summonPet = createGameUnit('e-pet', 'rexxar-misha', 'enemy', { col: 0, row: 0 }, {
+        race: 'orc',
+        hp: 1,
+        summonerId: 'e-rexxar',
+      });
+      const noFarmSt = makeTestState({
+        map: killMap,
+        activeFaction: 'enemy',
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc' },
+        gold: createGoldMap({ player: 0, enemy: 10 }),
+        researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
+        units: [gob, killerOrc, summonPet],
+      });
+      const noFarmRes = attackUnit(noFarmSt, 'e-orc', 'p-gob', 'greatsword', createFixedRng([0.01]));
+      expect(noFarmRes.state.units.find((u) => u.id === 'e-pet')).toBeUndefined();
+      expect(noFarmRes.state.gold.player).toBe(0);
+    });
+
+    it('spawns no wave leader on early Beast Tide waves (Wave 1-2), spawns rotating rare/classic elite leaders on Wave 3+ capped at 2 alive, and respects pact ceasefire', () => {
+      const base = createInitialSkirmishState(20261230, 'beast-tide-pass-12p', undefined, 12);
+
+      // Wave 1 (Turn 3) & Wave 2 (Turn 7) -> 不出波次領袖
+      const wave1 = runCreepPhase({ ...base, turn: 3 });
+      expect(wave1.units.filter((u) => u.isWaveLeader)).toHaveLength(0);
+      const wave2 = runCreepPhase({ ...base, turn: 7 });
+      expect(wave2.units.filter((u) => u.isWaveLeader)).toHaveLength(0);
+
+      // Wave 3 (Turn 11, BEAST_TIDE_WAVE_LEADER_MIN_WAVE) -> 夾帶 1 名銀龍稀有精英領袖
+      expect(BEAST_TIDE_WAVE_LEADER_MIN_WAVE).toBe(3);
+      const wave3 = runCreepPhase({ ...base, turn: 11 });
+      const leadersW3 = wave3.units.filter((u) => u.isWaveLeader);
+      expect(leadersW3).toHaveLength(1);
+      expect(leadersW3[0].typeId).toBe('rare-elite');
+      expect(leadersW3[0].eliteTier).toBe('rare-elite');
+      expect(leadersW3[0].wildRole).toBe('wandering');
+      expect(leadersW3[0].nestId).toBeDefined();
+
+      // Wave 4 (Turn 15) -> 輪替生成第 2 名領袖（warbringer）；Wave 5 (Turn 19) 受上限 2 名控管不無限堆疊
+      const wave4 = runCreepPhase({ ...wave3, turn: 15 });
+      const leadersW4 = wave4.units.filter((u) => u.isWaveLeader);
+      expect(leadersW4).toHaveLength(BEAST_TIDE_WAVE_LEADER_MAX_ALIVE);
+      expect(leadersW4.some((u) => u.typeId === 'warbringer')).toBe(true);
+
+      const wave5 = runCreepPhase({ ...wave4, turn: 19 });
+      expect(wave5.units.filter((u) => u.isWaveLeader)).toHaveLength(
+        BEAST_TIDE_WAVE_LEADER_MAX_ALIVE,
+      );
+
+      // 若前波領袖陣亡釋出空位，Wave 5 依 6 怪輪替生成魔暴龍 devilsaur
+      const wave4ClearedOne: GameState = {
+        ...wave4,
+        units: wave4.units.filter((u) => u.id !== leadersW4[0].id),
+      };
+      const wave5WithSlot = runCreepPhase({ ...wave4ClearedOne, turn: 19 });
+      const leadersW5Slot = wave5WithSlot.units.filter((u) => u.isWaveLeader);
+      expect(leadersW5Slot).toHaveLength(BEAST_TIDE_WAVE_LEADER_MAX_ALIVE);
+      expect(leadersW5Slot.some((u) => u.typeId === 'devilsaur')).toBe(true);
+
+      // 波次領袖遵守單巢契約免戰：與其所屬巢穴簽約的勢力主堡不列入敵對推進目標
+      const leader = leadersW3[0];
+      const pactedSide = base.activeSides![0];
+      const pactedState: GameState = {
+        ...wave3,
+        nestPacts: {
+          ...(wave3.nestPacts ?? {}),
+          [leader.nestId!]: {
+            [pactedSide]: { signedTurn: 2, affinityAtSign: 30 },
+          },
+        },
+      };
+      expect(canNestAttackFaction(pactedState, leader.nestId!, pactedSide)).toBe(false);
+    });
+
+    it('rotates all 10 wild families (incl. centaur, quilboar, furbolg) via Bag Shuffle with zero per-match duplicates and valid stats', () => {
+      expect(ALL_WILD_FAMILY_IDS).toHaveLength(10);
+      expect(ALL_WILD_FAMILY_IDS).toContain('centaur');
+      expect(ALL_WILD_FAMILY_IDS).toContain('quilboar');
+      expect(ALL_WILD_FAMILY_IDS).toContain('furbolg');
+
+      // Validate the 3 new family definitions & templates
+      expect(WILD_FAMILY_POOL_DEFS.centaur.basicTemplateId).toBe('centaur-outrider');
+      expect(WILD_FAMILY_POOL_DEFS.centaur.eliteTemplateId).toBe('centaur-khan');
+      expect(UNIT_TEMPLATES['centaur-outrider'].maxMoves).toBe(7);
+      expect(UNIT_TEMPLATES['centaur-outrider'].abilities).toContain('skirmisher');
+      expect(UNIT_TEMPLATES['quilboar-brute'].resistances?.blade).toBeGreaterThanOrEqual(15);
+      expect(UNIT_TEMPLATES['furbolg-warder'].abilities).toContain('heals');
+      expect(UNIT_TEMPLATES['furbolg-elder'].abilities).toContain('heals-8');
+
+      // Across seeds on beast-tide-pass-12p (9 wild nests), each match has 9 distinct families and all 10 families appear across seeds
+      const seenFamilies = new Set<string>();
+      for (const seed of [101, 202, 303, 404, 505, 606]) {
+        const st = createInitialSkirmishState(seed, 'beast-tide-pass-12p', undefined, 12);
+        const wildNests = (st.nests ?? []).filter((n) => n.nestKind === 'wild' && n.alive);
+        expect(wildNests).toHaveLength(9);
+        const matchFams = new Set(wildNests.map((n) => getNestWildFamilyId(n)));
+        expect(matchFams.size).toBe(9);
+        for (const f of matchFams) seenFamilies.add(f);
+        // Zero merc camps invariant stays intact
+        expect(getMercCampCoords(st.map)).toHaveLength(0);
+      }
+      expect(seenFamilies.has('centaur')).toBe(true);
+      expect(seenFamilies.has('quilboar')).toBe(true);
+      expect(seenFamilies.has('furbolg')).toBe(true);
     });
   });
 });

@@ -151,6 +151,8 @@ export type MapPresetId =
   | 'forest-ambush'
   | 'twin-castles'
   | 'beast-tide-pass'
+  | 'beast-tide-pass-8p'
+  | 'beast-tide-pass-12p'
   | 'northrend-tundra'
   | 'uldum-canyon'
   | 'maelstrom-islands'
@@ -173,6 +175,16 @@ export interface BeastTideConfig {
   readonly extraSpawnsPerNest: number;
   readonly miniDragonRaidSites?: readonly BeastTideDragonSite[];
   readonly wildNestAnchorSites?: readonly OffsetCoord[];
+  /** 可選：針對中央內圍主堡的獸潮波次牽引偏置（格數折減，解決大型多層主堡圖中央玩家無壓迫問題） */
+  readonly centralPressureBias?: number;
+}
+
+export interface AllRaceBrawlConfig {
+  readonly initialWildNests: number;
+  readonly minCastleNestDistance: number;
+  readonly includeMajorOnyxiaRaid?: boolean;
+  readonly miniDragonRaidSites: readonly BeastTideDragonSite[];
+  readonly wildNestAnchorSites: readonly OffsetCoord[];
 }
 
 export interface BeastTideWaveInfo {
@@ -189,6 +201,7 @@ export interface MapPresetDef {
   readonly castleCount: number;
   readonly description: string;
   readonly beastTide?: BeastTideConfig;
+  readonly allRaceBrawl?: AllRaceBrawlConfig;
   readonly asciiRows: readonly string[];
   readonly westStarters: readonly OffsetCoord[];
   readonly eastStarters: readonly OffsetCoord[];
@@ -1100,18 +1113,21 @@ function buildAzerothGrandWar(): BuiltPreset {
       else if (r > 56) grid[r][c] = 'D';
     }
   }
-  // Central rivers & stone bridges
+  // Central horizontal rivers & stone bridges (aligned with corridors)
   for (let c = 0; c < cols; c++) {
-    const isBridge = c % 19 === 12;
+    const isBridge = c === 4 || c === 23 || c === 42 || c === 61 || c === 80 || c === 99 || c === 118;
     grid[26][c] = isBridge ? 'B' : 'R';
     grid[55][c] = isBridge ? 'B' : 'R';
   }
+  // North-South river shifted to col 56 (zero overlap with col 61 castles!) with aligned stone bridges
   for (let r = 0; r < rows; r++) {
-    const isBridge = r === 14 || r === 41 || r === 68;
-    grid[r][61] = isBridge ? 'B' : 'R';
+    const isBridge =
+      r === 4 || r === 14 || r === 18 || r === 28 || r === 40 || r === 53 || r === 63 || r === 75;
+    grid[r][56] = isBridge ? 'B' : 'R';
   }
-  // Mountain accents
+  // Mountain accents (kept away from castles, buildings, and nest corridors)
   for (let c = 14; c < cols - 14; c += 19) {
+    if (c === 52) continue;
     grid[15][c] = 'X';
     grid[66][c] = 'X';
   }
@@ -1119,18 +1135,20 @@ function buildAzerothGrandWar(): BuiltPreset {
   scatterNaturalTerrain(grid, { forestThreshold: 2, hillsThreshold: 5, baseChar: 'S', seedOffset: 137 });
   scatterNaturalTerrain(grid, { forestThreshold: 1, hillsThreshold: 4, baseChar: 'D', seedOffset: 149 });
 
-  // 7x3 = 21 Castles (col step = 19 -> min hex dist >= 18; row step = 36 -> min hex dist >= 34)
+  // 7x3 = 21 Castles (col step = 19 -> min hex dist >= 18; row step = 35..36 -> min hex dist >= 34)
   const castleCols = [4, 23, 42, 61, 80, 99, 118] as const;
   const castleRows = [4, 40, 75] as const;
   let nw: readonly OffsetCoord[] = [];
   let ne: readonly OffsetCoord[] = [];
   let sw: readonly OffsetCoord[] = [];
   let se: readonly OffsetCoord[] = [];
+  const castleAnchors: Array<{ readonly coord: OffsetCoord; readonly biome: string }> = [];
 
   for (let ri = 0; ri < castleRows.length; ri++) {
     for (let ci = 0; ci < castleCols.length; ci++) {
       const base = ri === 0 ? 'S' : ri === 2 ? 'D' : 'G';
       const coords = placeCastleOnGrid(grid, placed, castleCols[ci], castleRows[ri], base);
+      castleAnchors.push({ coord: coords[0], biome: base });
       if (ri === 0 && ci === 0) nw = coords;
       if (ri === 0 && ci === 6) ne = coords;
       if (ri === 2 && ci === 0) sw = coords;
@@ -1138,35 +1156,85 @@ function buildAzerothGrandWar(): BuiltPreset {
     }
   }
 
-  // Exact 12 Mercenary Camps across the two huge mid-corridors (row ~22 and row ~58)
+  // 確保全部 21 座主堡距離 <= 2 周邊全數為可通行平地（無主堡卡河卡山，Lv1..Lv5 附屬擴建完全公平）
+  for (const { coord, biome } of castleAnchors) {
+    for (let r = Math.max(0, coord.row - 2); r <= Math.min(rows - 1, coord.row + 3); r++) {
+      for (let c = Math.max(0, coord.col - 2); c <= Math.min(cols - 1, coord.col + 3); c++) {
+        if (grid[r][c] !== 'C' && hexDistance({ col: c, row: r }, coord) <= 2) {
+          grid[r][c] = biome;
+        }
+      }
+    }
+  }
+
+  // Exact 12 Mercenary Camps symmetrically across North (row 18) & South (row 63) corridors (covers all 8 branches)
   const mercAnchors: readonly [number, number][] = [
-    [13, 21], [32, 21], [51, 21], [70, 21], [89, 21], [108, 21],
-    [13, 59], [32, 59], [51, 59], [70, 59], [89, 59], [108, 59],
+    [13, 18], [32, 18], [51, 18], [70, 18], [89, 18], [108, 18],
+    [13, 63], [32, 63], [51, 63], [70, 63], [89, 63], [108, 63],
   ];
   for (const [c, r] of mercAnchors) {
     placePointBuilding(grid, placed, c, r, 'M', MIN_BUILDING_SPACING, r < 26 ? 'S' : 'D');
   }
 
-  // 4 Shrines + 4 Lairs + Towns & Villages in open gaps
-  const shrineAnchors: readonly [number, number][] = [
-    [32, 40], [70, 40], [108, 40], [51, 75],
-  ];
-  for (const [c, r] of shrineAnchors) placePointBuilding(grid, placed, c, r, 'A');
-
-  const lairAnchors: readonly [number, number][] = [
-    [13, 40], [51, 40], [89, 40], [70, 4],
-  ];
-  for (const [c, r] of lairAnchors) placePointBuilding(grid, placed, c, r, 'L');
-
+  // 6 Symmetric Towns + 4 Symmetric Villages + 2 Shrines + 2 Lairs (every pair >= 12 hexes, balanced across West/Center/East & North/South)
   const townAnchors: readonly [number, number][] = [
-    [13, 4], [89, 4], [13, 75],
+    [23, 28], [61, 28], [99, 28],
+    [23, 53], [61, 53], [99, 53],
   ];
-  for (const [c, r] of townAnchors) placePointBuilding(grid, placed, c, r, 'T');
+  for (const [c, r] of townAnchors) placePointBuilding(grid, placed, c, r, 'T', MIN_BUILDING_SPACING, 'G');
 
   const villageAnchors: readonly [number, number][] = [
-    [51, 4], [89, 75], [108, 75], [32, 4], [108, 4],
+    [4, 53], [118, 28], [42, 28], [80, 53],
   ];
-  for (const [c, r] of villageAnchors) placePointBuilding(grid, placed, c, r, 'V');
+  for (const [c, r] of villageAnchors) placePointBuilding(grid, placed, c, r, 'V', MIN_BUILDING_SPACING, 'G');
+
+  const shrineAnchors: readonly [number, number][] = [
+    [42, 53], [80, 28],
+  ];
+  for (const [c, r] of shrineAnchors) placePointBuilding(grid, placed, c, r, 'A', MIN_BUILDING_SPACING, 'G');
+
+  const lairAnchors: readonly [number, number][] = [
+    [4, 28], [118, 53],
+  ];
+  for (const [c, r] of lairAnchors) placePointBuilding(grid, placed, c, r, 'L', MIN_BUILDING_SPACING, 'G');
+
+  // 全種族大亂鬥：五色巨龍迷你巢穴與 7 族動態野巢錨點（核心與 6 鄰格皆為合法自然地形，零重疊、距主堡 >= 8、兩兩 >= 19）
+  const brawlDragonTerrains: ReadonlyArray<{ readonly coord: OffsetCoord; readonly tile: string }> = [
+    { coord: { col: 13, row: 30 }, tile: 'H' },   // red
+    { coord: { col: 51, row: 9 }, tile: 'S' },    // blue
+    { coord: { col: 70, row: 35 }, tile: 'F' },   // green
+    { coord: { col: 108, row: 49 }, tile: 'D' },  // bronze
+    { coord: { col: 51, row: 71 }, tile: 'H' },   // black
+  ];
+  for (const site of brawlDragonTerrains) {
+    grid[site.coord.row][site.coord.col] = site.tile;
+    for (const nb of getNeighbors(site.coord, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = site.coord.row < 25 ? 'S' : site.coord.row > 56 ? 'D' : 'G';
+      }
+    }
+  }
+
+  const brawlWildAnchors: readonly OffsetCoord[] = [
+    { col: 13, row: 9 },
+    { col: 13, row: 49 },
+    { col: 32, row: 35 },
+    { col: 51, row: 45 },
+    { col: 70, row: 9 },
+    { col: 108, row: 30 },
+    { col: 89, row: 71 },
+  ];
+  for (const anchor of brawlWildAnchors) {
+    const fallback = anchor.row < 25 ? 'S' : anchor.row > 56 ? 'D' : 'G';
+    if (grid[anchor.row][anchor.col] === 'R' || grid[anchor.row][anchor.col] === 'X') {
+      grid[anchor.row][anchor.col] = fallback;
+    }
+    for (const nb of getNeighbors(anchor, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = fallback;
+      }
+    }
+  }
 
   const nwS = startersFromCastle(nw, cols, rows, grid);
   const neS = startersFromCastle(ne, cols, rows, grid);
@@ -1309,11 +1377,254 @@ function buildBeastTidePass(): BuiltPreset {
   };
 }
 
+function buildBeastTidePass8p(): BuiltPreset {
+  const cols = 72;
+  const rows = 52;
+  const grid = createBaseGrid(cols, rows, 'G');
+  const placed: PlacedBuilding[] = [];
+
+  // 中環天然河道與隘口石橋（環繞內環 8 城與外環獸潮荒原）
+  for (let r = 7; r <= 44; r++) {
+    const isBridge = r === 13 || r === 25 || r === 38;
+    grid[r][10] = isBridge ? 'B' : 'R';
+    grid[r][61] = isBridge ? 'B' : 'R';
+  }
+  for (let c = 10; c <= 61; c++) {
+    const isBridge = c === 19 || c === 35 || c === 51;
+    if (grid[7][c] !== 'B') grid[7][c] = isBridge ? 'B' : 'R';
+    if (grid[44][c] !== 'B') grid[44][c] = isBridge ? 'B' : 'R';
+  }
+
+  scatterNaturalTerrain(grid, { forestThreshold: 4, hillsThreshold: 8, seedOffset: 89 });
+
+  // 內環 8 座八方位對稱主堡（兩兩間距 >= 13，確保 Lv1..Lv5 附屬城堡擴展零卡河卡山）
+  const nw = placeCastleOnGrid(grid, placed, 19, 13, 'G');
+  const n = placeCastleOnGrid(grid, placed, 35, 13, 'G');
+  const ne = placeCastleOnGrid(grid, placed, 51, 13, 'G');
+  const w = placeCastleOnGrid(grid, placed, 16, 25, 'G');
+  const e = placeCastleOnGrid(grid, placed, 54, 25, 'G');
+  const sw = placeCastleOnGrid(grid, placed, 19, 38, 'G');
+  const s = placeCastleOnGrid(grid, placed, 35, 38, 'G');
+  const se = placeCastleOnGrid(grid, placed, 51, 38, 'G');
+
+  const castleAnchors = [nw[0], n[0], ne[0], w[0], e[0], sw[0], s[0], se[0]];
+  for (const anchor of castleAnchors) {
+    for (let r = Math.max(0, anchor.row - 2); r <= Math.min(rows - 1, anchor.row + 3); r++) {
+      for (let c = Math.max(0, anchor.col - 2); c <= Math.min(cols - 1, anchor.col + 3); c++) {
+        if (grid[r][c] !== 'C' && hexDistance({ col: c, row: r }, anchor) <= 2) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
+
+  // 內環聯絡平路（串聯八方位主堡形成協防內線）
+  for (let c = 19; c <= 52; c++) {
+    if (grid[13][c] !== 'C') grid[13][c] = 'G';
+    if (grid[38][c] !== 'C') grid[38][c] = 'G';
+  }
+  for (let r = 14; r <= 38; r++) {
+    if (grid[r][19] !== 'C') grid[r][19] = 'G';
+    if (grid[r][51] !== 'C') grid[r][51] = 'G';
+  }
+  for (let c = 17; c <= 54; c++) {
+    if (grid[25][c] !== 'C') grid[25][c] = 'G';
+  }
+
+  // 中央無主城鎮 + 四角外環無主村莊（無傭兵營地，建築間距 >= 12）
+  placePointBuilding(grid, placed, 35, 26, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 2, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 67, 2, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 49, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 67, 49, 'V', MIN_BUILDING_SPACING, 'G');
+
+  // 外環五色巨龍迷你巢穴地貌標定（核心與 6 鄰格皆合法自然地形）
+  const dragonSiteTerrains: ReadonlyArray<{ readonly coord: OffsetCoord; readonly tile: string }> = [
+    { coord: { col: 4, row: 25 }, tile: 'H' },   // red（西翼荒丘）
+    { coord: { col: 18, row: 2 }, tile: 'S' },   // blue（北西雪原）
+    { coord: { col: 53, row: 2 }, tile: 'F' },   // green（北東密林）
+    { coord: { col: 67, row: 26 }, tile: 'D' },  // bronze（東翼沙原）
+    { coord: { col: 53, row: 49 }, tile: 'H' },  // black（南東岩丘）
+  ];
+  for (const site of dragonSiteTerrains) {
+    grid[site.coord.row][site.coord.col] = site.tile;
+    for (const nb of getNeighbors(site.coord, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  // 外環 7 族動態野怪巢穴均勻錨點（與 5 龍構成四象限各 3 座、兩兩間距 >= 13、距任一主堡含附屬 >= 10）
+  const wildAnchorCoords: readonly OffsetCoord[] = [
+    { col: 4, row: 12 },
+    { col: 4, row: 39 },
+    { col: 18, row: 49 },
+    { col: 36, row: 2 },
+    { col: 67, row: 12 },
+    { col: 67, row: 39 },
+    { col: 35, row: 49 },
+  ];
+  for (const anchor of wildAnchorCoords) {
+    if (grid[anchor.row][anchor.col] === 'R' || grid[anchor.row][anchor.col] === 'X') {
+      grid[anchor.row][anchor.col] = 'G';
+    }
+    for (const nb of getNeighbors(anchor, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  const nwS = startersFromCastle(nw, cols, rows, grid);
+  const neS = startersFromCastle(ne, cols, rows, grid);
+  const swS = startersFromCastle(sw, cols, rows, grid);
+  const seS = startersFromCastle(se, cols, rows, grid);
+  return {
+    asciiRows: finalizeRows(grid),
+    westStarters: nwS,
+    eastStarters: seS,
+    northWestStarters: nwS,
+    northEastStarters: neS,
+    southWestStarters: swS,
+    southEastStarters: seS,
+  };
+}
+
+function buildBeastTidePass12p(): BuiltPreset {
+  const cols = 88;
+  const rows = 64;
+  const grid = createBaseGrid(cols, rows, 'G');
+  const placed: PlacedBuilding[] = [];
+
+  // 中環天然河道與多座隘口石橋（隔離內環十二城防線與外環獸潮荒原）
+  for (let r = 8; r <= 55; r++) {
+    const isBridge = r === 16 || r === 31 || r === 46;
+    grid[r][10] = isBridge ? 'B' : 'R';
+    grid[r][77] = isBridge ? 'B' : 'R';
+  }
+  for (let c = 10; c <= 77; c++) {
+    const isBridge = c === 19 || c === 35 || c === 51 || c === 67;
+    if (grid[8][c] !== 'B') grid[8][c] = isBridge ? 'B' : 'R';
+    if (grid[55][c] !== 'B') grid[55][c] = isBridge ? 'B' : 'R';
+  }
+
+  scatterNaturalTerrain(grid, { forestThreshold: 4, hillsThreshold: 8, seedOffset: 97 });
+
+  // 內環 12 座均勻分布主堡（十二宮防線，兩兩間距 >= 16，周邊距 <= 2 全數為平坦可通行地形）
+  const c1 = placeCastleOnGrid(grid, placed, 19, 16, 'G');
+  const c2 = placeCastleOnGrid(grid, placed, 35, 15, 'G');
+  const c3 = placeCastleOnGrid(grid, placed, 51, 15, 'G');
+  const c4 = placeCastleOnGrid(grid, placed, 67, 16, 'G');
+  const c5 = placeCastleOnGrid(grid, placed, 17, 31, 'G');
+  const c6 = placeCastleOnGrid(grid, placed, 35, 31, 'G');
+  const c7 = placeCastleOnGrid(grid, placed, 51, 31, 'G');
+  const c8 = placeCastleOnGrid(grid, placed, 69, 31, 'G');
+  const c9 = placeCastleOnGrid(grid, placed, 19, 46, 'G');
+  const c10 = placeCastleOnGrid(grid, placed, 35, 47, 'G');
+  const c11 = placeCastleOnGrid(grid, placed, 51, 47, 'G');
+  const c12 = placeCastleOnGrid(grid, placed, 67, 46, 'G');
+
+  const castleAnchors = [
+    c1[0], c2[0], c3[0], c4[0],
+    c5[0], c6[0], c7[0], c8[0],
+    c9[0], c10[0], c11[0], c12[0],
+  ];
+  for (const anchor of castleAnchors) {
+    for (let r = Math.max(0, anchor.row - 2); r <= Math.min(rows - 1, anchor.row + 3); r++) {
+      for (let c = Math.max(0, anchor.col - 2); c <= Math.min(cols - 1, anchor.col + 3); c++) {
+        if (grid[r][c] !== 'C' && hexDistance({ col: c, row: r }, anchor) <= 2) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
+
+  // 內線聯絡大道（串聯十二城）
+  for (let c = 19; c <= 68; c++) {
+    if (grid[16][c] !== 'C') grid[16][c] = 'G';
+    if (grid[31][c] !== 'C') grid[31][c] = 'G';
+    if (grid[46][c] !== 'C') grid[46][c] = 'G';
+  }
+  for (let r = 16; r <= 47; r++) {
+    if (grid[r][19] !== 'C') grid[r][19] = 'G';
+    if (grid[r][35] !== 'C') grid[r][35] = 'G';
+    if (grid[r][51] !== 'C') grid[r][51] = 'G';
+    if (grid[r][67] !== 'C') grid[r][67] = 'G';
+  }
+
+  // 外環無主城鎮（4）與四角無主村莊（4），無傭兵營地，建築間距 >= 12
+  placePointBuilding(grid, placed, 31, 3, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 55, 3, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 31, 60, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 55, 60, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 3, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 83, 3, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 60, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 83, 60, 'V', MIN_BUILDING_SPACING, 'G');
+
+  // 外環五色巨龍迷你巢穴地貌標定（核心與 6 鄰格皆合法自然地形）
+  const dragonSiteTerrains: ReadonlyArray<{ readonly coord: OffsetCoord; readonly tile: string }> = [
+    { coord: { col: 4, row: 31 }, tile: 'H' },   // red（西翼荒丘）
+    { coord: { col: 21, row: 2 }, tile: 'S' },   // blue（北西雪原）
+    { coord: { col: 66, row: 2 }, tile: 'F' },   // green（北東密林）
+    { coord: { col: 83, row: 32 }, tile: 'D' },  // bronze（東翼沙原）
+    { coord: { col: 66, row: 61 }, tile: 'H' },  // black（南東岩丘）
+  ];
+  for (const site of dragonSiteTerrains) {
+    grid[site.coord.row][site.coord.col] = site.tile;
+    for (const nb of getNeighbors(site.coord, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  // 外環 7 族動態野怪巢穴均勻錨點 + 中央盆地 2 座內核野怪巢穴（消除中央兩城無野怪壓迫的真空）
+  const wildAnchorCoords: readonly OffsetCoord[] = [
+    { col: 4, row: 15 },
+    { col: 4, row: 48 },
+    { col: 21, row: 61 },
+    { col: 44, row: 2 },
+    { col: 83, row: 15 },
+    { col: 83, row: 48 },
+    { col: 43, row: 61 },
+    { col: 43, row: 23 }, // 中央北盆地野巢（距中段兩城 12 格、距任一 Lv5 附屬 >= 11 格）
+    { col: 43, row: 39 }, // 中央南盆地野巢（距中段兩城 12 格、距任一 Lv5 附屬 >= 11 格）
+  ];
+  for (const anchor of wildAnchorCoords) {
+    if (grid[anchor.row][anchor.col] === 'R' || grid[anchor.row][anchor.col] === 'X') {
+      grid[anchor.row][anchor.col] = 'G';
+    }
+    for (const nb of getNeighbors(anchor, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  const nwS = startersFromCastle(c1, cols, rows, grid);
+  const neS = startersFromCastle(c4, cols, rows, grid);
+  const swS = startersFromCastle(c9, cols, rows, grid);
+  const seS = startersFromCastle(c12, cols, rows, grid);
+  return {
+    asciiRows: finalizeRows(grid),
+    westStarters: nwS,
+    eastStarters: seS,
+    northWestStarters: nwS,
+    northEastStarters: neS,
+    southWestStarters: swS,
+    southEastStarters: seS,
+  };
+}
+
 const BUILT_CLASSIC_RIVER = buildClassicRiver();
 const BUILT_BRIDGE_CROSSING = buildBridgeCrossing();
 const BUILT_FOREST_AMBUSH = buildForestAmbush();
 const BUILT_TWIN_CASTLES = buildTwinCastles();
 const BUILT_BEAST_TIDE_PASS = buildBeastTidePass();
+const BUILT_BEAST_TIDE_PASS_8P = buildBeastTidePass8p();
+const BUILT_BEAST_TIDE_PASS_12P = buildBeastTidePass12p();
 const BUILT_NORTHREND_TUNDRA = buildNorthrendTundra();
 const BUILT_ULDUM_CANYON = buildUldumCanyon();
 const BUILT_MAELSTROM_ISLANDS = buildMaelstromIslands();
@@ -1392,6 +1703,73 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
     },
     ...BUILT_BEAST_TIDE_PASS,
   },
+  'beast-tide-pass-8p': {
+    id: 'beast-tide-pass-8p',
+    name: '獸潮隘口（8人）',
+    sizeLabel: '72×52 · 八方獸潮',
+    castleCount: 8,
+    description:
+      '3,744 格八方獸潮防禦戰場（最多 8 人，無傭兵營地）！內環 8 城八方位均勻環繞、中環河橋隘口，外環滿編 7 族動態野怪巢穴＋五色巨龍迷你巢穴四象限均勻合圍（兩兩 ≥ 13 格、距主堡 ≥ 10 格），第 3 回合起每 4 回合獸潮來襲。',
+    beastTide: {
+      initialWildNests: 7,
+      minCastleNestDistance: 10,
+      startTurn: 3,
+      interval: 4,
+      extraSpawnsPerNest: 1,
+      miniDragonRaidSites: [
+        { color: 'red', coord: { col: 4, row: 25 } },
+        { color: 'blue', coord: { col: 18, row: 2 } },
+        { color: 'green', coord: { col: 53, row: 2 } },
+        { color: 'bronze', coord: { col: 67, row: 26 } },
+        { color: 'black', coord: { col: 53, row: 49 } },
+      ],
+      wildNestAnchorSites: [
+        { col: 4, row: 12 },
+        { col: 4, row: 39 },
+        { col: 18, row: 49 },
+        { col: 36, row: 2 },
+        { col: 67, row: 12 },
+        { col: 67, row: 39 },
+        { col: 35, row: 49 },
+      ],
+    },
+    ...BUILT_BEAST_TIDE_PASS_8P,
+  },
+  'beast-tide-pass-12p': {
+    id: 'beast-tide-pass-12p',
+    name: '獸潮隘口（12人）',
+    sizeLabel: '88×64 · 十二宮獸潮',
+    castleCount: 12,
+    description:
+      '5,632 格十二宮史詩獸潮戰場（最多 12 人，無傭兵營地）！內環 12 城均勻佈陣與內線道路互連、中環多橋隘口，外環 7 族野巢＋五色巨龍迷你巢穴四象限合圍，中央南北盆地另駐 2 座野巢向中段雙城施壓（全部 14 巢兩兩 ≥ 16 格、距主堡含附屬 ≥ 11 格），第 3 回合起每 4 回合獸潮來襲。',
+    beastTide: {
+      initialWildNests: 9,
+      minCastleNestDistance: 10,
+      startTurn: 3,
+      interval: 4,
+      extraSpawnsPerNest: 1,
+      centralPressureBias: 4,
+      miniDragonRaidSites: [
+        { color: 'red', coord: { col: 4, row: 31 } },
+        { color: 'blue', coord: { col: 21, row: 2 } },
+        { color: 'green', coord: { col: 66, row: 2 } },
+        { color: 'bronze', coord: { col: 83, row: 32 } },
+        { color: 'black', coord: { col: 66, row: 61 } },
+      ],
+      wildNestAnchorSites: [
+        { col: 4, row: 15 },
+        { col: 4, row: 48 },
+        { col: 21, row: 61 },
+        { col: 44, row: 2 },
+        { col: 83, row: 15 },
+        { col: 83, row: 48 },
+        { col: 43, row: 61 },
+        { col: 43, row: 23 },
+        { col: 43, row: 39 },
+      ],
+    },
+    ...BUILT_BEAST_TIDE_PASS_12P,
+  },
   'northrend-tundra': {
     id: 'northrend-tundra',
     name: '北裂境冰原',
@@ -1458,10 +1836,31 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
   'azeroth-grand-war': {
     id: 'azeroth-grand-war',
     name: '艾澤拉斯全種族大戰',
-    sizeLabel: '124×82 · 21城全族',
+    sizeLabel: '124×82 · 21城全族大亂鬥',
     castleCount: 21,
     description:
-      '10,168 格史詩全種族大陸（最多 21 人全族同場，建築間距 ≥ 12 格）！7×3 配置 21 座城堡，橫跨北裂境雪原、中央林河與奧丹姆沙漠，含 12 座傭兵營地、神殿、城鎮村落與野怪巢穴。',
+      '10,168 格史詩全種族大亂鬥大陸（最多 21 族全員上場，建築間距 ≥ 12 格）！7×3 對稱配置 21 座無河阻主堡與均衡城鎮村莊，同時啟用 12 座傭兵營地（涵蓋全 8 大傭兵分支）、全 7 族動態野怪巢穴、五色巨龍迷你巢穴與奧妮克希亞大型副本。',
+    allRaceBrawl: {
+      initialWildNests: 7,
+      minCastleNestDistance: 7,
+      includeMajorOnyxiaRaid: true,
+      miniDragonRaidSites: [
+        { color: 'red', coord: { col: 13, row: 30 } },
+        { color: 'blue', coord: { col: 51, row: 9 } },
+        { color: 'green', coord: { col: 70, row: 35 } },
+        { color: 'bronze', coord: { col: 108, row: 49 } },
+        { color: 'black', coord: { col: 51, row: 71 } },
+      ],
+      wildNestAnchorSites: [
+        { col: 13, row: 9 },
+        { col: 13, row: 49 },
+        { col: 32, row: 35 },
+        { col: 51, row: 45 },
+        { col: 70, row: 9 },
+        { col: 108, row: 30 },
+        { col: 89, row: 71 },
+      ],
+    },
     ...BUILT_AZEROTH_GRAND_WAR,
   },
 };
@@ -1472,6 +1871,8 @@ export const MAP_PRESET_IDS: readonly MapPresetId[] = [
   'forest-ambush',
   'twin-castles',
   'beast-tide-pass',
+  'beast-tide-pass-8p',
+  'beast-tide-pass-12p',
   'northrend-tundra',
   'uldum-canyon',
   'maelstrom-islands',

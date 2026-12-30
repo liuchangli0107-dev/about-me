@@ -887,5 +887,206 @@
     "weapons": [
       { "id": "leokk-sting", "name": "毒刺", "damage": 6, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
     ]
+  },
+  "warbringer": {
+    "typeId": "warbringer",
+    "name": "戰爭使者",
+    "race": "creep",
+    "specialSummary": "經典精英怪（elite）：重甲領袖戰士，為相鄰野怪提供 +25% 領袖光環，戰斧斬擊與裂地戰矛兼具",
+    "abilities": ["leadership"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 56,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "warbringer-axe", "name": "戰神巨斧", "damage": 10, "strikes": 3, "range": "melee", "type": "blade" },
+      { "id": "warbringer-spear", "name": "裂地戰矛", "damage": 8, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 20, "pierce": 15, "impact": 20 }
+  },
+  "rare-elite": {
+    "typeId": "rare-elite",
+    "name": "銀龍稀有精英",
+    "race": "creep",
+    "specialSummary": "銀龍稀有精英（rare-elite）：開局／野區稀有刷新暨後期獸潮波次領袖；具備領袖光環、游擊無視 ZoC、2 格偵查反潛行、近戰吸血與必中寒冰吐息緩速（物理抗性 20%／元素魔抗 30%），擊殺獲 +60G 賞金",
+    "abilities": ["leadership", "skirmisher"],
+    "level": 3,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 64,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "silver-blade", "name": "銀鱗利刃", "damage": 11, "strikes": 3, "range": "melee", "type": "blade", "specials": ["drain"] },
+      { "id": "silver-frost-breath", "name": "星銀吐息", "damage": 9, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 20, "impact": 20, "fire": 30, "cold": 30 }
+  },
+  "mogu-warlock": {
+    "typeId": "mogu-warlock",
+    "name": "魔古巫士",
+    "race": "creep",
+    "specialSummary": "經典精英怪（elite）：遠古魔古咒術師，具淨化自癒與必中劇毒雷火遠程法術",
+    "abilities": ["cures"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 48,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "mogu-staff", "name": "玉符法杖", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "mogu-hex", "name": "雷霆魔古咒", "damage": 10, "strikes": 3, "range": "ranged", "type": "fire", "specials": ["magical", "poison"] }
+    ],
+    "resistances": { "blade": 10, "impact": 15, "fire": 25, "cold": 20 }
+  },
+  "elemental-avatar": {
+    "typeId": "elemental-avatar",
+    "name": "元素化身",
+    "race": "creep",
+    "specialSummary": "經典精英怪（elite）：狂暴冰火元素聚合體，自帶符文符能（攻 +15%／防 +15%）、高元素抗性與必中極寒冰錐緩速",
+    "abilities": ["runic-power"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "magma-fist", "name": "熔岩重拳", "damage": 9, "strikes": 3, "range": "melee", "type": "fire" },
+      { "id": "glacial-shard", "name": "極寒冰錐", "damage": 9, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["magical", "slow"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 25, "fire": 30, "cold": 30 }
+  },
+  "devilsaur": {
+    "typeId": "devilsaur",
+    "name": "魔暴龍",
+    "race": "creep",
+    "specialSummary": "稀有精英（rare-elite）：遠古物理爆發掠食者，具備游擊無視 ZoC、2 格偵查反潛行、高物抗與重創緩速噬咬，擊殺獲 +65G 高額賞金",
+    "abilities": ["skirmisher"],
+    "level": 3,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 70,
+    "maxMoves": 6,
+    "weapons": [
+      { "id": "devilsaur-bite", "name": "暴龍噬咬", "damage": 13, "strikes": 3, "range": "melee", "type": "pierce", "specials": ["slow"] },
+      { "id": "devilsaur-tail", "name": "巨尾橫掃", "damage": 14, "strikes": 2, "range": "melee", "type": "impact" }
+    ],
+    "resistances": { "blade": 25, "pierce": 20, "impact": 25, "fire": 10, "cold": 10 }
+  },
+  "molten-giant": {
+    "typeId": "molten-giant",
+    "name": "熔岩巨人",
+    "race": "creep",
+    "specialSummary": "經典精英怪（elite）：高物理抗性重裝攻城巨坦，具備鮮血符盾（受擊減傷 +25%）與必中投擲熔岩，畏懼寒冰",
+    "abilities": ["runic-bulwark"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 66,
+    "maxMoves": 4,
+    "weapons": [
+      { "id": "molten-smash", "name": "熔核重擊", "damage": 12, "strikes": 2, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "lava-boulder", "name": "投擲熔岩", "damage": 10, "strikes": 2, "range": "ranged", "type": "fire", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 30, "pierce": 30, "impact": 25, "fire": 45, "cold": -10 }
+  },
+  "centaur-outrider": {
+    "typeId": "centaur-outrider",
+    "name": "半人馬斥候",
+    "race": "creep",
+    "specialSummary": "半人馬野怪（Lv1）：7 MP 高移速草原游擊（skirmisher 無視 ZoC），擅長長矛奔襲與騎射騷擾",
+    "abilities": ["skirmisher"],
+    "level": 1,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 30,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "centaur-lance", "name": "奔襲長矛", "damage": 6, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "centaur-bow", "name": "草原短弓", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 10, "impact": 10 }
+  },
+  "centaur-khan": {
+    "typeId": "centaur-khan",
+    "name": "半人馬可汗",
+    "race": "creep",
+    "specialSummary": "半人馬守巢精英（Lv2）：7 MP 游擊＋領袖光環＋2 格偵查反潛行，兼具神射騎弓與突擊長矛",
+    "abilities": ["skirmisher", "leadership"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 48,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "khan-halberd", "name": "可汗長戟", "damage": 8, "strikes": 3, "range": "melee", "type": "pierce" },
+      { "id": "khan-warbow", "name": "可汗戰弓", "damage": 7, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 10, "impact": 15 }
+  },
+  "quilboar-brute": {
+    "typeId": "quilboar-brute",
+    "name": "野豬人蠻兵",
+    "race": "creep",
+    "specialSummary": "野豬人野怪（Lv1）：荒丘重甲近戰野怪，物抗佳且擅長近身重擊與棘刺投擲",
+    "level": 1,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 34,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "quilboar-club", "name": "棘木重錘", "damage": 7, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "quill-toss", "name": "棘刺投擲", "damage": 5, "strikes": 2, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 15, "impact": 15 }
+  },
+  "quilboar-thornweaver": {
+    "typeId": "quilboar-thornweaver",
+    "name": "野豬人荊棘領主",
+    "race": "creep",
+    "specialSummary": "野豬人守巢精英（Lv2）：荒丘重裝近戰首領，近戰重錘附緩速、遠程毒刺附劇毒，物理抗性高達 20%",
+    "level": 2,
+    "cost": 0,
+    "alignment": "chaotic",
+    "maxHp": 52,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "thorn-maul", "name": "荊棘戰錘", "damage": 9, "strikes": 3, "range": "melee", "type": "impact", "specials": ["slow"] },
+      { "id": "venom-quills", "name": "劇毒棘刺", "damage": 7, "strikes": 2, "range": "ranged", "type": "pierce", "specials": ["poison"] }
+    ],
+    "resistances": { "blade": 20, "pierce": 15, "impact": 20 }
+  },
+  "furbolg-warder": {
+    "typeId": "furbolg-warder",
+    "name": "熊怪守衛",
+    "race": "creep",
+    "specialSummary": "熊怪野怪（Lv1）：森林／雪原重型守衛，具備群補 +6 治療支援與高抗寒",
+    "abilities": ["heals"],
+    "level": 1,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 36,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "furbolg-paw", "name": "熊掌重拍", "damage": 7, "strikes": 3, "range": "melee", "type": "impact" }
+    ],
+    "resistances": { "impact": 15, "cold": 20 }
+  },
+  "furbolg-elder": {
+    "typeId": "furbolg-elder",
+    "name": "熊怪長老",
+    "race": "creep",
+    "specialSummary": "熊怪守巢精英（Lv2）：森林／雪原古熊長老，具備群補 +8、淨化與領土再生 +4 HP，遠程必中霜星法術",
+    "abilities": ["heals-8", "cures"],
+    "level": 2,
+    "cost": 0,
+    "alignment": "neutral",
+    "maxHp": 54,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "elder-totem", "name": "巨木圖騰", "damage": 9, "strikes": 3, "range": "melee", "type": "impact" },
+      { "id": "frost-totem-bolt", "name": "林霜秘彈", "damage": 8, "strikes": 2, "range": "ranged", "type": "cold", "specials": ["magical"] }
+    ],
+    "resistances": { "blade": 15, "impact": 20, "cold": 25 }
   }
 }

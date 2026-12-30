@@ -82,6 +82,8 @@ export const GOBLIN_BLAST_T2_OUTER_DMG = 8;
 export const GOBLIN_BLAST_T3_INNER_DMG = 22;
 export const GOBLIN_BLAST_T3_OUTER_DMG = 11;
 export const GOBLIN_BLAST_T3_KILL_GOLD = 15;
+/** 多人混戰防刷金上限：單次陣亡自爆最高返金 45G（等同 3 殺上限） */
+export const GOBLIN_BLAST_T3_MAX_GOLD_PER_DEATH = 45;
 export const GOBLIN_T2_SIEGE_DMG_BONUS = 30;
 export const GOBLIN_T2_ENGINEER_MOVE_BONUS = 1;
 

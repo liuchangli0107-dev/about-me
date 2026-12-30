@@ -15,7 +15,8 @@ import {
   type FactionPresetId,
 } from '../core/factions';
 import {
-  ACTIVE_WILD_FAMILY_IDS,
+  ALL_WILD_FAMILY_IDS,
+  WILD_FAMILY_POOL_DEFS,
   CREEP_DRAGON_HERO_TEMPLATE_ID,
   CREEP_ELITE_TEMPLATE_IDS,
   CREEP_HERO_TEMPLATE_ID,
@@ -54,7 +55,6 @@ import {
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
-  WILD_FAMILY_DEFS,
   WILD_NEST_CLEAR_BOUNTY,
   WILD_NEST_EARLY_GUARD_TURNS,
   WILD_NEST_MIGRATED_PROMOTION_DELAY,
@@ -67,8 +67,8 @@ import {
   getAdvancementOptions,
   getHybridHeroesForRace,
   isDetectorUnit,
-  type ActiveWildFamilyId,
   type UnitTemplate,
+  type WildFamilyId,
 } from '../core/state';
 
 interface UnitCodexModalProps {
@@ -706,7 +706,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     </div>
   );
 
-  const WILD_FAMILY_TIPS: Readonly<Record<ActiveWildFamilyId, string>> = {
+  const WILD_FAMILY_TIPS: Readonly<Record<WildFamilyId, string>> = {
     lion: '平原高機動爆發且獅王具偵查反隱與領袖光環；善用森林／丘陵卡位並先集火獅王。',
     gnoll: '均衡近戰且族長具狂暴與偵查反隱；首座升至 Lv3 的豺狼巢將覺醒唯一具名首領「豺狼王霍格」！',
     murloc: '河岸回血且具劇毒／緩速／群療；將魚人引離水域並帶聖騎／薩滿解毒。',
@@ -714,6 +714,9 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
     'frost-wolf': '常見主題為雪原（對戰已放寬全圖隨機生成），高機動、高寒抗且霜狼王近遠皆附緩速與偵查反隱；避免以寒冰法術硬拚。',
     troll: '常見主題為森林（對戰已放寬全圖隨機生成），領土再生回血 +5 HP；食人妖勢力可先壓低血線再對一般狂戰士發動決鬥招降。',
     ogre: '丘陵／山緣高血重擊且附緩速；食人魔與雷克薩可先壓血再對一般荒野食人魔發動決鬥招降。',
+    centaur: '7 MP 高移速草原游擊（skirmisher 無視 ZoC），半人馬可汗兼具領袖光環、神射戰弓與 2 格偵查反潛行。',
+    quilboar: '荒丘重甲近戰族群，荊棘領主具高物抗、緩速重錘與遠程劇毒棘刺；建議以法術突破重甲。',
+    furbolg: '森林／雪原重型守衛與治療族群，熊怪長老具群補 +8、淨化與領土再生 +4 HP；優先集火斷補。',
   };
 
   const renderCreepsTab = () => {
@@ -729,7 +732,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* 上半部：動態野怪生態總覽卡片 */}
         <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/45 space-y-2.5 text-xs">
           <h4 className="text-sm font-extrabold text-purple-200">
-            🐾 動態野怪生態規則總覽（7 族群・霍格 Lv3 覺醒・決鬥招降・城鎮核心）
+            🐾 動態野怪生態規則總覽（10 族輪替池・霍格 Lv3 覺醒・決鬥招降・城鎮核心）
           </h4>
           <ul className="space-y-1.5 text-slate-300 leading-relaxed list-disc pl-4">
             <li>
@@ -759,13 +762,13 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </ul>
         </div>
 
-        {/* 中段：7 大動態野怪族群（動態讀取 WILD_FAMILY_DEFS + units.json，共 14 模板） */}
+        {/* 中段：10 大動態野怪族群（動態讀取 WILD_FAMILY_POOL_DEFS + units.json，共 20 模板） */}
         <div className="space-y-3">
           <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-            🌍 7 大動態野怪族群圖鑑（共 14 個模板）
+            🌍 10 大動態野怪族群輪替池圖鑑（共 20 個模板）
           </h4>
-          {ACTIVE_WILD_FAMILY_IDS.map((fid) => {
-            const fam = WILD_FAMILY_DEFS[fid];
+          {ALL_WILD_FAMILY_IDS.map((fid) => {
+            const fam = WILD_FAMILY_POOL_DEFS[fid];
             const basic = UNIT_TEMPLATES[fam.basicTemplateId];
             const elite = UNIT_TEMPLATES[fam.eliteTemplateId];
             const isFrostWolf = fid === 'frost-wolf';

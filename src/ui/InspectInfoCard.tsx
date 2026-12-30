@@ -67,6 +67,7 @@ import {
   getCaravanRouteTargets,
   getCastleGoldIncome,
   getCastleKeepAndLevel,
+  getClassicEliteDef,
   getLairSpecies,
   getMaxGuardsForMercCamp,
   getMercCampBranch,
@@ -204,7 +205,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     const creepKillXp = Math.max(4, unit.level * 8);
     const creepCombatXp = Math.max(1, unit.level);
     const wildKillReward =
-      isCreep && !isMercGuard && unit.nestId
+      isCreep && !isMercGuard && (unit.nestId || unit.eliteTier)
         ? calcWildKillReward({ level: 1, isHero: false }, unit, state.nests)
         : null;
     const wildRoleBadge =
@@ -332,6 +333,21 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               {unit.isNamedBoss && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600/30 text-amber-200 border border-amber-400/65">
                   👑 具名首領（唯一・Lv3 覺醒）
+                </span>
+              )}
+              {unit.eliteTier === 'rare-elite' && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-gradient-to-r from-cyan-500/25 via-slate-300/20 to-amber-500/25 text-cyan-100 border border-cyan-300/65">
+                  {getClassicEliteDef(unit.typeId)?.badge ?? '🐉 銀龍稀有精英'}
+                </span>
+              )}
+              {unit.eliteTier === 'elite' && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/25 text-amber-200 border border-amber-400/60">
+                  {getClassicEliteDef(unit.typeId)?.badge ?? '⭐ 經典精英怪'}
+                </span>
+              )}
+              {unit.isWaveLeader && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/25 text-rose-200 border border-rose-400/60">
+                  🌊 獸潮波次領袖
                 </span>
               )}
               {unit.isRaidAlly && (

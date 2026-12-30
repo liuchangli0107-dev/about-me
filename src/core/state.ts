@@ -78,6 +78,7 @@ import {
   GOBLIN_BLAST_T2_OUTER_DMG,
   GOBLIN_BLAST_T3_INNER_DMG,
   GOBLIN_BLAST_T3_KILL_GOLD,
+  GOBLIN_BLAST_T3_MAX_GOLD_PER_DEATH,
   GOBLIN_BLAST_T3_OUTER_DMG,
   GOBLIN_T2_ENGINEER_MOVE_BONUS,
   GOBLIN_T2_SIEGE_DMG_BONUS,
@@ -254,6 +255,8 @@ export interface GameUnit extends CombatUnit {
   readonly nestId?: string;
   readonly wildRole?: WildUnitRole;
   readonly isElite?: boolean;
+  readonly eliteTier?: EliteTier;
+  readonly isWaveLeader?: boolean;
   readonly isDetectorElite?: boolean;
   readonly isNamedBoss?: boolean;
   readonly isRaidAlly?: boolean;
@@ -276,6 +279,8 @@ export interface GameUnit extends CombatUnit {
   /** 種族技能賦予的暫時攻擊力加成（%）與剩餘回合 */
   readonly racialAtkBuffPct?: number;
   readonly racialAtkBuffTurns?: number;
+  /** 本回合已領取種族主動技移動力加成的回合數（防多人混戰同回合疊刷無限移動） */
+  readonly racialMoveBuffTurn?: number;
   /** 食人魔吞噬本回合已回血累計（單回合上限保護） */
   readonly ogreDevourHealedTurn?: number;
   /** 食人魔 T3 無盡飽足已疊加的永久最大生命值（場次上限保護） */
@@ -620,6 +625,8 @@ export interface GameState {
   readonly hoggerSpawned?: boolean;
   /** 一旦任一單位晉升或生成為龍騎兵（dragon-rider）即永久為 true，即使龍騎兵全滅也不解除 */
   readonly dragonRiderFeudTriggered?: boolean;
+  /** 是否啟用「全種族大亂鬥」模式（全種族、全傭兵分支、全 7 族動態野巢與 5 色巨龍迷你巢穴同場上場） */
+  readonly allRaceBrawl?: boolean;
   /** 各勢力已研發的城堡 Lv3/5/7 種族科技 ID 列表 */
   readonly researchedRacialTechs?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly racialHatred?: RacialHatredMap;
@@ -757,11 +764,12 @@ export type ActiveWildFamilyId =
   | 'frost-wolf'
   | 'troll'
   | 'ogre';
-export type WildFamilyId = ActiveWildFamilyId;
+export type ExtraWildFamilyId = 'centaur' | 'quilboar' | 'furbolg';
+export type WildFamilyId = ActiveWildFamilyId | ExtraWildFamilyId;
 export type WildUnitRole = 'guardian' | 'patrol' | 'wandering' | 'migrating';
 
 export interface WildFamilyDef {
-  readonly id: ActiveWildFamilyId;
+  readonly id: WildFamilyId;
   readonly name: string;
   readonly icon: string;
   readonly terrainPreference: readonly TerrainId[];
@@ -889,7 +897,10 @@ export function isMiniRaidEligibleMap(map: GameMap): boolean {
 
 export interface WildNest {
   readonly id: string;
+  /** 基礎視覺領土樣式鍵（維持 7 族相容既有渲染器） */
   readonly family: ActiveWildFamilyId;
+  /** 實際 10 族輪替池族群 ID（缺省時等同 family，支援 centaur / quilboar / furbolg） */
+  readonly poolFamily?: WildFamilyId;
   readonly center: OffsetCoord;
   readonly level: 1 | 2 | 3;
   readonly guardianUnitId?: string;
@@ -915,6 +926,26 @@ export const ACTIVE_WILD_FAMILY_IDS: readonly ActiveWildFamilyId[] = [
   'troll',
   'ogre',
 ] as const;
+
+export const ALL_WILD_FAMILY_IDS: readonly WildFamilyId[] = [
+  ...ACTIVE_WILD_FAMILY_IDS,
+  'centaur',
+  'quilboar',
+  'furbolg',
+] as const;
+
+export function toBaseVisualWildFamily(familyId: WildFamilyId): ActiveWildFamilyId {
+  if (familyId === 'centaur') return 'lion';
+  if (familyId === 'quilboar') return 'gnoll';
+  if (familyId === 'furbolg') return 'troll';
+  return familyId;
+}
+
+export function getNestWildFamilyId(
+  nest: Pick<WildNest, 'family' | 'poolFamily'>,
+): WildFamilyId {
+  return nest.poolFamily ?? nest.family;
+}
 
 export const WILD_FAMILY_DEFS: Readonly<Record<ActiveWildFamilyId, WildFamilyDef>> = {
   lion: {
@@ -1016,6 +1047,58 @@ export const WILD_FAMILY_DEFS: Readonly<Record<ActiveWildFamilyId, WildFamilyDef
     eliteKillGold: 26,
   },
 };
+
+export const EXTRA_WILD_FAMILY_DEFS: Readonly<Record<ExtraWildFamilyId, WildFamilyDef>> = {
+  centaur: {
+    id: 'centaur',
+    name: '半人馬部落巢穴',
+    icon: '🐎',
+    terrainPreference: ['grassland', 'desert', 'hills'],
+    basicTemplateId: 'centaur-outrider',
+    eliteTemplateId: 'centaur-khan',
+    eliteTitle: '半人馬可汗',
+    spawnInterval: 4,
+    isDetectorElite: true,
+    basicKillGold: 4,
+    eliteKillGold: 22,
+  },
+  quilboar: {
+    id: 'quilboar',
+    name: '野豬人荊棘巢穴',
+    icon: '🐗',
+    terrainPreference: ['hills', 'desert', 'grassland'],
+    basicTemplateId: 'quilboar-brute',
+    eliteTemplateId: 'quilboar-thornweaver',
+    eliteTitle: '野豬人荊棘領主',
+    spawnInterval: 4,
+    isDetectorElite: false,
+    basicKillGold: 4,
+    eliteKillGold: 24,
+  },
+  furbolg: {
+    id: 'furbolg',
+    name: '熊怪古林巢穴',
+    icon: '🐻',
+    terrainPreference: ['forest', 'snow', 'hills'],
+    basicTemplateId: 'furbolg-warder',
+    eliteTemplateId: 'furbolg-elder',
+    eliteTitle: '熊怪長老',
+    spawnInterval: 5,
+    isDetectorElite: false,
+    basicKillGold: 5,
+    eliteKillGold: 26,
+    regenHealAmount: 4,
+  },
+};
+
+export const WILD_FAMILY_POOL_DEFS: Readonly<Record<WildFamilyId, WildFamilyDef>> = {
+  ...WILD_FAMILY_DEFS,
+  ...EXTRA_WILD_FAMILY_DEFS,
+};
+
+export function getWildFamilyDef(familyId: WildFamilyId): WildFamilyDef {
+  return WILD_FAMILY_POOL_DEFS[familyId] ?? WILD_FAMILY_DEFS.gnoll;
+}
 
 export const HOGGER_KILL_GOLD = 35;
 export const WILD_GLOBAL_MAX_CAP = 42;
@@ -1183,7 +1266,7 @@ export function signNestKinPact(
   }
 
   const nest = state.nests!.find((n) => n.id === nestId && n.alive)!;
-  const fam = WILD_FAMILY_DEFS[nest.family];
+  const fam = getWildFamilyDef(getNestWildFamilyId(nest));
   const nextAffinity = Math.max(NEST_PACT_MIN_AFFINITY_AFTER_SIGN, check.affinity);
 
   const nextKinAffinity: Record<string, Readonly<Record<string, number>>> = {
@@ -1243,7 +1326,7 @@ export function breakNestKinPact(
     return state;
   }
   const nest = state.nests?.find((n) => n.id === nestId);
-  const fam = nest ? WILD_FAMILY_DEFS[nest.family] : null;
+  const fam = nest ? getWildFamilyDef(getNestWildFamilyId(nest)) : null;
 
   const existingForNest = { ...(state.nestPacts?.[nestId] ?? {}) };
   delete existingForNest[side];
@@ -1299,6 +1382,112 @@ export function getMaxWildNestsForMap(map: GameMap): number {
   if (area < 2000) return 4;
   if (area < 6000) return 6;
   return 7;
+}
+
+export type EliteTier = 'elite' | 'rare-elite';
+
+export type ClassicEliteTemplateId =
+  | 'warbringer'
+  | 'rare-elite'
+  | 'mogu-warlock'
+  | 'elemental-avatar'
+  | 'devilsaur'
+  | 'molten-giant';
+
+export interface ClassicEliteDef {
+  readonly templateId: ClassicEliteTemplateId;
+  readonly name: string;
+  readonly eliteTier: EliteTier;
+  readonly isDetectorElite: boolean;
+  readonly killGold: number;
+  readonly icon: string;
+  readonly badge: string;
+}
+
+export const CLASSIC_ELITE_DEFS: Readonly<Record<ClassicEliteTemplateId, ClassicEliteDef>> = {
+  warbringer: {
+    templateId: 'warbringer',
+    name: '戰爭使者',
+    eliteTier: 'elite',
+    isDetectorElite: false,
+    killGold: 28,
+    icon: '⚔️',
+    badge: '⭐ 經典精英・戰爭使者',
+  },
+  'rare-elite': {
+    templateId: 'rare-elite',
+    name: '銀龍稀有精英',
+    eliteTier: 'rare-elite',
+    isDetectorElite: true,
+    killGold: 60,
+    icon: '🐉',
+    badge: '🐉 銀龍稀有精英',
+  },
+  'mogu-warlock': {
+    templateId: 'mogu-warlock',
+    name: '魔古巫士',
+    eliteTier: 'elite',
+    isDetectorElite: false,
+    killGold: 30,
+    icon: '🔮',
+    badge: '⭐ 經典精英・魔古巫士',
+  },
+  'elemental-avatar': {
+    templateId: 'elemental-avatar',
+    name: '元素化身',
+    eliteTier: 'elite',
+    isDetectorElite: false,
+    killGold: 32,
+    icon: '🌋',
+    badge: '⭐ 經典精英・元素化身',
+  },
+  devilsaur: {
+    templateId: 'devilsaur',
+    name: '魔暴龍',
+    eliteTier: 'rare-elite',
+    isDetectorElite: true,
+    killGold: 65,
+    icon: '🦖',
+    badge: '🦖 魔暴龍・稀有精英',
+  },
+  'molten-giant': {
+    templateId: 'molten-giant',
+    name: '熔岩巨人',
+    eliteTier: 'elite',
+    isDetectorElite: false,
+    killGold: 36,
+    icon: '🪨',
+    badge: '⭐ 經典精英・熔岩巨人',
+  },
+};
+
+export const CLASSIC_ELITE_IDS: readonly ClassicEliteTemplateId[] = [
+  'rare-elite',
+  'warbringer',
+  'devilsaur',
+  'mogu-warlock',
+  'molten-giant',
+  'elemental-avatar',
+] as const;
+
+export const RARE_ELITE_MIN_CASTLE_DIST = 7;
+export const RARE_ELITE_MIN_NEST_DIST = 5;
+export const RARE_ELITE_MAX_INITIAL_SPAWNS = 2;
+
+export const BEAST_TIDE_WAVE_LEADER_MIN_WAVE = 3;
+export const BEAST_TIDE_WAVE_LEADER_MIN_TURN = 10;
+export const BEAST_TIDE_WAVE_LEADER_MAX_ALIVE = 2;
+export const BEAST_TIDE_WAVE_LEADER_ROTATION: readonly ClassicEliteTemplateId[] = [
+  'rare-elite',
+  'warbringer',
+  'devilsaur',
+  'mogu-warlock',
+  'molten-giant',
+  'elemental-avatar',
+] as const;
+
+export function getClassicEliteDef(typeId: string): ClassicEliteDef | undefined {
+  return (CLASSIC_ELITE_DEFS as Readonly<Record<string, ClassicEliteDef>>)[typeId];
 }
 
 export const WILD_NEST_MIN_CASTLE_DIST = 5;
@@ -3808,12 +3997,26 @@ function scoreBranchForCampBiome(
  * 依地圖周邊地形生態與多樣性輪替，為每一座中立傭兵營地指派專屬傭兵種族分支。
  * 確保同張地圖在營地數 ≤ 8 時各營地種族皆不重複，營地數 ≥ 8 時涵蓋全 8 大傭兵種族。
  */
+export const MERCENARY_ROTATION_POOL_IDS: readonly MercenaryBranchId[] =
+  MERCENARY_BRANCH_IDS;
+
+/**
+ * 依地圖周邊地形生態與 seeded 輪替池（Bag Shuffle），為每一座中立傭兵營地指派專屬傭兵種族分支。
+ * - 純獸潮圖（`merc-camp = 0`）自動回傳 `{}`。
+ * - 營地數 ≤ 8 時單局各營地分支不重複，且跨不同 seed 自動輪替避免每局重複相同組合。
+ * - 營地數 ≥ 8 時（如全種族大亂鬥 12 座營地）保證涵蓋全 8 大傭兵種族並輪替營地配置。
+ */
 export function buildInitialMercCampBranches(
   map: GameMap,
+  rng?: Rng,
 ): Record<string, MercenaryBranchId> {
   const camps = [...getMercCampCoords(map)].sort((a, b) =>
     a.row !== b.row ? a.row - b.row : a.col - b.col,
   );
+  if (camps.length === 0) {
+    return {};
+  }
+
   const usedCount: Record<MercenaryBranchId, number> = {
     ethereal: 0,
     tuskarr: 0,
@@ -3825,6 +4028,39 @@ export function buildInitialMercCampBranches(
     dragonflight: 0,
   };
   const result: Record<string, MercenaryBranchId> = {};
+
+  if (rng) {
+    const orderedCamps = shuffleWithRng(camps, rng);
+    let bag: MercenaryBranchId[] = [];
+    const drawPoolSlice = (): MercenaryBranchId[] => {
+      if (bag.length === 0) {
+        bag = shuffleWithRng(MERCENARY_ROTATION_POOL_IDS, rng);
+      }
+      return bag;
+    };
+
+    for (const camp of orderedCamps) {
+      const pool = drawPoolSlice();
+      const windowSize = Math.min(pool.length, 3);
+      let bestIdx = 0;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < windowSize; i++) {
+        const branch = pool[i];
+        const score =
+          scoreBranchForCampBiome(map, camp, branch) -
+          usedCount[branch] * 500 +
+          rng.next() * 2;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      const chosen = pool.splice(bestIdx, 1)[0];
+      usedCount[chosen] += 1;
+      result[hexKey(camp)] = chosen;
+    }
+    return result;
+  }
 
   camps.forEach((camp, idx) => {
     let bestBranch: MercenaryBranchId = MERCENARY_BRANCH_IDS[idx % MERCENARY_BRANCH_IDS.length];
@@ -4185,6 +4421,8 @@ export function createGameUnit(
       | 'nestId'
       | 'wildRole'
       | 'isElite'
+      | 'eliteTier'
+      | 'isWaveLeader'
       | 'isDetectorElite'
       | 'isNamedBoss'
       | 'isRaidAlly'
@@ -4265,6 +4503,10 @@ export function createGameUnit(
     ...(overrides.nestId !== undefined ? { nestId: overrides.nestId } : {}),
     ...(overrides.wildRole !== undefined ? { wildRole: overrides.wildRole } : {}),
     ...(overrides.isElite !== undefined ? { isElite: overrides.isElite } : {}),
+    ...(overrides.eliteTier !== undefined ? { eliteTier: overrides.eliteTier } : {}),
+    ...(overrides.isWaveLeader !== undefined
+      ? { isWaveLeader: overrides.isWaveLeader }
+      : {}),
     ...(overrides.isDetectorElite !== undefined
       ? { isDetectorElite: overrides.isDetectorElite }
       : {}),
@@ -4521,6 +4763,7 @@ export function buildInitialWildNests(
   seed = 0,
   rng?: Rng,
   mapId?: MapPresetId,
+  allRaceBrawl?: boolean,
 ): {
   readonly nests: WildNest[];
   readonly guardians: GameUnit[];
@@ -4542,11 +4785,11 @@ export function buildInitialWildNests(
   }
   const shuffledCandidates = shuffleWithRng(candidateCoords, nestRng);
 
-  // 7 族無放回洗牌池（Bag Shuffle）：池空再重新洗牌補池
-  let familyBag: ActiveWildFamilyId[] = [];
-  const drawFamily = (): ActiveWildFamilyId => {
+  // 10 族無放回洗牌池（Bag Shuffle：含 centaur / quilboar / furbolg）：池空再重新洗牌補池
+  let familyBag: WildFamilyId[] = [];
+  const drawFamily = (): WildFamilyId => {
     if (familyBag.length === 0) {
-      familyBag = shuffleWithRng(ACTIVE_WILD_FAMILY_IDS, nestRng);
+      familyBag = shuffleWithRng(ALL_WILD_FAMILY_IDS, nestRng);
     }
     return familyBag.pop()!;
   };
@@ -4629,11 +4872,15 @@ export function buildInitialWildNests(
   };
 
   const beastTide = mapId ? MAP_PRESETS[mapId]?.beastTide : undefined;
+  const brawlConfig = mapId ? MAP_PRESETS[mapId]?.allRaceBrawl : undefined;
+  const isAllRaceBrawl = Boolean(allRaceBrawl || brawlConfig);
 
-  // 若地圖配置固定五色巨龍迷你巢穴（如 beast-tide-pass），優先落位以確保外環 7 族動態野巢與其零重疊且維持安全間距
-  const hasFixedFiveFlightRaids = Boolean(beastTide?.miniDragonRaidSites?.length);
-  if (hasFixedFiveFlightRaids && beastTide?.miniDragonRaidSites) {
-    for (const site of beastTide.miniDragonRaidSites) {
+  // 若地圖配置固定五色巨龍迷你巢穴（如 beast-tide-pass 系列或 azeroth-grand-war 全種族大亂鬥），優先落位以確保零重疊且維持安全間距
+  const fixedDragonSites =
+    beastTide?.miniDragonRaidSites ?? brawlConfig?.miniDragonRaidSites;
+  const hasFixedFiveFlightRaids = Boolean(fixedDragonSites?.length);
+  if (hasFixedFiveFlightRaids && fixedDragonSites) {
+    for (const site of fixedDragonSites) {
       if (
         isValidWildNestSite(
           map,
@@ -4651,14 +4898,42 @@ export function buildInitialWildNests(
         spawnRaidDragonNest('mini', site.color, site.coord);
       }
     }
+  } else if (isAllRaceBrawl && !beastTide) {
+    // 非預設大亂鬥地圖若以旗標啟用全種族大亂鬥：在合法空間內動態生成五色巨龍迷你巢穴（不與建築／傭兵營重疊）
+    for (const color of DRAGON_FLIGHT_COLORS) {
+      const candidate = shuffledCandidates.find((coord) =>
+        isValidWildNestSite(
+          map,
+          coord,
+          castleCoords,
+          placedCenters,
+          WILD_NEST_PREFERRED_CASTLE_DIST,
+          castleOwners,
+          {},
+          undefined,
+          occupiedKeys,
+          WILD_NEST_MIN_NEST_DIST,
+        ),
+      );
+      if (candidate) {
+        spawnRaidDragonNest('mini', color, candidate);
+      }
+    }
   }
 
-  const maxWildNests = beastTide ? beastTide.initialWildNests : getMaxWildNestsForMap(map);
+  const maxWildNests =
+    beastTide?.initialWildNests ??
+    brawlConfig?.initialWildNests ??
+    (isAllRaceBrawl ? ACTIVE_WILD_FAMILY_IDS.length : getMaxWildNestsForMap(map));
   const castleDistSchedule = beastTide
     ? [beastTide.minCastleNestDistance]
-    : [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST];
-  const fixedWildAnchors = beastTide?.wildNestAnchorSites
-    ? shuffleWithRng([...beastTide.wildNestAnchorSites], nestRng)
+    : brawlConfig
+      ? [brawlConfig.minCastleNestDistance, WILD_NEST_MIN_CASTLE_DIST]
+      : [WILD_NEST_PREFERRED_CASTLE_DIST, WILD_NEST_MIN_CASTLE_DIST];
+  const rawFixedWildAnchors =
+    beastTide?.wildNestAnchorSites ?? brawlConfig?.wildNestAnchorSites;
+  const fixedWildAnchors = rawFixedWildAnchors
+    ? shuffleWithRng([...rawFixedWildAnchors], nestRng)
     : null;
   for (let i = 0; i < maxWildNests; i++) {
     let chosen: OffsetCoord | null = null;
@@ -4706,7 +4981,8 @@ export function buildInitialWildNests(
     if (!chosen) break;
 
     const familyId = drawFamily();
-    const fam = WILD_FAMILY_DEFS[familyId];
+    const visualFamily = toBaseVisualWildFamily(familyId);
+    const fam = getWildFamilyDef(familyId);
     const nestId = `nest-${familyId}-${i + 1}`;
     const guardianId = `wild-guardian-${seq++}`;
     occupiedKeys.add(hexKey(chosen));
@@ -4729,7 +5005,8 @@ export function buildInitialWildNests(
     guardians.push(guardian);
     nests.push({
       id: nestId,
-      family: familyId,
+      family: visualFamily,
+      poolFamily: familyId,
       center: chosen,
       level: 1,
       guardianUnitId: guardianId,
@@ -4740,14 +5017,16 @@ export function buildInitialWildNests(
     });
   }
 
-  // 靜態龍族副本巢穴（未設定固定五色巢穴之地圖）：大型圖生成 1 座 major（奧妮克希亞）；中型圖生成 1 座 mini（五色巨龍迷你巢穴）
-  const raidTier: 'major' | 'mini' | null = hasFixedFiveFlightRaids
-    ? null
-    : isMajorRaidEligibleMap(map)
-      ? 'major'
-      : isMiniRaidEligibleMap(map)
-        ? 'mini'
-        : null;
+  // 靜態龍族副本巢穴：大型全種族大亂鬥圖可同時配置 major 奧妮克希亞；未設固定五色巢穴之地圖依尺寸決定 major/mini
+  const raidTier: 'major' | 'mini' | null = brawlConfig?.includeMajorOnyxiaRaid
+    ? 'major'
+    : hasFixedFiveFlightRaids || (isAllRaceBrawl && !beastTide)
+      ? null
+      : isMajorRaidEligibleMap(map)
+        ? 'major'
+        : isMiniRaidEligibleMap(map)
+          ? 'mini'
+          : null;
 
   if (raidTier) {
     const dragonColor: DragonFlightColor =
@@ -4809,6 +5088,88 @@ export function buildInitialWildNests(
 
     if (raidCenter) {
       spawnRaidDragonNest(raidTier, dragonColor, raidCenter);
+    }
+  }
+
+  // 開局／野區經典稀有精英刷新（上限 1～2 隻，距主堡含附屬 >= 7、距巢穴 >= 5、零重疊且不進河山建築）
+  const mapArea = map.cols * map.rows;
+  const rareSpawnCount =
+    mapArea >= 5000 ? RARE_ELITE_MAX_INITIAL_SPAWNS : mapArea >= 2000 ? 1 : 0;
+  if (rareSpawnCount > 0) {
+    const rareCenters: OffsetCoord[] = [];
+    const pool = ['devilsaur', 'warbringer', 'mogu-warlock', 'molten-giant', 'elemental-avatar'] as const;
+    const secondaryId = pool[Math.floor(nestRng.next() * pool.length)];
+    const chosenEliteIds: ClassicEliteTemplateId[] =
+      rareSpawnCount >= 2 ? ['rare-elite', secondaryId] : ['rare-elite'];
+
+    // 預先展開所有參戰主堡含 Lv5 6 鄰附屬格，確保稀有精英不貼近任何主堡擴建區
+    const expandedCastleHexes: OffsetCoord[] = [...castleCoords];
+    for (const c of castleCoords) {
+      expandedCastleHexes.push(...getNeighbors(c, map));
+    }
+
+    for (const eliteId of chosenEliteIds) {
+      const def = CLASSIC_ELITE_DEFS[eliteId];
+      const rareCoord = shuffledCandidates.find((coord) => {
+        const tid = getTerrainAt(map, coord)?.id;
+        if (
+          !tid ||
+          tid === 'river' ||
+          tid === 'mountain' ||
+          tid === 'castle' ||
+          tid === 'town' ||
+          tid === 'village' ||
+          tid === 'merc-camp' ||
+          tid === 'lair' ||
+          tid === 'shrine' ||
+          tid === 'bridge'
+        ) {
+          return false;
+        }
+        if (occupiedKeys.has(hexKey(coord))) return false;
+        if (
+          expandedCastleHexes.some(
+            (ch) => hexDistance(coord, ch) < RARE_ELITE_MIN_CASTLE_DIST,
+          )
+        ) {
+          return false;
+        }
+        if (
+          placedCenters.some(
+            (nc) => hexDistance(coord, nc) < RARE_ELITE_MIN_NEST_DIST,
+          )
+        ) {
+          return false;
+        }
+        if (
+          rareCenters.some(
+            (rc) => hexDistance(coord, rc) < RARE_ELITE_MIN_NEST_DIST + 1,
+          )
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (!rareCoord) break;
+
+      occupiedKeys.add(hexKey(rareCoord));
+      rareCenters.push(rareCoord);
+      guardians.push(
+        createGameUnit(
+          `rare-wild-${eliteId}-${seq++}`,
+          eliteId,
+          'creep',
+          rareCoord,
+          {
+            name: def.name,
+            race: 'creep',
+            wildRole: 'guardian',
+            isElite: true,
+            eliteTier: def.eliteTier,
+            isDetectorElite: def.isDetectorElite,
+          },
+        ),
+      );
     }
   }
 
@@ -4933,15 +5294,28 @@ export function completeRaidNestClear(
  */
 export function calcWildKillReward(
   killer: Pick<GameUnit, 'level' | 'isHero'>,
-  victim: Pick<GameUnit, 'level' | 'faction' | 'nestId' | 'isElite' | 'isNamedBoss' | 'typeId'>,
+  victim: Pick<
+    GameUnit,
+    'level' | 'faction' | 'nestId' | 'isElite' | 'eliteTier' | 'isNamedBoss' | 'typeId'
+  >,
   nests?: readonly WildNest[],
 ): { readonly xp: number; readonly gold: number } | null {
-  if (victim.faction !== 'creep' || !victim.nestId) {
+  if (victim.faction !== 'creep') {
     return null;
   }
   const baseXp = Math.max(4, victim.level * 8);
+  const classicDef = getClassicEliteDef(victim.typeId);
+  if (classicDef) {
+    return {
+      xp: baseXp,
+      gold: classicDef.killGold,
+    };
+  }
+  if (!victim.nestId) {
+    return null;
+  }
   const nest = nests?.find((n) => n.id === victim.nestId);
-  const fam = nest ? WILD_FAMILY_DEFS[nest.family] : WILD_FAMILY_DEFS.gnoll;
+  const fam = nest ? getWildFamilyDef(getNestWildFamilyId(nest)) : WILD_FAMILY_DEFS.gnoll;
 
   if (victim.isNamedBoss) {
     return {
@@ -4991,7 +5365,7 @@ export function clearWildNest(
     return state;
   }
 
-  const fam = WILD_FAMILY_DEFS[targetNest.family];
+  const fam = getWildFamilyDef(getNestWildFamilyId(targetNest));
   const bounty = WILD_NEST_CLEAR_BOUNTY[targetNest.level];
   const migrationGroupId = `mig-${targetNest.id}-t${state.turn}`;
 
@@ -5218,6 +5592,8 @@ export interface CreateSkirmishOptions {
   readonly fogOfWar?: boolean;
   readonly customMapName?: string;
   readonly randomizeStart?: boolean;
+  /** 可選：顯式啟用「全種族大亂鬥」模式（預設於 azeroth-grand-war 自動啟用，不影響純獸潮 0 傭兵地圖） */
+  readonly allRaceBrawl?: boolean;
   /** 可選：指定各勢力為手動玩家（manual）或 AI，提供時 turnOrder 與起始主堡皆讓手動玩家優先 */
   readonly sideControl?: Readonly<Partial<Record<PlayableFactionId, 'manual' | 'ai'>>>;
   /** 可選：指定特定勢力開場預設領主的基礎職業 typeId（未指定時由本局 seeded RNG 從該族一般戰鬥兵種決定） */
@@ -5425,7 +5801,11 @@ export function createInitialSkirmishState(
 
   const lairTerritories = buildInitialLairTerritories(adaptedMap);
   const lairSpecies = buildInitialLairSpecies(adaptedMap);
-  const mercCampBranches = buildInitialMercCampBranches(adaptedMap);
+  // 非純獸潮地圖使用 seeded 傭兵輪替池指派中立傭兵營地分支；純獸潮地圖（0 營地）回傳空物件
+  const mercCampBranches = buildInitialMercCampBranches(
+    adaptedMap,
+    presetDef?.beastTide ? undefined : setupRng,
+  );
 
   // 為每座中立傭兵營地外配置 1 名所屬種族之駐守傭兵，負責巡邏與攻擊入侵者
   let initialUnitSeq = 1;
@@ -5482,6 +5862,10 @@ export function createInitialSkirmishState(
     );
   }
 
+  const effectiveAllRaceBrawl = Boolean(
+    presetDef?.allRaceBrawl || (options?.allRaceBrawl && !presetDef?.beastTide),
+  );
+
   // 生成動態野怪生態系統巢穴（距所有洗牌後參戰主堡 >= 5 格，7 族無放回均等洗牌）＋ 中／大型圖龍族副本巢穴
   const wildInit = buildInitialWildNests(
     adaptedMap,
@@ -5492,6 +5876,7 @@ export function createInitialSkirmishState(
     effectiveSeed,
     setupRng,
     mapId,
+    effectiveAllRaceBrawl,
   );
   units.push(...wildInit.guardians);
   initialUnitSeq = wildInit.nextUnitSeq;
@@ -5504,6 +5889,7 @@ export function createInitialSkirmishState(
     ...(mapId ? { mapId } : {}),
     ...(customMapName ? { customMapName } : {}),
     aiDifficulty: options?.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
+    ...(effectiveAllRaceBrawl ? { allRaceBrawl: true } : {}),
     ...(fogOfWar ? { fogOfWar: true } : {}),
     activeSides,
     turnOrder,
@@ -7662,7 +8048,7 @@ export function getCaravanTradeOptions(
       const cooldownLeft = getNestPactCooldownRemaining(state, sapientNest.id, unit.faction);
       const blockedByHostility = cooldownLeft > 0;
       const canTrade = !blockedByHostility;
-      const fam = WILD_FAMILY_DEFS[sapientNest.family];
+      const fam = getWildFamilyDef(getNestWildFamilyId(sapientNest));
       const currentAffinity = getNestKinAffinity(state, unit.faction, sapientNest.id);
       const supportsAffinity = sapientNest.family === 'troll' || sapientNest.family === 'ogre';
       const rawGold =
@@ -9914,6 +10300,21 @@ export function attackUnit(
           : n,
       );
     }
+  } else if (
+    resolution.defenderKilled &&
+    defender.faction === 'creep' &&
+    wildKillReward &&
+    wildKillReward.gold > 0
+  ) {
+    nextGold = {
+      ...nextGold,
+      [attacker.faction]: (nextGold[attacker.faction] ?? 0) + wildKillReward.gold,
+    };
+    const tierTag =
+      defender.eliteTier === 'rare-elite' ? '銀龍稀有精英' : '經典精英怪';
+    newLogs.push(
+      `🌟💰 ${getSideLabel(state, attacker.faction)} 擊殺野區${tierTag}「${defender.name}」，獲得額外賞金 +${wildKillReward.gold}G！`,
+    );
   }
 
   const winner = checkWinner(finalUnits);
@@ -10580,7 +10981,7 @@ export function runCreepPhase(state: GameState): GameState {
       (u.wildRole === 'patrol' || u.wildRole === 'guardian') &&
       Boolean(nestTerritoryKeySets.get(u.nestId)?.has(hexKey(u.position)));
     const nestObj = u.nestId ? nextNests.find((n) => n.id === u.nestId) : undefined;
-    const fam = nestObj ? WILD_FAMILY_DEFS[nestObj.family] : undefined;
+    const fam = nestObj ? getWildFamilyDef(getNestWildFamilyId(nestObj)) : undefined;
     const nearWater =
       fam?.waterHealAmount !== undefined &&
       (getTerrainAt(state.map, u.position)?.id === 'river' ||
@@ -10791,7 +11192,7 @@ export function runCreepPhase(state: GameState): GameState {
         }
         return nest;
       }
-      const fam = WILD_FAMILY_DEFS[nest.family];
+      const fam = getWildFamilyDef(getNestWildFamilyId(nest));
       let updatedNest: WildNest = nest;
 
       const hasLivingGuardian = Boolean(
@@ -10885,7 +11286,7 @@ export function runCreepPhase(state: GameState): GameState {
           nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
         };
         if (
-          updatedNest.family === 'gnoll' &&
+          getNestWildFamilyId(updatedNest) === 'gnoll' &&
           nextLevel === 3 &&
           !nextHoggerSpawned &&
           updatedNest.guardianUnitId
@@ -11034,7 +11435,7 @@ export function runCreepPhase(state: GameState): GameState {
       let surgeSpawned = 0;
 
       for (const nest of aliveWildNests) {
-        const fam = WILD_FAMILY_DEFS[nest.family];
+        const fam = getWildFamilyDef(getNestWildFamilyId(nest));
         for (let k = 0; k < beastTideWave.config.extraSpawnsPerNest; k++) {
           if (globalWildCount >= globalCap) break;
           const spawnCandidates = [
@@ -11069,9 +11470,66 @@ export function runCreepPhase(state: GameState): GameState {
         }
       }
 
-      if (surgeSpawned > 0) {
+      // 後期獸潮波次領袖（第 3 波起或第 10 回合起，輪替夾帶 1 名經典／稀有精英領袖，上限同時存活 2 名控管效能）
+      let spawnedLeaderName: string | null = null;
+      const isLateWave =
+        beastTideWave.waveNumber >= BEAST_TIDE_WAVE_LEADER_MIN_WAVE ||
+        state.turn >= BEAST_TIDE_WAVE_LEADER_MIN_TURN;
+      const aliveLeaderCount = nextUnits.filter(
+        (u) => u.faction === 'creep' && u.hp > 0 && Boolean(u.isWaveLeader),
+      ).length;
+      if (
+        isLateWave &&
+        aliveLeaderCount < BEAST_TIDE_WAVE_LEADER_MAX_ALIVE &&
+        aliveWildNests.length > 0
+      ) {
+        const leaderRotIdx = Math.max(
+          0,
+          beastTideWave.waveNumber - BEAST_TIDE_WAVE_LEADER_MIN_WAVE,
+        ) % BEAST_TIDE_WAVE_LEADER_ROTATION.length;
+        const leaderTemplateId = BEAST_TIDE_WAVE_LEADER_ROTATION[leaderRotIdx];
+        const leaderDef = CLASSIC_ELITE_DEFS[leaderTemplateId];
+        const startOffset = Math.floor(rng.next() * aliveWildNests.length);
+        for (let idx = 0; idx < aliveWildNests.length; idx++) {
+          const leaderNest = aliveWildNests[(startOffset + idx) % aliveWildNests.length];
+          const leaderSpawns = [
+            leaderNest.center,
+            ...getNeighbors(leaderNest.center, state.map),
+          ].filter((c) => {
+            const t = getTerrainAt(state.map, c)?.id;
+            if (!t || t === 'river' || t === 'mountain' || t === 'lair' || t === 'castle') {
+              return false;
+            }
+            return !nextUnits.some((u) => u.hp > 0 && hexEquals(u.position, c));
+          });
+          if (leaderSpawns.length === 0) continue;
+          const leaderPos =
+            leaderSpawns[Math.floor(rng.next() * leaderSpawns.length)];
+          const leaderUnit = createGameUnit(
+            `wave-leader-${leaderTemplateId}-${nextUnitSeq++}`,
+            leaderTemplateId,
+            'creep',
+            leaderPos,
+            {
+              name: leaderDef.name,
+              race: 'creep',
+              nestId: leaderNest.id,
+              wildRole: 'wandering',
+              isElite: true,
+              eliteTier: leaderDef.eliteTier,
+              isWaveLeader: true,
+              isDetectorElite: leaderDef.isDetectorElite,
+            },
+          );
+          nextUnits.push(leaderUnit);
+          spawnedLeaderName = leaderDef.name;
+          break;
+        }
+      }
+
+      if (surgeSpawned > 0 || spawnedLeaderName) {
         creepLogs.push(
-          `🌊🔥 獸潮第 ${beastTideWave.waveNumber} 波來襲！存活的 ${aliveWildNests.length} 座巢穴湧出 ${surgeSpawned} 支進攻獸群（全圖野怪 ${globalWildCount}/${globalCap}）！`,
+          `🌊🔥 獸潮第 ${beastTideWave.waveNumber} 波來襲！存活的 ${aliveWildNests.length} 座巢穴湧出 ${surgeSpawned} 支進攻獸群${spawnedLeaderName ? `，並由波次領袖「👑 ${spawnedLeaderName}」率隊突襲` : ''}（全圖野怪 ${globalWildCount}/${globalCap}）！`,
         );
       }
     }
@@ -11171,12 +11629,14 @@ export function runCreepPhase(state: GameState): GameState {
         )
       ) {
         const oldNest = nextNests.find((n) => n.id === creep.nestId);
-        const familyId: ActiveWildFamilyId = oldNest?.family ?? 'gnoll';
-        const fam = WILD_FAMILY_DEFS[familyId];
+        const poolFamilyId: WildFamilyId = oldNest ? getNestWildFamilyId(oldNest) : 'gnoll';
+        const familyId: ActiveWildFamilyId = toBaseVisualWildFamily(poolFamilyId);
+        const fam = getWildFamilyDef(poolFamilyId);
         const newNestId = `nest-migrated-${nextUnitSeq++}`;
         const newNest: WildNest = {
           id: newNestId,
           family: familyId,
+          poolFamily: poolFamilyId,
           center: movePos,
           level: 1,
           guardianUnitId: undefined,
@@ -11549,7 +12009,13 @@ export function runCreepPhase(state: GameState): GameState {
       }
     } else {
       // 領域內無入侵者：獸潮地圖上的遊蕩獸群主動朝最近「非契約／非友好免戰」參戰主堡推進，其餘維持巡邏
-      const isBeastTideMap = Boolean(state.mapId && MAP_PRESETS[state.mapId]?.beastTide);
+      const beastTideCfg = state.mapId ? MAP_PRESETS[state.mapId]?.beastTide : undefined;
+      const isBeastTideMap = Boolean(beastTideCfg);
+      const mapCenterCoord: OffsetCoord = {
+        col: Math.floor(state.map.cols / 2),
+        row: Math.floor(state.map.rows / 2),
+      };
+      const centralPressureBias = beastTideCfg?.centralPressureBias ?? 0;
       const hostileTargetCastles =
         isBeastTideMap && isWandering
           ? activeCastleCoords.filter((c) => {
@@ -11583,11 +12049,14 @@ export function runCreepPhase(state: GameState): GameState {
           ? (distFromHome === 1 ? 12 : 8)
           : distFromHome * 10;
         if (isBeastTideMap && isWandering && hostileTargetCastles.length > 0) {
-          const minCastleDist = hostileTargetCastles.reduce(
-            (m, c) => Math.min(m, hexDistance(pos, c)),
-            Number.POSITIVE_INFINITY,
-          );
-          ringPref = -minCastleDist * 14;
+          const minEffectiveCastleDist = hostileTargetCastles.reduce((m, c) => {
+            const rawDist = hexDistance(pos, c);
+            const isCentralCastle =
+              centralPressureBias > 0 && hexDistance(c, mapCenterCoord) <= 12;
+            const effDist = isCentralCastle ? Math.max(0, rawDist - centralPressureBias) : rawDist;
+            return Math.min(m, effDist);
+          }, Number.POSITIVE_INFINITY);
+          ringPref = -minEffectiveCastleDist * 14;
         }
         const score = ringPref + terrDef * 0.15 + patrolMoveBonus - crowdingPenalty;
         if (score > bestPatrolScore) {
@@ -13281,7 +13750,9 @@ export function applyRacialPostKillPassives(
             const nextHp = Math.max(0, target.hp - dealt);
             hitCount++;
             if (nextHp <= 0) {
-              blastKills++;
+              if (!target.summonerId) {
+                blastKills++;
+              }
               extraFallen.push(
                 buildFallenUnitRecord(target, state.turn, `${victim.name}（陣亡自爆）`),
               );
@@ -13313,7 +13784,10 @@ export function applyRacialPostKillPassives(
         }
         units = survivingAfterBlast;
         if (goblinTier >= 3 && blastKills > 0) {
-          const bonusGold = blastKills * GOBLIN_BLAST_T3_KILL_GOLD;
+          const bonusGold = Math.min(
+            GOBLIN_BLAST_T3_MAX_GOLD_PER_DEATH,
+            blastKills * GOBLIN_BLAST_T3_KILL_GOLD,
+          );
           gold[victim.faction] = (gold[victim.faction] ?? 0) + bonusGold;
           logs.push(
             `☢️ 【末日殉爆核心】自爆炸死 ${blastKills} 名敵軍，為 ${getSideLabel(state, victim.faction)} 回收 +${bonusGold}G 產能賞金！`,
@@ -13616,15 +14090,17 @@ export function castUnitRacialActiveSkill(
     units = units.map((u) => {
       if (u.faction !== casterFaction || u.hp <= 0 || u.isEnvoy) return u;
       affectedUnitIds.push(u.id);
+      const canGainMove = u.racialMoveBuffTurn !== state.turn;
       return {
         ...u,
-        movesLeft: u.movesLeft + HUMAN_T3_CRUSADE_MOVE,
+        movesLeft: canGainMove ? u.movesLeft + HUMAN_T3_CRUSADE_MOVE : u.movesLeft,
+        racialMoveBuffTurn: state.turn,
         racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, HUMAN_T3_CRUSADE_ATK),
         racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
       };
     });
     newLogs.push(
-      `📯 ${caster.name} 吹響「聖戰號角」（CD ${cd}），全軍移動力 +${HUMAN_T3_CRUSADE_MOVE}、攻擊 +${HUMAN_T3_CRUSADE_ATK}%！`,
+      `📯 ${caster.name} 吹響「聖戰號角」（CD ${cd}），全軍本回合移動力 +${HUMAN_T3_CRUSADE_MOVE}（每單位每回合限領 1 次）、攻擊 +${HUMAN_T3_CRUSADE_ATK}%！`,
     );
   } else if (skillId === 'orc-horde-fury') {
     units = units.map((u) => {
@@ -13637,9 +14113,11 @@ export function castUnitRacialActiveSkill(
         return u;
       }
       affectedUnitIds.push(u.id);
+      const canGainMove = u.racialMoveBuffTurn !== state.turn;
       return {
         ...u,
-        movesLeft: u.movesLeft + ORC_T3_FURY_MOVE,
+        movesLeft: canGainMove ? u.movesLeft + ORC_T3_FURY_MOVE : u.movesLeft,
+        racialMoveBuffTurn: state.turn,
         hasMoved: false,
         racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, ORC_T3_FURY_ATK),
         racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
@@ -13728,9 +14206,11 @@ export function castUnitRacialActiveSkill(
         return u;
       }
       affectedUnitIds.push(u.id);
+      const canGainMove = u.racialMoveBuffTurn !== state.turn;
       return {
         ...u,
-        movesLeft: u.movesLeft + WORGEN_T3_MOVE,
+        movesLeft: canGainMove ? u.movesLeft + WORGEN_T3_MOVE : u.movesLeft,
+        racialMoveBuffTurn: state.turn,
         racialAtkBuffPct: Math.max(u.racialAtkBuffPct ?? 0, WORGEN_T3_ATK),
         racialAtkBuffTurns: Math.max(u.racialAtkBuffTurns ?? 0, 1),
       };
