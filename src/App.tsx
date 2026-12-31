@@ -7,7 +7,6 @@ import {
   GraduationCap,
   Menu,
   X,
-  Code,
   Zap, 
   BrainCircuit, 
   Briefcase
@@ -238,9 +237,8 @@ const AppContent: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleTabClick('about')}
-                className="flex items-center gap-2 text-xl font-bold bg-gradient-to-r from-sky-600 to-cyan-500 bg-clip-text text-transparent hover:opacity-85 transition-opacity"
+                className="flex items-center text-xl font-bold bg-gradient-to-r from-sky-600 to-cyan-500 bg-clip-text text-transparent hover:opacity-85 transition-opacity"
               >
-                <Code className="text-sky-500" />
                 <span>劉長利</span>
               </button>
               <div className="hidden md:flex items-center gap-1 font-medium text-slate-800">
