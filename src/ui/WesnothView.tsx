@@ -242,10 +242,11 @@ interface PendingCombat {
 }
 
 interface WesnothViewProps {
+  readonly isActive?: boolean;
   readonly onExitToHome?: () => void;
 }
 
-const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
+const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome }) => {
   const { user, token, isBootstrapping, logout } = useAuth();
   const isUnlocked = Boolean(
     user && user.is_active && (user.role === 'admin' || user.can_access_wesnoth),
@@ -300,6 +301,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     readonly panX: number;
     readonly panY: number;
   }>(DEFAULT_CAMERA_VIEW);
+  const [isPanDragging, setIsPanDragging] = useState<boolean>(false);
   const panDragRef = useRef<{
     active: boolean;
     startX: number;
@@ -363,9 +365,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const isInteractionLocked = isMultiplayer
     ? !isMyMultiplayerTurn || isMultiplayerSyncing || gameState.winner !== null
     : isAiTurn;
-  const shouldRunAiLocally = isMultiplayer
-    ? isAiTurn && (isRoomHost || isManualAiTakeover) && !isMultiplayerSyncing
-    : isAiTurn;
+  const shouldRunAiLocally = isActive
+    ? isMultiplayer
+      ? isAiTurn && (isRoomHost || isManualAiTakeover) && !isMultiplayerSyncing
+      : isAiTurn
+    : false;
   const pendingAdvancement = gameState.pendingAdvancement ?? null;
   const pendingAdvancementUnit = pendingAdvancement
     ? (gameState.units.find((u) => u.id === pendingAdvancement.unitId) ?? null)
@@ -1735,6 +1739,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   // Keyboard shortcuts: Cmd/Ctrl+Z undo, Tab/N next ready unit, Space wait selected unit
   useEffect(() => {
     if (
+      !isActive ||
       !isUnlocked ||
       isInteractionLocked ||
       pendingCombat !== null ||
@@ -1775,6 +1780,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    isActive,
     isUnlocked,
     isInteractionLocked,
     pendingCombat,
@@ -1816,7 +1822,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   // Observe container size
   useEffect(() => {
-    if (!isUnlocked) {
+    if (!isUnlocked || !isActive) {
       return;
     }
     const container = containerRef.current;
@@ -1825,6 +1831,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     }
 
     const updateSize = () => {
+      if (container.clientWidth === 0 || container.clientHeight === 0) {
+        return;
+      }
       const width = Math.max(320, Math.floor(container.clientWidth));
       const height = Math.max(320, Math.floor(container.clientHeight));
       setViewport((prev) =>
@@ -1843,7 +1852,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       window.removeEventListener('resize', updateSize);
       document.removeEventListener('fullscreenchange', updateSize);
     };
-  }, [isUnlocked]);
+  }, [isUnlocked, isActive]);
 
   const fogViewerFaction: PlayableFactionId = useMemo(() => {
     if (isMultiplayer && activeRoom && user) {
@@ -2257,6 +2266,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
     // Right-click (2), middle-click (1), or Shift + left-click drags the camera
     if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
       e.preventDefault();
+      setIsPanDragging(true);
       panDragRef.current = {
         active: true,
         startX: e.clientX,
@@ -2271,6 +2281,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
   const handleCanvasMouseUp = () => {
     if (panDragRef.current.active) {
       panDragRef.current.active = false;
+      setIsPanDragging(false);
     }
   };
 
@@ -2306,6 +2317,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
 
   const handleMouseLeave = () => {
     panDragRef.current.active = false;
+    setIsPanDragging(false);
     setHoveredHex(null);
   };
 
@@ -3161,6 +3173,30 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       ? reachableResult.reachable.get(hexKey(hoveredHex))
       : null;
 
+  const isCanvasHoverInteractive = (() => {
+    if (!hoveredHex || hoveredVisibility === 'unexplored') {
+      return false;
+    }
+    if (hoveredVisibleUnit) {
+      return true;
+    }
+    const key = hexKey(hoveredHex);
+    if (
+      reachableResult?.reachable.has(key) ||
+      siegeableBuildingKeys.has(key) ||
+      recruitableCastleKeys.has(key)
+    ) {
+      return true;
+    }
+    if (hoveredTerrain && isInspectableBuildingTerrain(hoveredTerrain.id)) {
+      return true;
+    }
+    if (gameState.nests?.some((n) => n.alive && hexEquals(n.center, hoveredHex))) {
+      return true;
+    }
+    return false;
+  })();
+
   const activeSides = getActiveSides(gameState);
   const currentPlayerCount = activeSides.length as PlayerCount;
   const maxPlayersForCurrentMap = getMapMaxPlayers(
@@ -3226,7 +3262,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
           onMouseMove={handleMouseMove}
           onMouseLeave={handleMouseLeave}
           onClick={handleClick}
-          className="block w-full h-full cursor-pointer select-none"
+          className={`block w-full h-full select-none ${
+            isPanDragging
+              ? 'cursor-grabbing'
+              : isCanvasHoverInteractive
+                ? 'cursor-pointer'
+                : 'cursor-default'
+          }`}
           aria-label="魔獸六角戰棋戰場地圖"
         />
 
@@ -3297,22 +3339,36 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
       <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-3.5">
         {/* TOP HUD BAR: Left Menu | Center Compact Status Bar | Right Zoom + Terrain Tooltip */}
         <div className="flex items-start justify-between gap-2">
-          {/* Top-Left: Collapsible Game Menu + Multiplayer Button */}
+          {/* Top-Left: Collapsible Game Menu + Quick Home + Multiplayer + Envoy */}
           <div className="pointer-events-auto relative">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowGameMenu((v) => !v)}
                 aria-expanded={showGameMenu}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
+                className={`ui-hud-btn ${
                   showGameMenu
                     ? 'bg-sky-600/90 text-white border-sky-400'
-                    : 'bg-slate-900/85 hover:bg-slate-800/95 text-slate-100 border-slate-700/90'
+                    : 'bg-slate-900/90 hover:bg-slate-800/95 hover:border-slate-500 text-slate-100 border-slate-700/90'
                 }`}
               >
                 <span>☰</span>
                 <span className="hidden sm:inline">選單</span>
               </button>
+              {onExitToHome && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGameMenu(false);
+                    onExitToHome();
+                  }}
+                  title="返回網站首頁（自動保留目前戰局進度）"
+                  className="ui-hud-btn bg-slate-900/90 hover:bg-slate-800/95 hover:border-sky-400/70 text-sky-200 border-slate-700/90"
+                >
+                  <span>🏠</span>
+                  <span className="hidden sm:inline">回到首頁</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -3320,7 +3376,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   setShowMultiplayerModal(true);
                   setShowGameMenu(false);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors ${
+                className={`ui-hud-btn ${
                   activeRoom
                     ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-400'
                     : 'bg-indigo-600/85 hover:bg-indigo-500 text-white border-indigo-400/80'
@@ -3343,7 +3399,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
                   setShowPrisonerModal(true);
                   setShowGameMenu(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-colors bg-slate-900/85 hover:bg-slate-800/95 text-amber-200 border-amber-500/45"
+                className="ui-hud-btn bg-slate-900/90 hover:bg-slate-800/95 hover:border-amber-400/70 text-amber-200 border-amber-500/45"
                 title="戰俘與潛行使者外交"
               >
                 <span>⛓️</span>
@@ -3357,7 +3413,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
             </div>
 
             {showGameMenu && (
-              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700/90 shadow-2xl backdrop-blur-md p-3 space-y-3 text-xs">
+              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto ui-modal-card p-3 space-y-3 text-xs backdrop-blur-md">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <span className="font-extrabold text-slate-100">⚔️ 遊戲選單與設定</span>
                   <button
@@ -3638,7 +3694,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ onExitToHome }) => {
               type="button"
               onClick={() => setShowStatsDrawer((v) => !v)}
               title="點擊展開右側陣營與單位清單抽屜"
-              className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-3.5 py-1.5 rounded-2xl bg-slate-900/85 hover:bg-slate-800/95 border border-slate-700/90 shadow-xl backdrop-blur-md text-xs font-mono transition-colors"
+              className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-3.5 py-1.5 rounded-2xl ui-hud-panel hover:bg-slate-800/95 hover:border-slate-500/90 text-xs font-mono transition-all"
             >
               <span className="font-bold text-slate-100">第 {gameState.turn} 回合</span>
               {gameState.turn === 1 && (

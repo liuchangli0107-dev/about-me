@@ -119,12 +119,12 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+      className="ui-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="城堡召喚單位"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden text-slate-100">
+      <div className="w-full max-w-lg ui-modal-card overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
           <div>

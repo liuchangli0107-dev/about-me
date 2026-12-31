@@ -306,7 +306,7 @@ class LocalDnsQuotaController extends Controller
         ");
     }
 
-    private function runEnforcerSync(): array
+    private function runEnforcerSync(bool $async = true): array
     {
         $script = $this->resolveLocalFilePath('enforcer_script', 'quota_enforcer.py');
         $python = (string) config('services.dns_monitor_local.python_bin', '/usr/bin/python3');
@@ -315,18 +315,39 @@ class LocalDnsQuotaController extends Controller
             return [
                 'ran' => false,
                 'ok' => true,
+                'async' => $async,
                 'output' => '',
             ];
         }
 
         try {
+            if ($async) {
+                // 非同步背景觸發 --local-only 快速路徑，避免阻塞 HTTP 請求（遠端同步交由排程執行）
+                $cmd = sprintf(
+                    'nohup %s -W ignore %s --local-only >/dev/null 2>&1 &',
+                    escapeshellarg($python),
+                    escapeshellarg($script)
+                );
+                $process = Process::fromShellCommandline($cmd, dirname($script));
+                $process->setTimeout(5);
+                $process->run();
+
+                return [
+                    'ran' => true,
+                    'ok' => $process->isSuccessful(),
+                    'async' => true,
+                    'output' => '',
+                ];
+            }
+
             $process = new Process([$python, '-W', 'ignore', $script], dirname($script));
-            $process->setTimeout(10);
+            $process->setTimeout(15);
             $process->run();
 
             return [
                 'ran' => true,
                 'ok' => $process->isSuccessful(),
+                'async' => false,
                 'output' => trim($process->getOutput() . "\n" . $process->getErrorOutput()),
             ];
         } catch (Throwable $e) {
@@ -334,6 +355,7 @@ class LocalDnsQuotaController extends Controller
             return [
                 'ran' => true,
                 'ok' => false,
+                'async' => $async,
                 'output' => $e->getMessage(),
             ];
         }
@@ -794,7 +816,7 @@ class LocalDnsQuotaController extends Controller
 
         try {
             $pdo = $this->connectDnsMonitorDb();
-            $sync = $this->runEnforcerSync();
+            $sync = $this->runEnforcerSync(false);
             return response()->json($this->buildStatePayload($pdo, $sync));
         } catch (Throwable $e) {
             Log::error('LocalDnsQuota sync error: ' . $e->getMessage());

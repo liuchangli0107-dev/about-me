@@ -34,7 +34,7 @@ const LoginCard: React.FC<LoginCardProps> = ({
   };
 
   return (
-    <div className="max-w-md mx-auto p-8 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl text-slate-100">
+    <div className="max-w-md mx-auto p-8 ui-modal-card">
       <div className="text-center mb-6">
         <div className="inline-flex items-center justify-center w-14 h-14 bg-slate-800 rounded-full mb-3 border border-slate-700">
           <svg
@@ -101,7 +101,7 @@ const LoginCard: React.FC<LoginCardProps> = ({
         <button
           type="submit"
           disabled={submitting}
-          className="w-full bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:text-slate-400 text-white font-bold py-2.5 rounded-lg transition-colors text-sm shadow-lg"
+          className="w-full bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:text-slate-400 text-white font-bold py-2.5 rounded-xl transition-all text-sm shadow-lg"
         >
           {submitting ? '登入驗證中...' : '登入系統'}
         </button>

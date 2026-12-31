@@ -339,12 +339,12 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+      className="ui-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="選擇魔獸陣營、玩家人數與種族仇恨設定"
     >
-      <div className="w-full max-w-6xl max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl text-slate-100">
+      <div className="w-full max-w-6xl max-h-[90vh] overflow-y-auto ui-modal-card">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
           <div>

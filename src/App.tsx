@@ -26,6 +26,7 @@ const WesnothView = lazy(() => import('./ui/WesnothView'));
 
 const AppContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState('about');
+  const [hasVisitedWesnoth, setHasVisitedWesnoth] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { user } = useAuth();
   const canAccessQuota = Boolean(
@@ -36,6 +37,9 @@ const AppContent: React.FC = () => {
   );
 
   const handleTabClick = (tab: string) => {
+    if (tab === 'wesnoth' && canAccessWesnoth) {
+      setHasVisitedWesnoth(true);
+    }
     setActiveTab(tab);
     setIsMenuOpen(false);
   };
@@ -55,7 +59,7 @@ const AppContent: React.FC = () => {
                 />
               </div>
               <div>
-                <div className="inline-block px-3 py-1 rounded-full bg-sky-500/10 text-sky-400 text-sm font-bold mb-6">
+                <div className="inline-block px-3.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-600 text-sm font-bold mb-6">
                   14+ Years Backend Engineer
                 </div>
                 <h1 className="text-5xl md:text-6xl font-extrabold leading-tight mb-8 text-slate-800">
@@ -97,9 +101,9 @@ const AppContent: React.FC = () => {
                 <h2 className="text-3xl font-bold mb-4 text-slate-800">框架與技術</h2>
                 <p className="text-slate-600">後端框架、資料庫與其他技術</p>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-8">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6">
                 {frameworks.map((framework) => (
-                    <div key={framework.name} className="flex flex-col items-center justify-center p-6 bg-white/50 rounded-2xl border border-slate-200 hover:border-sky-500/50 hover:shadow-lg hover:shadow-sky-900/50 transition-all">
+                    <div key={framework.name} className="flex flex-col items-center justify-center p-6 bg-white/85 rounded-2xl border border-slate-200/90 shadow-sm hover:border-sky-400/70 hover:shadow-lg hover:shadow-sky-900/10 transition-all">
                         <Icon name={framework.icon} className="w-12 h-12 mb-4 text-sky-500" />
                         <h3 className="text-lg font-bold mb-2 text-slate-800">{framework.name}</h3>
                         <p className="text-sm text-slate-600 text-center">{framework.description}</p>
@@ -130,7 +134,7 @@ const AppContent: React.FC = () => {
           <section id="philosophy" className="pt-32 pb-20 px-6 bg-ivory/70 backdrop-blur-sm">
             <div className="max-w-6xl mx-auto grid md:grid-cols-2 gap-12 items-start">
               {/* Left side: Education */}
-              <div className="bg-white/50 p-8 rounded-3xl border border-slate-200 shadow-lg">
+              <div className="bg-white/85 p-8 rounded-3xl border border-slate-200/90 shadow-sm">
                 <h3 className="text-2xl font-bold mb-6 flex items-center text-slate-800">
                   <GraduationCap className="mr-3 text-sky-500" size={28} />
                   <span>【教育背景】</span>
@@ -145,7 +149,7 @@ const AppContent: React.FC = () => {
               </div>
 
               {/* Right side: Philosophy */}
-              <div className="bg-white/50 p-8 rounded-3xl border border-slate-200 shadow-lg">
+              <div className="bg-white/85 p-8 rounded-3xl border border-slate-200/90 shadow-sm">
                 <h3 className="text-2xl font-bold mb-6 flex items-center text-slate-800">
                   <Globe className="mr-3 text-sky-500" size={28} />
                   <span>【理念與價值】</span>
@@ -177,17 +181,7 @@ const AppContent: React.FC = () => {
       case 'local-dns-quota':
         return canAccessQuota ? <LocalDnsQuotaManager /> : <AdminPortal onNavigateSection={(section) => handleTabClick(section)} />;
       case 'wesnoth':
-        return canAccessWesnoth ? (
-          <Suspense
-            fallback={
-              <section className="w-screen h-screen bg-slate-950 flex items-center justify-center text-slate-400">
-                載入六角戰棋模組中...
-              </section>
-            }
-          >
-            <WesnothView onExitToHome={() => handleTabClick('about')} />
-          </Suspense>
-        ) : (
+        return canAccessWesnoth ? null : (
           <AdminPortal onNavigateSection={(section) => handleTabClick(section)} />
         );
       case 'admin':
@@ -202,120 +196,171 @@ const AppContent: React.FC = () => {
   };
 
   const isImmersiveWesnoth = activeTab === 'wesnoth' && canAccessWesnoth;
+  const keepWesnothMounted = canAccessWesnoth && (hasVisitedWesnoth || isImmersiveWesnoth);
 
-  if (isImmersiveWesnoth) {
-    return (
-      <div className="w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 font-sans">
-        {renderContent()}
-      </div>
-    );
-  }
+  const navBtnClass = (tab: string) =>
+    `px-3 py-1.5 rounded-xl text-sm font-medium transition-all border ${
+      activeTab === tab
+        ? 'bg-sky-500/12 text-sky-600 border-sky-500/25 font-bold shadow-xs'
+        : 'border-transparent text-slate-700 hover:text-sky-600 hover:bg-slate-200/60'
+    }`;
 
   return (
-    <div className="min-h-screen bg-ivory text-slate-800 font-sans selection:bg-sky-500/20 selection:text-sky-300">
-      {/* Navigation Bar */}
-      <nav className="fixed w-full bg-ivory/80 backdrop-blur-md z-50 border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xl font-bold bg-gradient-to-r from-sky-500 to-cyan-400 bg-clip-text text-transparent">
-            <Code />
-            <span>劉長利</span>
-          </div>
-          <div className="hidden md:flex space-x-6 font-medium text-slate-800">
-            <button onClick={() => handleTabClick('about')} className={`hover:text-sky-500 transition-colors ${activeTab === 'about' ? 'text-sky-500' : ''}`}>關於我</button>
-            <button onClick={() => handleTabClick('skills')} className={`hover:text-sky-500 transition-colors ${activeTab === 'skills' ? 'text-sky-500' : ''}`}>框架與技術</button>
-            <button onClick={() => handleTabClick('experience')} className={`hover:text-sky-500 transition-colors ${activeTab === 'experience' ? 'text-sky-500' : ''}`}>工作經歷</button>
-            <button onClick={() => handleTabClick('philosophy')} className={`hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
-            <button onClick={() => handleTabClick('todo')} className={`hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
-            <button onClick={() => handleTabClick('dns-monitor')} className={`hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
-            {canAccessQuota && (
-              <button onClick={() => handleTabClick('local-dns-quota')} className={`hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
-            )}
-            {canAccessWesnoth && (
-              <button onClick={() => handleTabClick('wesnoth')} className={`hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleTabClick('admin')}
-              className={`hidden md:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition-all border ${
-                activeTab === 'admin'
-                  ? 'bg-slate-900 text-sky-300 border-sky-500'
-                  : user
-                    ? 'bg-slate-900 text-slate-100 border-slate-700 hover:border-sky-400'
-                    : 'bg-sky-500 text-white border-sky-500 hover:bg-sky-600'
-              }`}
-            >
-              {user
-                ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
-                : '🔐 會員登入'}
-            </button>
-            <button
-              className="md:hidden ml-4 text-slate-800"
-              onClick={() => setIsMenuOpen(!isMenuOpen)}
-            >
-              {isMenuOpen ? <X size={24} /> : <Menu size={24} />}
-            </button>
-          </div>
+    <>
+      {keepWesnothMounted && (
+        <div
+          className={
+            isImmersiveWesnoth
+              ? 'w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 font-sans'
+              : 'hidden'
+          }
+        >
+          <Suspense
+            fallback={
+              <section className="w-screen h-screen bg-slate-950 flex items-center justify-center text-slate-400">
+                載入六角戰棋模組中...
+              </section>
+            }
+          >
+            <WesnothView
+              isActive={isImmersiveWesnoth}
+              onExitToHome={() => handleTabClick('about')}
+            />
+          </Suspense>
         </div>
-        {isMenuOpen && (
-          <div className="md:hidden bg-ivory/80 backdrop-blur-md">
-            <div className="px-6 pb-4 flex flex-col space-y-4 text-slate-800">
-              <button onClick={() => handleTabClick('about')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'about' ? 'text-sky-500' : ''}`}>關於我</button>
-              <button onClick={() => handleTabClick('skills')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'skills' ? 'text-sky-500' : ''}`}>框架與技術</button>
-              <button onClick={() => handleTabClick('experience')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'experience' ? 'text-sky-500' : ''}`}>工作經歷</button>
-              <button onClick={() => handleTabClick('philosophy')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'philosophy' ? 'text-sky-500' : ''}`}>背景與理念</button>
-              <button onClick={() => handleTabClick('todo')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'todo' ? 'text-sky-500' : ''}`}>待辦事項</button>
-              <button onClick={() => handleTabClick('dns-monitor')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'dns-monitor' ? 'text-sky-500' : ''}`}>DNS 狀態</button>
-              {canAccessQuota && (
-                <button onClick={() => handleTabClick('local-dns-quota')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'local-dns-quota' ? 'text-sky-500 font-bold' : ''}`}>⏱️ 時間控管</button>
-              )}
-              {canAccessWesnoth && (
-                <button onClick={() => handleTabClick('wesnoth')} className={`text-left hover:text-sky-500 transition-colors ${activeTab === 'wesnoth' ? 'text-sky-500' : ''}`}>六角戰棋</button>
-              )}
+      )}
+
+      {!isImmersiveWesnoth && (
+        <div className="min-h-screen bg-ivory text-slate-800 font-sans selection:bg-sky-500/20 selection:text-sky-700">
+          {/* Navigation Bar */}
+          <nav className="fixed w-full bg-ivory/85 backdrop-blur-md z-50 border-b border-slate-200/90 shadow-xs">
+            <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => handleTabClick('admin')}
-                className="bg-slate-900 text-sky-300 px-5 py-2 rounded-full text-sm font-semibold hover:bg-slate-800 transition-all text-center"
+                onClick={() => handleTabClick('about')}
+                className="flex items-center gap-2 text-xl font-bold bg-gradient-to-r from-sky-600 to-cyan-500 bg-clip-text text-transparent hover:opacity-85 transition-opacity"
               >
-                {user
-                  ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
-                  : '🔐 會員登入 / 後台'}
+                <Code className="text-sky-500" />
+                <span>劉長利</span>
               </button>
+              <div className="hidden md:flex items-center gap-1 font-medium text-slate-800">
+                <button type="button" onClick={() => handleTabClick('about')} className={navBtnClass('about')}>關於我</button>
+                <button type="button" onClick={() => handleTabClick('skills')} className={navBtnClass('skills')}>框架與技術</button>
+                <button type="button" onClick={() => handleTabClick('experience')} className={navBtnClass('experience')}>工作經歷</button>
+                <button type="button" onClick={() => handleTabClick('philosophy')} className={navBtnClass('philosophy')}>背景與理念</button>
+                <button type="button" onClick={() => handleTabClick('todo')} className={navBtnClass('todo')}>待辦事項</button>
+                <button type="button" onClick={() => handleTabClick('dns-monitor')} className={navBtnClass('dns-monitor')}>DNS 狀態</button>
+                {canAccessQuota && (
+                  <button type="button" onClick={() => handleTabClick('local-dns-quota')} className={navBtnClass('local-dns-quota')}>⏱️ 時間控管</button>
+                )}
+                {canAccessWesnoth && (
+                  <button
+                    type="button"
+                    onClick={() => handleTabClick('wesnoth')}
+                    className={
+                      hasVisitedWesnoth
+                        ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-bold transition-all border bg-slate-900 text-sky-300 border-sky-500/40 hover:bg-slate-800 shadow-xs'
+                        : navBtnClass('wesnoth')
+                    }
+                    title={hasVisitedWesnoth ? '回到進行中的六角戰棋對局' : '進入六角戰棋'}
+                  >
+                    <span>⚔️ 六角戰棋</span>
+                    {hasVisitedWesnoth && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                        繼續
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTabClick('admin')}
+                  className={`hidden md:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold transition-all border shadow-xs ${
+                    activeTab === 'admin'
+                      ? 'bg-slate-900 text-sky-300 border-sky-500'
+                      : user
+                        ? 'bg-slate-900 text-slate-100 border-slate-700 hover:border-sky-400'
+                        : 'bg-sky-500 text-white border-sky-500 hover:bg-sky-600'
+                  }`}
+                >
+                  {user
+                    ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
+                    : '🔐 會員登入'}
+                </button>
+                <button
+                  type="button"
+                  aria-label="切換行動裝置選單"
+                  className="md:hidden ml-2 p-2 rounded-xl text-slate-700 hover:bg-slate-200/70 transition-colors"
+                  onClick={() => setIsMenuOpen(!isMenuOpen)}
+                >
+                  {isMenuOpen ? <X size={24} /> : <Menu size={24} />}
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </nav>
+            {isMenuOpen && (
+              <div className="md:hidden bg-ivory/95 backdrop-blur-md border-t border-slate-200/80 shadow-lg">
+                <div className="px-6 py-4 flex flex-col space-y-2 text-slate-800">
+                  <button type="button" onClick={() => handleTabClick('about')} className={`text-left ${navBtnClass('about')}`}>關於我</button>
+                  <button type="button" onClick={() => handleTabClick('skills')} className={`text-left ${navBtnClass('skills')}`}>框架與技術</button>
+                  <button type="button" onClick={() => handleTabClick('experience')} className={`text-left ${navBtnClass('experience')}`}>工作經歷</button>
+                  <button type="button" onClick={() => handleTabClick('philosophy')} className={`text-left ${navBtnClass('philosophy')}`}>背景與理念</button>
+                  <button type="button" onClick={() => handleTabClick('todo')} className={`text-left ${navBtnClass('todo')}`}>待辦事項</button>
+                  <button type="button" onClick={() => handleTabClick('dns-monitor')} className={`text-left ${navBtnClass('dns-monitor')}`}>DNS 狀態</button>
+                  {canAccessQuota && (
+                    <button type="button" onClick={() => handleTabClick('local-dns-quota')} className={`text-left ${navBtnClass('local-dns-quota')}`}>⏱️ 時間控管</button>
+                  )}
+                  {canAccessWesnoth && (
+                    <button type="button" onClick={() => handleTabClick('wesnoth')} className={`text-left ${navBtnClass('wesnoth')}`}>
+                      ⚔️ 六角戰棋{hasVisitedWesnoth ? '（繼續對局）' : ''}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleTabClick('admin')}
+                    className="mt-2 bg-slate-900 text-sky-300 px-5 py-2.5 rounded-xl text-sm font-semibold hover:bg-slate-800 transition-all text-center"
+                  >
+                    {user
+                      ? `${user.role === 'admin' ? '🛡️ 管理後台' : '👤 會員中心'}（${user.name}）`
+                      : '🔐 會員登入 / 後台'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </nav>
 
-      <main>
-        {renderContent()}
-      </main>
+          <main>
+            {renderContent()}
+          </main>
 
-      {/* Footer */}
-      <footer className="py-20 border-t border-slate-200 bg-ivory">
-        <div className="max-w-6xl mx-auto px-6 flex flex-col items-center">
-          <div className="flex flex-wrap justify-center gap-4 mb-8">
-            <a href="mailto:liuchangli0107@gmail.com" className="flex items-center gap-2 px-6 py-3 bg-white/50 border border-slate-200 rounded-full hover:border-sky-500/50 transition-colors">
-              <Mail className="text-sky-500" size={20} />
-              <span className="font-medium text-slate-800">liuchangli0107@gmail.com</span>
-            </a>
-            <a href="tel:0928323276" className="flex items-center gap-2 px-6 py-3 bg-white/50 border border-slate-200 rounded-full hover:border-sky-500/50 transition-colors">
-              <Phone className="text-sky-500" size={20} />
-              <span className="font-medium text-slate-800 font-mono">0928-323-276</span>
-            </a>
-            <a href="https://github.com/charlieliu" target="_blank" rel="noreferrer" className="flex items-center gap-2 px-4 py-3 bg-slate-200 rounded-full hover:bg-slate-300 transition-all">
-              <Github size={20} className="text-slate-800" />
-              <span className="font-medium text-slate-600">charlieliu</span>
-            </a>
-            <a href="https://github.com/liuchangli0107-dev" target="_blank" rel="noreferrer" className="flex items-center gap-2 px-4 py-3 bg-slate-200 rounded-full hover:bg-slate-300 transition-all">
-              <Github size={20} className="text-slate-800" />
-              <span className="font-medium text-slate-600">liuchangli0107-dev</span>
-            </a>
-          </div>
-          <p className="text-slate-500 text-sm">© 2026 Charlie Liu. Built with Structured Logic & TypeScript.</p>
+          {/* Footer */}
+          <footer className="py-20 border-t border-slate-200/90 bg-ivory">
+            <div className="max-w-6xl mx-auto px-6 flex flex-col items-center">
+              <div className="flex flex-wrap justify-center gap-3 mb-8">
+                <a href="mailto:liuchangli0107@gmail.com" className="flex items-center gap-2 px-5 py-2.5 bg-white/85 border border-slate-200/90 rounded-xl shadow-xs hover:border-sky-400/70 hover:shadow-md transition-all">
+                  <Mail className="text-sky-500" size={18} />
+                  <span className="font-medium text-slate-800 text-sm">liuchangli0107@gmail.com</span>
+                </a>
+                <a href="tel:0928323276" className="flex items-center gap-2 px-5 py-2.5 bg-white/85 border border-slate-200/90 rounded-xl shadow-xs hover:border-sky-400/70 hover:shadow-md transition-all">
+                  <Phone className="text-sky-500" size={18} />
+                  <span className="font-medium text-slate-800 font-mono text-sm">0928-323-276</span>
+                </a>
+                <a href="https://github.com/charlieliu" target="_blank" rel="noreferrer" className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 text-slate-100 border border-slate-700/85 rounded-xl hover:border-sky-400/70 transition-all text-sm">
+                  <Github size={18} />
+                  <span className="font-medium">charlieliu</span>
+                </a>
+                <a href="https://github.com/liuchangli0107-dev" target="_blank" rel="noreferrer" className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 text-slate-100 border border-slate-700/85 rounded-xl hover:border-sky-400/70 transition-all text-sm">
+                  <Github size={18} />
+                  <span className="font-medium">liuchangli0107-dev</span>
+                </a>
+              </div>
+              <p className="text-slate-500 text-sm">© 2026 Charlie Liu. Built with Structured Logic & TypeScript.</p>
+            </div>
+          </footer>
         </div>
-      </footer>
-    </div>
+      )}
+    </>
   );
 };
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -85,6 +85,7 @@ const LocalDnsQuotaManager: React.FC = () => {
   const [editForm, setEditForm] = useState<GroupFormState>(EMPTY_FORM);
 
   const [showBlockList, setShowBlockList] = useState(false);
+  const loadedKeyRef = useRef<string | null>(null);
 
   const activeDeviceName = apiMode === 'remote' ? (selectedDevice || data?.selected_device || '') : '';
 
@@ -104,6 +105,9 @@ const LocalDnsQuotaManager: React.FC = () => {
       setError(null);
       try {
         const payload = await fetchLocalDnsQuota(token, targetMode, targetDevice || undefined);
+        const resolvedDevice =
+          targetMode === 'remote' ? (targetDevice || payload.selected_device || '') : '';
+        loadedKeyRef.current = `${targetMode}:${resolvedDevice}`;
         setData(payload);
         if (targetMode === 'remote' && payload.selected_device && !overrideDevice) {
           setSelectedDevice(payload.selected_device);
@@ -119,12 +123,21 @@ const LocalDnsQuotaManager: React.FC = () => {
 
   useEffect(() => {
     if (!token || !user?.can_access_quota) {
+      loadedKeyRef.current = null;
+      return;
+    }
+    const targetDevice = apiMode === 'remote' ? selectedDevice : '';
+    const requestKey = `${apiMode}:${targetDevice}`;
+    if (loadedKeyRef.current === requestKey) {
       return;
     }
     let cancelled = false;
-    fetchLocalDnsQuota(token, apiMode, apiMode === 'remote' ? selectedDevice || undefined : undefined)
+    fetchLocalDnsQuota(token, apiMode, targetDevice || undefined)
       .then((payload) => {
         if (!cancelled) {
+          const resolvedDevice =
+            apiMode === 'remote' ? (targetDevice || payload.selected_device || '') : '';
+          loadedKeyRef.current = `${apiMode}:${resolvedDevice}`;
           setData(payload);
           setError(null);
           if (apiMode === 'remote' && payload.selected_device && !selectedDevice) {

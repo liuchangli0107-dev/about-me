@@ -292,7 +292,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
         aria-label="單位詳細訊息"
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
-        className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-xl bg-slate-900/94 backdrop-blur-md border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+        className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">
@@ -1109,7 +1109,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
       aria-label="建築詳細訊息"
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-xl bg-slate-900/94 backdrop-blur-md border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+      className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">

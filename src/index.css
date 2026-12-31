@@ -1,7 +1,12 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ivory: #f8fafc;
+  --color-brand: #0ea5e9;
+}
+
 :root {
-  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
   font-synthesis: none;
@@ -12,4 +17,55 @@
 
 body {
   margin: 0;
+  background-color: var(--color-ivory);
+  color: #1e293b;
+}
+
+@layer base {
+  button:not(:disabled),
+  a[href],
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  textarea:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid rgb(56 189 248 / 0.75);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .ui-modal-backdrop {
+    @apply fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4;
+  }
+
+  .ui-modal-card {
+    @apply rounded-2xl bg-slate-900/95 border border-slate-700/85 ring-1 ring-white/5 shadow-2xl text-slate-100;
+  }
+
+  .ui-hud-panel {
+    @apply bg-slate-900/90 border border-slate-700/85 ring-1 ring-white/5 shadow-xl backdrop-blur-md text-slate-100;
+  }
+
+  .ui-hud-btn {
+    @apply inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-lg backdrop-blur-md transition-all cursor-pointer;
+  }
 }

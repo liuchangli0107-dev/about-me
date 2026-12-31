@@ -317,6 +317,22 @@ class RemoteDnsQuotaTest extends TestCase
             $this->assertSame(70, $afterUnder->json('groups.2.total_limit'));
             $this->assertEquals(50.0, (float) $afterUnder->json('groups.2.remaining_minutes'));
             $this->assertFalse((bool) $afterUnder->json('groups.2.is_blocked'));
+
+            // 4. 確認 listDevicesSummary 正確讀取 dns_logs.device_name（無欄位錯誤）並反映最新 revision
+            DB::table('dns_logs')->insert([
+                'device_name' => 'Mac-From-Log',
+                'domain' => 'www.youtube.com',
+                'count' => 3,
+                'recorded_at' => '2026-12-24 14:00:00',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $listed = $this->withHeader('Authorization', 'Bearer ' . $token)
+                ->getJson('/api/dns-quota?device=Mac-Ext')
+                ->assertStatus(200);
+            $deviceNames = array_column($listed->json('devices'), 'device_name');
+            $this->assertContains('Mac-Ext', $deviceNames);
+            $this->assertContains('Mac-From-Log', $deviceNames);
         } finally {
             Carbon::setTestNow();
         }

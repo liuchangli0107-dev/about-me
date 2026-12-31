@@ -100,13 +100,22 @@ class RemoteDnsQuotaController extends Controller
 
     private function bumpDeviceRevision(string $deviceName): int
     {
-        $this->ensureDeviceRow($deviceName);
-        DB::table('dns_quota_devices')
+        $updated = DB::table('dns_quota_devices')
             ->where('device_name', $deviceName)
             ->update([
                 'revision' => DB::raw('revision + 1'),
                 'updated_at' => Carbon::now(),
             ]);
+
+        if ($updated === 0) {
+            $this->ensureDeviceRow($deviceName);
+            DB::table('dns_quota_devices')
+                ->where('device_name', $deviceName)
+                ->update([
+                    'revision' => DB::raw('revision + 1'),
+                    'updated_at' => Carbon::now(),
+                ]);
+        }
 
         return (int) DB::table('dns_quota_devices')
             ->where('device_name', $deviceName)
@@ -165,15 +174,15 @@ class RemoteDnsQuotaController extends Controller
             ->get()
             ->keyBy('device_name');
 
-        // 併入 dns_logs 已出現過但尚未建立配額的裝置名稱
+        // 併入 dns_logs 已出現過但尚未建立配額的裝置名稱（使用已建複合索引的 device_name 欄位）
         $logDevices = [];
         try {
             $logDevices = DB::table('dns_logs')
-                ->select('device_id')
-                ->whereNotNull('device_id')
-                ->where('device_id', '!=', '')
+                ->select('device_name')
+                ->whereNotNull('device_name')
+                ->where('device_name', '!=', '')
                 ->distinct()
-                ->pluck('device_id')
+                ->pluck('device_name')
                 ->all();
         } catch (Throwable) {
             // Ignore if dns_logs not present
@@ -338,8 +347,27 @@ class RemoteDnsQuotaController extends Controller
             $blockDomains = [];
         }
 
-        // 重新整理 devices list，確保新建的 selectedDevice 也包含在內
-        $devices = $this->listDevicesSummary();
+        // 直接在記憶體補齊／更新本次 selectedDevice 的摘要，避免重複第二次呼叫 listDevicesSummary()
+        $selectedSummary = [
+            'device_name' => $selectedDevice,
+            'global_enabled' => (bool) $deviceRow->global_enabled,
+            'revision' => (int) $deviceRow->revision,
+            'last_sync_at' => $deviceRow->last_sync_at ? Carbon::parse($deviceRow->last_sync_at)->toIso8601String() : null,
+            'group_count' => count($groups),
+            'block_file_count' => (int) $deviceRow->block_file_count,
+        ];
+        $replaced = false;
+        foreach ($devices as $idx => $dev) {
+            if (($dev['device_name'] ?? '') === $selectedDevice) {
+                $devices[$idx] = $selectedSummary;
+                $replaced = true;
+                break;
+            }
+        }
+        if (!$replaced) {
+            $devices[] = $selectedSummary;
+            usort($devices, static fn (array $a, array $b): int => strcmp((string) $a['device_name'], (string) $b['device_name']));
+        }
 
         return [
             'mode' => 'remote',
@@ -545,26 +573,38 @@ class RemoteDnsQuotaController extends Controller
                 }
             }
 
-            DB::table('dns_quota_groups')->where('id', $id)->update([
-                'group_name' => $newGroupName,
-                'enabled' => array_key_exists('enabled', $validated) ? (bool) $validated['enabled'] : (bool) $existing->enabled,
-                'weekday_limit' => array_key_exists('weekday_limit', $validated) ? (int) $validated['weekday_limit'] : (int) $existing->weekday_limit,
-                'weekend_limit' => array_key_exists('weekend_limit', $validated) ? (int) $validated['weekend_limit'] : (int) $existing->weekend_limit,
-                'gap_threshold' => array_key_exists('gap_threshold', $validated) ? (int) $validated['gap_threshold'] : (int) $existing->gap_threshold,
-                'domains_json' => $domainsJson,
-                'force_mode' => $newForceMode,
-                'force_mode_date' => $newForceModeDate,
-                'updated_at' => Carbon::now(),
-            ]);
+            DB::transaction(function () use (
+                $id,
+                $deviceName,
+                $existing,
+                $validated,
+                $newGroupName,
+                $domainsJson,
+                $newForceMode,
+                $newForceModeDate
+            ): void {
+                DB::table('dns_quota_groups')->where('id', $id)->update([
+                    'group_name' => $newGroupName,
+                    'enabled' => array_key_exists('enabled', $validated) ? (bool) $validated['enabled'] : (bool) $existing->enabled,
+                    'weekday_limit' => array_key_exists('weekday_limit', $validated) ? (int) $validated['weekday_limit'] : (int) $existing->weekday_limit,
+                    'weekend_limit' => array_key_exists('weekend_limit', $validated) ? (int) $validated['weekend_limit'] : (int) $existing->weekend_limit,
+                    'gap_threshold' => array_key_exists('gap_threshold', $validated) ? (int) $validated['gap_threshold'] : (int) $existing->gap_threshold,
+                    'domains_json' => $domainsJson,
+                    'force_mode' => $newForceMode,
+                    'force_mode_date' => $newForceModeDate,
+                    'updated_at' => Carbon::now(),
+                ]);
 
-            if ($newGroupName !== (string) $existing->group_name) {
-                DB::table('dns_quota_extensions')
-                    ->where('device_name', $deviceName)
-                    ->where('group_name', (string) $existing->group_name)
-                    ->update(['group_name' => $newGroupName]);
-            }
+                if ($newGroupName !== (string) $existing->group_name) {
+                    DB::table('dns_quota_extensions')
+                        ->where('device_name', $deviceName)
+                        ->where('group_name', (string) $existing->group_name)
+                        ->update(['group_name' => $newGroupName]);
+                }
 
-            $this->bumpDeviceRevision($deviceName);
+                $this->bumpDeviceRevision($deviceName);
+            });
+
             return response()->json($this->buildStatePayload($deviceName));
         } catch (Throwable $e) {
             Log::error('RemoteDnsQuota updateGroup error: ' . $e->getMessage());
@@ -617,59 +657,64 @@ class RemoteDnsQuotaController extends Controller
             $now = Carbon::now();
             $todayStr = $now->format('Y-m-d');
 
-            if (!empty($validated['reset'])) {
-                DB::table('dns_quota_extensions')
-                    ->where('device_name', $deviceName)
-                    ->where('date_str', $todayStr)
-                    ->where('group_name', $groupName)
-                    ->delete();
-            } elseif (isset($validated['minutes']) && (int) $validated['minutes'] !== 0) {
-                $requestedMinutes = (int) $validated['minutes'];
-                $effectiveDelta = $requestedMinutes;
-
-                if ($requestedMinutes > 0) {
-                    $baseLimit = $now->isWeekend()
-                        ? max(0, (int) $existing->weekend_limit)
-                        : max(0, (int) $existing->weekday_limit);
-                    $currentExtra = (int) DB::table('dns_quota_extensions')
-                        ->where('device_name', $deviceName)
-                        ->where('date_str', $todayStr)
-                        ->where('group_name', $groupName)
-                        ->sum('extra_minutes');
-                    $rawLimit = $baseLimit + $currentExtra;
-                    $currentLimit = max(0, $rawLimit);
-                    $usedMinutes = ($existing->used_date === $todayStr)
-                        ? max(0.0, (float) $existing->used_minutes)
-                        : 0.0;
-                    // 以 max(目前上限, ceil(已用時間)) + requestedMinutes 為新上限，確保超時狀態立即補足可用時間且不縮短未用額度
-                    $newLimit = max($currentLimit, (int) ceil($usedMinutes)) + $requestedMinutes;
-                    $effectiveDelta = $newLimit - $rawLimit;
-
-                    if ($existing->force_mode === 'auto' && $usedMinutes < $newLimit && $existing->is_blocked) {
-                        DB::table('dns_quota_groups')
-                            ->where('id', $id)
-                            ->update([
-                                'is_blocked' => false,
-                                'updated_at' => $now,
-                            ]);
-                    }
-                }
-
-                if ($effectiveDelta !== 0) {
-                    DB::table('dns_quota_extensions')->insert([
-                        'device_name' => $deviceName,
-                        'date_str' => $todayStr,
-                        'group_name' => $groupName,
-                        'extra_minutes' => $effectiveDelta,
-                        'source' => 'remote',
-                        'created_at' => $now,
-                    ]);
-                }
-            } else {
+            if (empty($validated['reset']) && (!isset($validated['minutes']) || (int) $validated['minutes'] === 0)) {
                 return response()->json(['error' => '請指定延長分鐘數或重設旗標'], 422);
             }
 
-            $this->bumpDeviceRevision($deviceName);
+            DB::transaction(function () use ($id, $existing, $deviceName, $groupName, $now, $todayStr, $validated): void {
+                if (!empty($validated['reset'])) {
+                    DB::table('dns_quota_extensions')
+                        ->where('device_name', $deviceName)
+                        ->where('date_str', $todayStr)
+                        ->where('group_name', $groupName)
+                        ->delete();
+                } else {
+                    $requestedMinutes = (int) $validated['minutes'];
+                    $effectiveDelta = $requestedMinutes;
+
+                    if ($requestedMinutes > 0) {
+                        $baseLimit = $now->isWeekend()
+                            ? max(0, (int) $existing->weekend_limit)
+                            : max(0, (int) $existing->weekday_limit);
+                        $currentExtra = (int) DB::table('dns_quota_extensions')
+                            ->where('device_name', $deviceName)
+                            ->where('date_str', $todayStr)
+                            ->where('group_name', $groupName)
+                            ->sum('extra_minutes');
+                        $rawLimit = $baseLimit + $currentExtra;
+                        $currentLimit = max(0, $rawLimit);
+                        $usedMinutes = ($existing->used_date === $todayStr)
+                            ? max(0.0, (float) $existing->used_minutes)
+                            : 0.0;
+                        // 以 max(目前上限, ceil(已用時間)) + requestedMinutes 為新上限，確保超時狀態立即補足可用時間且不縮短未用額度
+                        $newLimit = max($currentLimit, (int) ceil($usedMinutes)) + $requestedMinutes;
+                        $effectiveDelta = $newLimit - $rawLimit;
+
+                        if ($existing->force_mode === 'auto' && $usedMinutes < $newLimit && $existing->is_blocked) {
+                            DB::table('dns_quota_groups')
+                                ->where('id', $id)
+                                ->update([
+                                    'is_blocked' => false,
+                                    'updated_at' => $now,
+                                ]);
+                        }
+                    }
+
+                    if ($effectiveDelta !== 0) {
+                        DB::table('dns_quota_extensions')->insert([
+                            'device_name' => $deviceName,
+                            'date_str' => $todayStr,
+                            'group_name' => $groupName,
+                            'extra_minutes' => $effectiveDelta,
+                            'source' => 'remote',
+                            'created_at' => $now,
+                        ]);
+                    }
+                }
+
+                $this->bumpDeviceRevision($deviceName);
+            });
+
             return response()->json($this->buildStatePayload($deviceName));
         } catch (Throwable $e) {
             Log::error('RemoteDnsQuota extendGroup error: ' . $e->getMessage());
