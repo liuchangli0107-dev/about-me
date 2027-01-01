@@ -29,6 +29,7 @@ import {
 import {
   DEFAULT_AI_DIFFICULTY,
   FACTION_LABELS,
+  INITIAL_GOLD,
   STARTING_LORD_DAMAGE_BONUS,
   STARTING_LORD_HP_BONUS,
   UNIT_TEMPLATES,
@@ -186,9 +187,9 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
       <div className="mt-2 p-2 rounded-lg bg-slate-900/80 border border-amber-500/35 space-y-1">
         <label
           htmlFor={`lord-class-${side}`}
-          className="block text-[10px] font-bold text-amber-200"
+          className="block text-[10px] font-bold text-amber-200 leading-snug"
         >
-          👑 預設領主職業（Lv99 弱化英雄 · 佔 1 人口）
+          👑 預設領主職業（上限 Lv99 · 佔 1 人口 · 不佔城堡英雄上限）
         </label>
         <select
           id={`lord-class-${side}`}
@@ -320,7 +321,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                           {preset.description}
                         </p>
                         <div className="text-[11px] text-amber-300/90 mb-1">
-                          ✦ 種族特性：{race.traitSummary}
+                          • 種族特性：{race.traitSummary}
                         </div>
                         <div className="text-[11px] text-slate-300">
                           可招募職業：{recruitNames}
@@ -342,7 +343,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
       className="ui-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="選擇魔獸陣營、玩家人數與種族仇恨設定"
+      aria-label="選擇魔獸戰場地圖、玩家人數、陣營種族與外交友好度設定"
       onClick={onCancel}
     >
       <div
@@ -353,10 +354,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold">
-              ⚔️ 魔獸戰場設定（2～21 人 · 全 21 種族 · 聯盟 8 vs 部落 8 · 外交友好度）
+              ⚔️ 魔獸戰場設定（2～21 人 · 全 21 種族 · 16 張地圖依人數排序 · 外交友好度）
             </h3>
             <p className="text-xs text-slate-400">
-              支援最多 21 位玩家全種族大亂鬥！選擇「艾澤拉斯全種族大戰（124×82 · 21城・全傭兵＋全野怪＋五色龍）」即可一次讓全部 21 種族、8 大傭兵分支與全野怪同場開戰。
+              支援 2～21 位玩家與全 21 種族自由對戰，所有地圖依玩家人數上限（2→4→6→8→12→16→21 人）升冪排序；包含 4／6／8／12 人純獸潮戰場（含 6 人獸潮隘口）與「艾澤拉斯全種族大戰（124×82 · 21 城 · 全傭兵＋全野怪＋五色龍）」。
             </p>
           </div>
           <button
@@ -388,7 +389,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
               type="button"
               onClick={handleLaunchAll21RacesPreset}
               className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow"
-              title="自動切換為 56×38 廿一城超大型地圖並配滿全部 21 個不重複魔獸種族"
+              title="自動切換為 124×82 艾澤拉斯全種族大戰（21 城）並配滿全部 21 個不重複魔獸種族"
             >
               🌍 一鍵 21 全種族
             </button>
@@ -403,7 +404,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                     disabled={disabled}
                     title={
                       disabled
-                        ? `目前地圖僅有 ${maxPlayersForMap} 座城堡，請先選擇「十六城大遠征」`
+                        ? `目前地圖上限 ${maxPlayersForMap} 人，請先選擇容納人數 ≥ ${count} 人的地圖`
                         : undefined
                     }
                     onClick={() => handleChoosePlayerCount(count)}
@@ -799,12 +800,12 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                     key={side}
                     className="p-3 rounded-xl bg-slate-800/60 border border-slate-700 space-y-2"
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className={`text-xs font-bold ${style.text}`}>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className={`text-xs font-bold shrink-0 ${style.text}`}>
                         #{idx + 1} {FACTION_LABELS[side]}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">
-                        {CAMP_BADGE[preset.camp]}
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 shrink-0">
+                        {CAMP_BADGE[preset.camp]} · {race.name}
                       </span>
                     </div>
                     <select
@@ -829,8 +830,8 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       ))}
                     </select>
                     {renderLordClassSelect(side)}
-                    <div className="text-[10px] text-amber-300/90 leading-snug">
-                      ✦ {race.traitSummary}
+                    <div className="text-[10px] text-amber-300/90 leading-snug break-words">
+                      • {race.traitSummary}
                     </div>
                   </div>
                 );
@@ -843,7 +844,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-400">
-            套用設定將以最新地圖、人數、種族與仇恨外交規則重新開局（初始金幣 20G）。
+            套用設定將以最新地圖、人數、種族與外交友好度規則重新開局（初始金幣 {INITIAL_GOLD}G；英雄上限依己方城堡數連動）。
           </p>
           <div className="flex items-center gap-2">
             <button
