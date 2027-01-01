@@ -4921,7 +4921,7 @@ export function createGameUnit(
 }
 
 /**
- * Create a 2-to-4 player skirmish state using chosen WoW factions & races on a selected map preset.
+ * Create a multi-player skirmish state using chosen fantasy factions & races on a selected map preset.
  * Defaults to 2-player Human (Alliance) vs Orc (Horde) on Classic River (18x12).
  */
 /**
@@ -6156,7 +6156,7 @@ export function createInitialSkirmishState(
     return chosen;
   };
 
-  // 開局規則：移除所有預設一般兵種與傭兵，各參戰勢力開場僅配置 1 名弱化版「預設領主」（上限 Lv99、不佔正式英雄名額）
+  // 開局規則：全 21 種族（含半龍人）一律僅配置 1 名弱化版「預設領主」（上限 Lv99、不佔正式英雄名額），其餘單位須花費金幣招募
   const lordRng = createSeededRng((effectiveSeed ^ 0x9e3779b9) >>> 0);
   const units: GameUnit[] = [];
   for (const side of activeSides) {

@@ -887,7 +887,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
           </div>
           <ul className="space-y-1 text-slate-300 leading-relaxed list-disc pl-4 text-[11px]">
             <li>
-              <strong className="text-rose-200">大型奧妮克希亞副本（<code>raidTier: &apos;major&apos;</code>）</strong>：僅生成於大型地圖（16 城／艾澤拉斯全面戰爭）；編制 1 隻奧妮克希亞＋2 隻黑龍幼龍，女王血量首次降至 <strong>≤ 50%</strong> 時觸發<strong>二階段喚雛（增援 2 隻黑龍幼龍）</strong>；通關獎勵 <strong>+{MAJOR_RAID_CLEAR_GOLD}G ＋ 2 城鎮核心 ＋ 可控制黑龍幼龍盟友</strong>（累計傷害 ≥ 25% 之他國獲 +{MAJOR_RAID_PARTICIPATION_GOLD}G）。
+              <strong className="text-rose-200">大型奧妮克希亞副本（<code>raidTier: &apos;major&apos;</code>）</strong>：僅生成於大型地圖（16 城／萬界全種族大戰）；編制 1 隻奧妮克希亞＋2 隻黑龍幼龍，女王血量首次降至 <strong>≤ 50%</strong> 時觸發<strong>二階段喚雛（增援 2 隻黑龍幼龍）</strong>；通關獎勵 <strong>+{MAJOR_RAID_CLEAR_GOLD}G ＋ 2 城鎮核心 ＋ 可控制黑龍幼龍盟友</strong>（累計傷害 ≥ 25% 之他國獲 +{MAJOR_RAID_PARTICIPATION_GOLD}G）。
             </li>
             <li>
               <strong className="text-amber-200">中型五色迷你龍巢（<code>raidTier: &apos;mini&apos;</code>）</strong>：生成於中型地圖（最多 1 座，小型圖不生成），依地圖地形擇優配置 5 色其一；編制 <strong>1 隻五色成龍（2 格偵查）＋ 2 隻同色幼龍（無偵查）</strong>，無二階段喚雛。任一成員受擊觸發同巢聯動，敵軍撤離領土＋2 格後折返脫戰。
@@ -1159,7 +1159,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             <br />• <strong>🕊️ 外交使者與雙邊條約</strong>：全種族皆可於城堡花費 <strong>12G</strong> 召喚「外交使者」（MP 7、游擊）：與友好度 <strong>≥ 50</strong> 勢力可簽訂／取消「<strong>互不侵犯條約</strong>」（雙方禁止互攻與攻打／佔領對方建築）；與友好度 <strong>100</strong> 勢力可簽訂／取消「<strong>互相安保條約</strong>」（遭第三勢力攻擊時安保盟友立即解除與入侵者條約並轉為敵對宣戰）。
             <br />• <strong>鏡頭控制</strong>：支援手動按鈕縮放（－／＋／百分比歸 100%／↺，80%～280%，不觸發滑鼠滾輪誤縮放）與右鍵／中鍵／Shift＋左鍵拖曳平移。
             <br />• <strong>🌫️ 戰爭迷霧與 🛠️ 地圖編輯器</strong>：開啟戰爭迷霧後，未探索區域呈黑幕、視野外隱藏敵軍動向（單位依移動力提供 3～7 格視野，英雄／游擊額外 +1 格，城堡 +3 格、城鎮／村落 +2 格）；亦可開啟「地圖編輯器」繪製 14 種地形、蓋 3 格城堡／2 格城鎮印章、套用對稱鏡像與匯出／匯入 `.json` 地圖立即開戰。
-            <br />• <strong>🏔️ 14 種戰術地形與 12 張主題戰場（最高 21 全種族大戰）</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（哥布林／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並收錄<strong>艾澤拉斯全種族大戰（56×38 · 21 城 · 聯盟 8 + 部落 8 + 中立 5 同時上場）</strong>、北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 12 張地圖。
+            <br />• <strong>🏔️ 14 種戰術地形與 16 張主題戰場（最高 21 全種族大戰）</strong>：新增<strong>山脈</strong>（地面單位無法通行、飛行與龍族耗 1 越過且防 70%）、<strong>石橋</strong>（跨河僅耗 1）、<strong>沙漠</strong>（哥布林／土靈耗 1）、<strong>雪原</strong>（矮人／德萊尼耗 1）與<strong>遠古神殿</strong>（每回合回 +4 HP 並賦予 +15% 戰鬥傷害祝福），並收錄<strong>萬界全種族大戰（124×82 · 21 城 · 全 21 種族同場開戰）</strong>、4／6／8／12 人純獸潮隘口、北裂境冰原、奧丹姆大峽谷、大漩渦群島與中央傭兵要塞等 16 張地圖。
           </p>
         </div>
         <div className="p-4 rounded-xl bg-slate-800/70 border border-slate-700 space-y-1.5">
@@ -1240,7 +1240,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-bold">📖 魔獸種族、英雄、建築與規則圖鑑</h3>
+            <h3 className="text-lg font-bold">📖 奇幻種族、英雄、建築與規則圖鑑</h3>
             <p className="text-xs text-slate-400">
               收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業哥布林、熱砂企業哥布林、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、城堡 Lv3/5/7 種族技能樹、30 支 Lv2 專精、46 位 Lv99 英雄（42 位種族英雄＋4 位血緣混血英雄）、建築物升級與復活、8 大中立傭兵分支與野怪巢穴生態
             </p>

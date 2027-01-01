@@ -1984,7 +1984,7 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
   },
   'azeroth-grand-war': {
     id: 'azeroth-grand-war',
-    name: '艾澤拉斯全種族大戰',
+    name: '萬界全種族大戰',
     sizeLabel: '124×82 · 21城全族大亂鬥',
     castleCount: 21,
     description:

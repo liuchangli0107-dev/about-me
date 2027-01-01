@@ -291,7 +291,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
   const activeRoomRef = useRef<WesnothRoomDetail | null>(null);
   const isSyncingRoomRef = useRef<boolean>(false);
   const [showGameMenu, setShowGameMenu] = useState<boolean>(false);
-  const [isDesktopDockOpen, setIsDesktopDockOpen] = useState<boolean>(true);
+  const [isDesktopDockOpen, setIsDesktopDockOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.innerWidth >= 1280 && window.innerHeight >= 820
+      : false,
+  );
+  const [dismissedTurn1Banner, setDismissedTurn1Banner] = useState<boolean>(false);
   const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
   const [showCoordinates, setShowCoordinates] = useState<boolean>(false);
@@ -3269,7 +3274,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 ? 'cursor-pointer'
                 : 'cursor-default'
           }`}
-          aria-label="魔獸六角戰棋戰場地圖"
+          aria-label="奇幻六角戰棋戰場地圖"
         />
 
         {/* Horizontal Map Scrollbar (visible when zoomed in beyond viewport width) */}
@@ -3336,12 +3341,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
       </div>
 
       {/* Floating Game HUD Overlay (pointer-events-none outer; pointer-events-auto on interactive controls) */}
-      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-3.5">
+      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-2 p-2 sm:p-3">
         {/* TOP HUD BAR: Left Menu | Center Compact Status Bar | Right Zoom + Terrain Tooltip */}
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start justify-between gap-2 min-w-0">
           {/* Top-Left: Collapsible Game Menu + Quick Home + Multiplayer + Envoy */}
-          <div className="pointer-events-auto relative">
-            <div className="flex items-center gap-1.5">
+          <div className="pointer-events-auto relative shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowGameMenu((v) => !v)}
@@ -3353,7 +3358,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 }`}
               >
                 <span>☰</span>
-                <span className="hidden sm:inline">選單</span>
+                <span className="hidden md:inline">選單</span>
               </button>
               {onExitToHome && (
                 <button
@@ -3363,10 +3368,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                     onExitToHome();
                   }}
                   title="返回網站首頁（自動保留目前戰局進度）"
+                  aria-label="回到首頁"
                   className="ui-hud-btn bg-slate-900/90 hover:bg-slate-800/95 hover:border-sky-400/70 text-sky-200 border-slate-700/90"
                 >
                   <span>🏠</span>
-                  <span className="hidden sm:inline">回到首頁</span>
+                  <span className="hidden 2xl:inline">回到首頁</span>
                 </button>
               )}
               <button
@@ -3376,6 +3382,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                   setShowMultiplayerModal(true);
                   setShowGameMenu(false);
                 }}
+                title={activeRoom ? `多人連線房間 ${activeRoom.code}` : '多人連線大廳'}
                 className={`ui-hud-btn ${
                   activeRoom
                     ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-400'
@@ -3383,7 +3390,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 }`}
               >
                 <span>🌐</span>
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {activeRoom ? `房間 ${activeRoom.code}` : '多人連線'}
                 </span>
               </button>
@@ -3403,7 +3410,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 title="戰俘與潛行使者外交"
               >
                 <span>⛓️</span>
-                <span className="hidden sm:inline">戰俘與使者</span>
+                <span className="hidden xl:inline">戰俘與使者</span>
                 {(gameState.prisoners?.length ?? 0) > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px] font-extrabold">
                     {gameState.prisoners?.length}
@@ -3689,12 +3696,12 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           {/* Top-Center: Compact Single-Line Status Bar (Click to open Slide-over Drawer) */}
-          <div className="pointer-events-auto flex flex-col items-center gap-1.5 max-w-[66vw]">
+          <div className="pointer-events-auto flex flex-col items-center gap-1.5 min-w-0 flex-1 max-w-[min(64vw,760px)]">
             <button
               type="button"
               onClick={() => setShowStatsDrawer((v) => !v)}
               title="點擊展開右側陣營與單位清單抽屜"
-              className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-3.5 py-1.5 rounded-2xl ui-hud-panel hover:bg-slate-800/95 hover:border-slate-500/90 text-xs font-mono transition-all"
+              className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 px-3 py-1.5 rounded-2xl ui-hud-panel hover:bg-slate-800/95 hover:border-slate-500/90 text-xs font-mono transition-all max-w-full"
             >
               <span className="font-bold text-slate-100">第 {gameState.turn} 回合</span>
               {gameState.turn === 1 && (
@@ -3807,6 +3814,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             </button>
 
             {gameState.turn === 1 &&
+              !dismissedTurn1Banner &&
               !gameState.units.some(
                 (u) =>
                   u.faction === gameState.activeFaction &&
@@ -3818,19 +3826,28 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
               ) &&
               !isAiTurn &&
               gameState.winner === null && (
-                <div className="px-3 py-1.5 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-center gap-2 text-[11px] text-sky-100">
-                  <span>
-                    👑 開局僅配置預設領主（弱化版英雄 Lv99，不佔正式英雄名額），請自行招募開局兵種（本回合招募後即可立即行動）
+                <div className="px-2.5 py-1 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex items-center justify-center gap-2 text-[11px] text-sky-100 max-w-full">
+                  <span className="truncate">
+                    👑 開局僅配 1 名領主（不佔英雄上限），首回合招募即行動
                   </span>
                   {availableCastles.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setRecruitCastle(availableCastles[0])}
-                      className="px-2.5 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-colors"
+                      className="px-2 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-colors shrink-0"
                     >
                       立即招募
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedTurn1Banner(true)}
+                    title="關閉開局提示"
+                    aria-label="關閉開局提示"
+                    className="px-1 text-sky-300 hover:text-white shrink-0"
+                  >
+                    ✕
+                  </button>
                 </div>
               )}
 
@@ -4453,8 +4470,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           {/* Top-Right: Zoom Controls + Hover Terrain Tooltip */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2">
-            <div className="flex items-center gap-1 rounded-xl bg-slate-900/85 border border-slate-700/90 px-2 py-1.5 text-xs font-mono text-slate-200 shadow-lg backdrop-blur-md">
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0 pr-1.5 sm:pr-2">
+            <div className="flex items-center gap-1 rounded-xl bg-slate-900/85 border border-slate-700/90 px-2 py-1.5 text-xs font-mono text-slate-200 shadow-lg backdrop-blur-md whitespace-nowrap">
               <button
                 type="button"
                 title="縮小地圖 (-20%)"
@@ -4516,7 +4533,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
 
             {/* Compact Hover Terrain Tooltip */}
             {hoveredHex && (
-              <div className="px-3 py-1.5 rounded-xl bg-slate-900/85 border border-slate-700/80 shadow-lg backdrop-blur-md text-[11px] font-mono text-slate-200 max-w-xs text-right">
+              <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/88 border border-slate-700/80 shadow-lg backdrop-blur-md text-[11px] font-mono text-slate-200 max-w-[230px] xl:max-w-xs max-h-[26dvh] overflow-y-auto text-right">
                 {hoveredVisibility === 'unexplored' ? (
                   <span className="text-slate-400">
                     🌫️ 未探索區域 ({hoveredHex.col},{hoveredHex.row})
@@ -4565,14 +4582,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         </div>
 
         {/* BOTTOM HUD ROW: Bottom-Left Conditional Selected Unit Card | Bottom-Right Core Turn Action Zone */}
-        <div className="flex items-end justify-between gap-3">
+        <div className="flex items-end justify-between gap-2 sm:gap-3 min-w-0">
           {/* Bottom-Left: Conditional Selected Unit Card (Hidden when no unit selected) */}
-          <div className="pointer-events-auto">
+          <div className="pointer-events-auto min-w-0 max-w-[min(20rem,calc(100%-11.5rem))]">
             {selectedUnit && (
-              <div className="w-72 sm:w-80 rounded-2xl bg-slate-900/90 border border-slate-700/90 shadow-2xl backdrop-blur-md overflow-hidden">
+              <div className="w-64 sm:w-72 xl:w-80 max-w-full max-h-[min(44dvh,290px)] flex flex-col rounded-2xl bg-slate-900/90 border border-slate-700/90 shadow-2xl backdrop-blur-md overflow-hidden">
                 {/* Faction Accent Bar */}
                 <div
-                  className={`h-1.5 w-full ${
+                  className={`h-1.5 w-full shrink-0 ${
                     selectedUnit.faction === 'player'
                       ? 'bg-sky-400'
                       : selectedUnit.faction === 'enemy'
@@ -4580,7 +4597,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                         : 'bg-amber-400'
                   }`}
                 />
-                <div className="p-3 space-y-2">
+                <div className="p-2.5 sm:p-3 space-y-1.5 sm:space-y-2 overflow-y-auto min-h-0">
                   {/* Unit Name, Lv & Controls */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -4626,14 +4643,14 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
 
                   {/* HP Progress Bar + MP & XP */}
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-mono">
-                      <span className="text-emerald-300 font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                      <span className="text-emerald-300 font-bold shrink-0">
                         HP {selectedUnit.hp}/{selectedUnit.maxHp}
                       </span>
-                      <span className="text-sky-300">
+                      <span className="text-sky-300 shrink-0">
                         MP {selectedUnit.movesLeft}/{selectedUnit.maxMoves}
                       </span>
-                      <span className="text-violet-300">
+                      <span className="text-violet-300 shrink-0">
                         {selectedUnit.level >= getUnitMaxLevel(selectedUnit)
                           ? 'XP MAX'
                           : `XP ${selectedUnit.xp}/${selectedUnit.maxXp}`}
@@ -4717,7 +4734,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           {/* Bottom-Right: Core Turn Action Zone (Thumb Hot Zone) */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2">
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 min-w-0 shrink-0 max-w-full pr-1 sm:pr-1.5">
             {/* Secondary Action Row */}
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               {canRecruitNow && (
@@ -4727,7 +4744,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                     if (availableCastles.length > 0) setRecruitCastle(availableCastles[0]);
                   }}
                   title="於空格己方城堡召喚單位"
-                  className="px-3 py-2 rounded-xl text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border border-yellow-400/50 shadow-lg backdrop-blur-md transition-colors"
+                  className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border border-yellow-400/50 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
                 >
                   🏰 召喚
                 </button>
@@ -4737,7 +4754,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                   type="button"
                   onClick={() => setActiveMercCamp(accessibleMercCamps[0])}
                   title="開啟鄰近中立傭兵營地"
-                  className="px-3 py-2 rounded-xl text-xs font-bold bg-orange-500/20 hover:bg-orange-500/35 text-orange-200 border border-orange-400/50 shadow-lg backdrop-blur-md transition-colors"
+                  className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-orange-500/20 hover:bg-orange-500/35 text-orange-200 border border-orange-400/50 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
                 >
                   ⛺ 傭兵 ({accessibleMercCamps.length})
                 </button>
@@ -4747,7 +4764,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 onClick={handleUndo}
                 disabled={!undoAvailable || isInteractionLocked}
                 title="撤銷上一步（Cmd/Ctrl + Z）"
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-amber-200 border border-slate-700/90 shadow-lg backdrop-blur-md transition-colors"
+                className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-semibold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-amber-200 border border-slate-700/90 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
               >
                 ↩ 上一步{undoAvailable ? ` (${history.past.length})` : ''}
               </button>
@@ -4756,7 +4773,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 onClick={handleSelectNextReadyUnit}
                 disabled={isInteractionLocked || gameState.winner !== null || readyUnits.length === 0}
                 title="跳選下一個待命單位並聚焦鏡頭（Tab / N）"
-                className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-sky-200 border border-sky-500/45 shadow-lg backdrop-blur-md transition-colors"
+                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-sky-200 border border-sky-500/45 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
               >
                 <span>⏭ 下一個</span>
                 <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-sky-500 text-slate-950">
@@ -4770,7 +4787,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
               type="button"
               onClick={handleEndTurn}
               disabled={gameState.winner !== null || isInteractionLocked}
-              className="px-6 py-3 rounded-2xl text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all"
+              className="px-4 py-2 sm:px-6 sm:py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all whitespace-nowrap shrink-0"
             >
               {isMultiplayerSyncing
                 ? '⟳ 同步戰局中...'
@@ -4835,39 +4852,43 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           />
         )}
 
-        {/* Compact Re-open Pill when Desktop Dock is Collapsed (lg+) */}
+        {/* Compact Re-open Pill when Desktop Dock is Collapsed (xl+) */}
         {!isDesktopDockOpen && (
           <button
             type="button"
             onClick={() => setIsDesktopDockOpen(true)}
-            title="展開我方陣營單位表"
+            title={`展開我方陣營單位表（目前金幣 ${activeGold}G · 人口 ${activePopUsed}/${activePopCap}）`}
             aria-label="展開我方陣營單位表"
-            className="hidden lg:inline-flex items-center gap-1 absolute top-1/2 -translate-y-1/2 right-2.5 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors"
+            className="hidden xl:inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 right-3 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap"
           >
             <span>«</span>
-            <span>📊 單位表</span>
+            <span>📊</span>
+            <span className="font-mono text-amber-200">💰{activeGold}</span>
+            <span className="font-mono text-sky-300">👥{activePopUsed}/{activePopCap}</span>
           </button>
         )}
 
-        {/* Compact Floating Drawer Toggle for Narrow/Mobile Screens (< 1024px) */}
+        {/* Compact Floating Drawer Toggle for Laptop / Narrow Screens (< 1280px) */}
         {!showStatsDrawer && (
           <button
             type="button"
             onClick={() => setShowStatsDrawer(true)}
-            title="開啟我方陣營單位表"
+            title={`開啟我方陣營單位表（目前金幣 ${activeGold}G · 人口 ${activePopUsed}/${activePopCap}）`}
             aria-label="開啟我方陣營單位表"
-            className="lg:hidden inline-flex items-center gap-1 absolute top-1/2 -translate-y-1/2 right-2 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors"
+            className="xl:hidden inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 right-2.5 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap"
           >
             <span>📊</span>
+            <span className="hidden sm:inline font-mono text-amber-200">💰{activeGold}</span>
+            <span className="hidden md:inline font-mono text-sky-300">👥{activePopUsed}/{activePopCap}</span>
           </button>
         )}
       </div>
 
-      {/* Desktop Persistent Docked Right Sidebar (lg+: default open, never closed by map click / Esc / normal actions) */}
+      {/* Desktop Persistent Docked Right Sidebar (xl+: default collapsed on <= 1280px or short laptop height < 820px) */}
       {isDesktopDockOpen && (
         <aside
           aria-label="我方陣營單位表常駐側欄"
-          className="hidden lg:flex flex-col shrink-0 w-[348px] xl:w-[376px] h-full z-20 bg-slate-900/95 border-l border-slate-800 shadow-2xl overflow-hidden"
+          className="hidden xl:flex flex-col shrink-0 w-[316px] 2xl:w-[360px] h-full z-20 bg-slate-900/95 border-l border-slate-800 shadow-2xl overflow-hidden"
         >
           <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-800 shrink-0">
             <div className="flex items-center gap-1">
@@ -4959,9 +4980,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         </aside>
       )}
 
-      {/* Narrow/Mobile Slide-over Drawer (< 1024px): Faction Units, Buildings & Battle Log */}
+      {/* Narrow/Laptop Slide-over Drawer (< 1280px): Faction Units, Buildings & Battle Log */}
       {showStatsDrawer && (
-        <div className="lg:hidden fixed inset-0 z-30 flex justify-end items-end sm:items-stretch bg-slate-950/45 backdrop-blur-[2px]">
+        <div className="xl:hidden fixed inset-0 z-30 flex justify-end items-end sm:items-stretch bg-slate-950/45 backdrop-blur-[2px]">
           <div
             className="flex-1 hidden sm:block"
             onClick={() => setShowStatsDrawer(false)}

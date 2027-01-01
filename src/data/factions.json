@@ -4,7 +4,7 @@
       "id": "alliance",
       "name": "聯盟",
       "englishName": "Alliance",
-      "motto": "為了聯盟！聖光、秩序與艾澤拉斯的守護者。"
+      "motto": "為了聯盟！聖光、秩序與諸界的守護者。"
     },
     "horde": {
       "id": "horde",
@@ -16,7 +16,7 @@
       "id": "neutral",
       "name": "中立",
       "englishName": "Neutral",
-      "motto": "不受盟約束縛的艾澤拉斯自由種族與商會。"
+      "motto": "不受盟約束縛的諸界自由種族與商會。"
     }
   },
   "races": {
@@ -205,7 +205,7 @@
       "id": "goblin",
       "name": "熱砂企業哥布林",
       "camp": "neutral",
-      "traitSummary": "熱砂商會（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%；移入中立並擁有炸彈兵／工程師／飛艇與科多獸商隊，貿易金幣 +20%）",
+      "traitSummary": "熱砂商會（丘陵／沙漠消耗 1、河流消耗 2、村莊防禦 70%；擁有炸彈兵／工程師／飛艇與科多獸商隊，貿易金幣 +20%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1 },
         "desert": { "moveCost": 1, "defense": 55 },
@@ -238,7 +238,7 @@
       "id": "dragonkin",
       "name": "半龍人",
       "camp": "neutral",
-      "traitSummary": "龍翼翺翔（全地形移動僅耗 1 含河流與山脈、不受日夜影響；單兵戰力極高，開局 2 精銳且招募成本 26～30G）",
+      "traitSummary": "龍翼翺翔（全地形移動僅耗 1 含河流與山脈、不受日夜影響；單兵戰力極高，招募成本 26～30G，開局與全族相同僅配 1 名領主）",
       "terrainOverrides": {
         "grassland": { "moveCost": 1, "defense": 50 },
         "forest": { "moveCost": 1, "defense": 60 },
@@ -418,7 +418,7 @@
       "camp": "horde",
       "raceId": "troll",
       "alignment": "chaotic",
-      "description": "部落叢林霸主，混亂黑夜 +25%，森林消耗 1 且閃避高達 70%，坐擁全遊戲最多的 8 大職業招募池，且可招降相鄰的野怪「森林巨魔狂戰士」（森林食人妖）。",
+      "description": "部落叢林霸主，混亂黑夜 +25%，森林消耗 1 且閃避高達 70%，坐擁涵蓋 8 大職業的廣泛招募池，且可招降相鄰的野怪「森林巨魔狂戰士」（森林食人妖）。",
       "recruitIds": ["warrior", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid"],
       "starterIds": ["hunter", "shaman", "druid"],
       "heroId": "hero-troll",
@@ -478,7 +478,7 @@
       "camp": "neutral",
       "raceId": "goblin",
       "alignment": "neutral",
-      "description": "由中立傭兵營地獨立移入中立陣營的熱砂企業（藏寶海灣／加基森），全時段穩定且與各勢力預設友好度為 0；坐擁熱砂炸彈兵、工程師、飛行飛艇與免維持費「科多獸商隊」（貿易金幣 +20%）。",
+      "description": "獨立中立的熱砂企業商會，全時段穩定且與各勢力預設友好度為 0；坐擁熱砂炸彈兵、工程師、飛行飛艇與免維持費「科多獸商隊」（貿易金幣 +20%）。",
       "recruitIds": ["goblin-sapper", "goblin-engineer", "goblin-zeppelin", "kodo-caravan", "hunter", "rogue", "mage", "warlock"],
       "starterIds": ["goblin-sapper", "goblin-engineer", "hunter"],
       "heroId": "hero-goblin",
@@ -514,7 +514,7 @@
       "camp": "neutral",
       "raceId": "dragonkin",
       "alignment": "neutral",
-      "description": "中立遠古龍裔精銳，天生龍翼無視所有地形消耗（含河流皆僅耗 1）且完全不受日夜影響；單兵戰力遠超凡人，但開局僅 2 支精銳且招募與轉職成本高昂（26～30G）。",
+      "description": "中立遠古龍裔精銳，天生龍翼無視所有地形消耗（含河流與山脈皆僅耗 1）且完全不受日夜影響；單兵戰力遠超凡人，開局與全族相同僅配置 1 名預設領主（其餘龍裔單位須花費 26～30G 招募）。",
       "recruitIds": ["dragonkin-vanguard", "dragonkin-skystalker", "dragonkin-flamecaster"],
       "starterIds": ["dragonkin-vanguard", "dragonkin-flamecaster"],
       "heroId": "hero-dragonkin",

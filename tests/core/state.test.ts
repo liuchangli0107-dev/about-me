@@ -1115,7 +1115,13 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     expect(state21.map.cols).toBe(124);
     expect(state21.map.rows).toBe(82);
     expect(state21.activeSides).toHaveLength(21);
-    expect(state21.units.filter((u) => u.faction !== 'creep')).toHaveLength(21); // 1 hero per race
+    // All 21 races (including dragonkin) start with strictly 1 starting lord and 0 extra starter units
+    expect(state21.units.filter((u) => u.faction !== 'creep')).toHaveLength(21);
+    for (const side of state21.activeSides!) {
+      const sideUnits = state21.units.filter((u) => u.faction === side);
+      expect(sideUnits).toHaveLength(1);
+      expect(sideUnits[0].isStartingLord).toBe(true);
+    }
     expect(state21.units.filter((u) => u.faction === 'creep' && Boolean(u.homeMercCamp))).toHaveLength(12);
 
     // All 21 playable races are uniquely represented
@@ -3700,11 +3706,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       for (const side of state.activeSides!) {
         expect(state.gold[side]).toBe(INITIAL_GOLD);
         const sideUnits = state.units.filter((u) => u.faction === side);
+        // 全 21 種族（含半龍人）開局一律僅配置 1 名預設領主、0 支額外初始精銳，佔 1/6 人口且不佔正式英雄名額
         expect(sideUnits).toHaveLength(1);
         expect(sideUnits[0].isHero).toBe(true);
         expect(sideUnits[0].isStartingLord).toBe(true);
         expect(getStartingLordClassCandidates(FACTION_PRESETS[state.factions[side]])).toContain(sideUnits[0].typeId);
-        // 預設領主計入人口上限（開局 Lv1 領主佔 1 / 6 人口），且不佔正式英雄名額
         expect(getSidePopulationUsed(state, side)).toBe(1);
         expect(getSideHeroCounts(state, side).formalRacialHeroCount).toBe(0);
         expect(getSidePopulationCap(state, side)).toBe(6);
@@ -3720,6 +3726,18 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(rec.state.gold[firstSide]).toBe(
         INITIAL_GOLD - UNIT_TEMPLATES[recruitId].cost,
       );
+
+      // Dragonkin (side3) can recruit its 26G elite with gold on its turn, and its copy matches 1-lord-only opening
+      const dragonkinTurnState: GameState = { ...state, activeFaction: 'side3' };
+      const dkCastle = getRecruitableCastleHexes(dragonkinTurnState, 'side3')[0];
+      const dkRec = recruitUnit(dragonkinTurnState, 'dragonkin-vanguard', dkCastle);
+      expect(dkRec.recruitedUnit?.typeId).toBe('dragonkin-vanguard');
+      expect(dkRec.state.gold.side3).toBe(INITIAL_GOLD - 26);
+      expect(RACES.dragonkin.traitSummary).not.toContain('開局額外配 2 支精銳');
+      expect(FACTION_PRESETS.dragonkin.description).not.toContain('另配置 2 支龍裔精銳');
+      expect(UNIT_TEMPLATES['dragonkin-vanguard'].cost).toBe(26);
+      expect(UNIT_TEMPLATES['dragonkin-skystalker'].cost).toBe(28);
+      expect(UNIT_TEMPLATES['dragonkin-flamecaster'].cost).toBe(30);
     });
 
     it('(b) lets regular units and mercenaries recruited on turn 1 act immediately, while turn >= 2 recruits stay locked', () => {

@@ -1,5 +1,5 @@
 /**
- * Pure TypeScript World of Warcraft Factions & Races Core
+ * Pure TypeScript Fantasy Factions & Races Core
  * Provides Alliance vs Horde camps, 6 playable races, and racial terrain overrides.
  * (Strictly no DOM / window / document / Canvas dependencies)
  */
@@ -268,7 +268,7 @@ function pairKeySorted(a: RaceId, b: RaceId): string {
 }
 
 /**
- * 經典魔獸種族間預設友好度特例表（無方向性對稱）：
+ * 奇幻種族間預設友好度特例表（無方向性對稱）：
  * - 聯盟 ↔ 聯盟：一律介於 50 到 0
  * - 部落 ↔ 部落：一律介於 50 到 0
  * - 聯盟 ↔ 部落：一律介於 0 到 -50 以下（含 -100 不可調和世仇）

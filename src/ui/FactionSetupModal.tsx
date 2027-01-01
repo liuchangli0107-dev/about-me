@@ -343,7 +343,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
       className="ui-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="選擇魔獸戰場地圖、玩家人數、陣營種族與外交友好度設定"
+      aria-label="選擇奇幻戰場地圖、玩家人數、陣營種族與外交友好度設定"
       onClick={onCancel}
     >
       <div
@@ -354,10 +354,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold">
-              ⚔️ 魔獸戰場設定（2～21 人 · 全 21 種族 · 16 張地圖依人數排序 · 外交友好度）
+              ⚔️ 奇幻戰棋開局設定（2～21 人 · 全 21 種族 · 16 張地圖依人數排序 · 外交友好度）
             </h3>
             <p className="text-xs text-slate-400">
-              支援 2～21 位玩家與全 21 種族自由對戰，所有地圖依玩家人數上限（2→4→6→8→12→16→21 人）升冪排序；包含 4／6／8／12 人純獸潮戰場（含 6 人獸潮隘口）與「艾澤拉斯全種族大戰（124×82 · 21 城 · 全傭兵＋全野怪＋五色龍）」。
+              支援 2～21 位玩家與全 21 種族自由對戰，所有地圖依玩家人數上限（2→4→6→8→12→16→21 人）升冪排序；包含 4／6／8／12 人純獸潮戰場（含 6 人獸潮隘口）與「萬界全種族大戰（124×82 · 21 城 · 全傭兵＋全野怪＋五色龍）」。
             </p>
           </div>
           <button
@@ -380,8 +380,8 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
             </div>
             <p className="text-[11px] text-slate-400">
               {maxPlayersForMap < 21
-                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要全 21 種族上場，請點右側「🌍 一鍵 21 全種族」或選擇「艾澤拉斯全種族大戰」`
-                : '「艾澤拉斯全種族大戰」共有 21 座城堡，可選擇 2～21 位玩家讓全 21 種族同場開戰！'}
+                ? `目前地圖共有 ${maxPlayersForMap} 座城堡（上限 ${maxPlayersForMap} 人）；若要全 21 種族上場，請點右側「🌍 一鍵 21 全種族」或選擇「萬界全種族大戰」`
+                : '「萬界全種族大戰」共有 21 座城堡，可選擇 2～21 位玩家讓全 21 種族同場開戰！'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -389,7 +389,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
               type="button"
               onClick={handleLaunchAll21RacesPreset}
               className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow"
-              title="自動切換為 124×82 艾澤拉斯全種族大戰（21 城）並配滿全部 21 個不重複魔獸種族"
+              title="自動切換為 124×82 萬界全種族大戰（21 城）並配滿全部 21 個不重複奇幻種族"
             >
               🌍 一鍵 21 全種族
             </button>
@@ -780,7 +780,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
           <div className="p-6 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-200">
-                🏰 配置 {clampedPlayerCount} 位玩家種族（預設已自動分配不同魔獸種族）
+                🏰 配置 {clampedPlayerCount} 位玩家種族（預設已自動分配不同奇幻種族）
               </div>
               <button
                 type="button"
@@ -844,7 +844,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-400">
-            套用設定將以最新地圖、人數、種族與外交友好度規則重新開局（初始金幣 {INITIAL_GOLD}G；英雄上限依己方城堡數連動）。
+            套用設定將以最新地圖、人數、種族與外交友好度規則重新開局（初始金幣 {INITIAL_GOLD}G；全族開局一律僅 1 名領主，其餘單位須花費金幣招募；英雄上限依己方城堡數連動）。
           </p>
           <div className="flex items-center gap-2">
             <button
