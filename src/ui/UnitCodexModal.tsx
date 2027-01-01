@@ -1232,116 +1232,123 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
       aria-modal="true"
       aria-label="兵種單位與特技說明"
       onClick={onClose}
+      onWheel={(e) => e.stopPropagation()}
     >
       <div
-        className="w-full max-w-4xl ui-modal-card"
+        className="w-full max-w-4xl ui-modal-card flex flex-col max-h-[90dvh] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
-          <div>
-            <h3 className="text-lg font-bold">📖 奇幻種族、英雄、建築與規則圖鑑</h3>
-            <p className="text-xs text-slate-400">
-              收錄聯盟 8／部落 8／中立 5 共 21 大種族（含污水企業哥布林、熱砂企業哥布林、虛空精靈、庫爾提拉斯、贊達拉食人妖、食人魔與半龍人）、城堡 Lv3/5/7 種族技能樹、30 支 Lv2 專精、46 位 Lv99 英雄（42 位種族英雄＋4 位血緣混血英雄）、建築物升級與復活、8 大中立傭兵分支與野怪巢穴生態
+        <div className="px-5 py-3 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-base sm:text-lg font-bold truncate">
+              📖 奇幻種族、英雄、建築與規則圖鑑
+            </h3>
+            <p className="text-[11px] text-slate-400 line-clamp-1 sm:line-clamp-2">
+              收錄全 21 種族、城堡 Lv3/5/7 種族技能樹、30 支 Lv2 專精、46 位 Lv99 英雄（42 位種族英雄＋4 位混血英雄）、建築物升級、8 大傭兵分支與野怪生態
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1"
+            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1 shrink-0"
             aria-label="關閉兵種說明"
           >
             ✕
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="px-6 pt-3 pb-2 bg-slate-900 border-b border-slate-800 flex flex-wrap gap-2 shrink-0">
-          {FACTION_PRESET_IDS.map((id) => {
-            const preset = FACTION_PRESETS[id];
-            const camp = CAMPS[preset.camp];
-            const race = RACES[preset.raceId];
-            const active = activeTab === id;
-            const activeStyle =
-              preset.camp === 'alliance'
-                ? 'bg-sky-600/25 border-sky-400 text-sky-200'
-                : preset.camp === 'horde'
-                  ? 'bg-rose-600/25 border-rose-400 text-rose-200'
-                  : 'bg-emerald-600/25 border-emerald-400 text-emerald-200';
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-                  active
-                    ? activeStyle
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {camp.name}·{race.name}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setActiveTab('hybrids')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-              activeTab === 'hybrids'
-                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            🧬 特殊／混血英雄
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('buildings')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-              activeTab === 'buildings'
-                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            🏰 建築物
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('mercenaries')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-              activeTab === 'mercenaries'
-                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            ⛺ 傭兵營地
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('creeps')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-              activeTab === 'creeps'
-                ? 'bg-purple-500/25 border-purple-400 text-purple-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            🐾 野怪生態
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('rules')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-              activeTab === 'rules'
-                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-            }`}
-          >
-            ✨ 特技與規則
-          </button>
+        {/* Compact Horizontal-Scroll Category & Race Tabs */}
+        <div className="px-5 py-2 bg-slate-900 border-b border-slate-800 space-y-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('hybrids')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'hybrids'
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              🧬 特殊／混血英雄
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('buildings')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'buildings'
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              🏰 建築物
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('mercenaries')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'mercenaries'
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              ⛺ 傭兵營地
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('creeps')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'creeps'
+                  ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              🐾 野怪生態
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('rules')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'rules'
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              ✨ 特技與規則
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {FACTION_PRESET_IDS.map((id) => {
+              const preset = FACTION_PRESETS[id];
+              const camp = CAMPS[preset.camp];
+              const race = RACES[preset.raceId];
+              const active = activeTab === id;
+              const activeStyle =
+                preset.camp === 'alliance'
+                  ? 'bg-sky-600/25 border-sky-400 text-sky-200'
+                  : preset.camp === 'horde'
+                    ? 'bg-rose-600/25 border-rose-400 text-rose-200'
+                    : 'bg-emerald-600/25 border-emerald-400 text-emerald-200';
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? activeStyle
+                      : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {camp.name}·{race.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-6 overflow-y-auto flex-1 min-h-0">
+        <div className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {activeTab === 'rules'
             ? renderRulesTab()
             : activeTab === 'hybrids'
@@ -1356,11 +1363,14 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3 bg-slate-800/60 border-t border-slate-700 flex justify-end shrink-0">
+        <div className="px-5 py-2.5 bg-slate-800/60 border-t border-slate-700 flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[11px] text-slate-400">
+            滾輪／觸控板可上下捲動內容與左右切換種族分頁 · Esc 關閉
+          </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 transition-colors"
+            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 transition-colors shrink-0"
           >
             關閉
           </button>
