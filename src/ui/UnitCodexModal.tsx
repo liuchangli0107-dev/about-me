@@ -8,10 +8,11 @@ import {
 } from '../core/combat';
 import {
   CAMPS,
+  CAMP_IDS,
   FACTION_PRESETS,
-  FACTION_PRESET_IDS,
   RACES,
   getFactionHeroIds,
+  getFactionsByCamp,
   type FactionPresetId,
 } from '../core/factions';
 import {
@@ -1168,7 +1169,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             • <strong>三級建築與收入</strong>：村落（1 格 +2G · 領地 R1）→ {VILLAGE_TO_TOWN_COST}G 升城鎮（1 格 +3G · 領地 R2）→ {TOWN_TO_CASTLE_COST}G 升城堡（Lv1 +6G · 領地 R2；每升 1 級 +2G、附屬 +1 格上限 6 格、領地 +1 最高 R5，最高 Lv{MAX_CASTLE_LEVEL}）；<strong>初始無主村落／城鎮可直接踏入佔領</strong>，敵方建築與無主城堡／傭兵營仍須先攻破 HP（詳見「🏰 建築物」分頁）。
             <br />• <strong>人口規則</strong>：英雄本體與一般兵種共用等級人口（Lv1–3 佔 1、Lv4–6 佔 2、Lv7+ 佔 3）；雷克薩分身動物夥伴與潛行使者維持佔 <strong>0 人口</strong>。
             <br />• <strong>兵種最高 Lv9 與 Lv5 金幣轉職</strong>：每升 1 級全血＋最大生命 +6、傷害 +1；達 Lv5 可花費 20G（半龍人 30G）轉職專精。
-            <br />• <strong>種族與血緣混血英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 8／部落 8／中立 5）皆有專屬種族英雄（每族 2 位，採三軌配額）；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
+            <br />• <strong>種族與血緣混血英雄（Lv99 · 城堡可復活）</strong>：21 大種族（聯盟 7／部落 7／中立 7）皆有專屬種族英雄（每族 2 位，採三軌配額）；4 位混血英雄（雷克薩、迦羅娜、阿拉托爾、麥德安）<strong>僅限血緣種族召喚</strong>。所有陣亡英雄皆可於己方城堡花費金幣滿血復活並保留等級與技能。
           </p>
         </div>
       </div>
@@ -1318,8 +1319,8 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
             </button>
           </div>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {FACTION_PRESET_IDS.map((id) => {
-              const preset = FACTION_PRESETS[id];
+            {CAMP_IDS.flatMap((campId) => getFactionsByCamp(campId)).map((preset) => {
+              const id = preset.id;
               const camp = CAMPS[preset.camp];
               const race = RACES[preset.raceId];
               const active = activeTab === id;

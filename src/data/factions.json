@@ -76,7 +76,7 @@
     "gnome": {
       "id": "gnome",
       "name": "侏儒",
-      "camp": "alliance",
+      "camp": "neutral",
       "traitSummary": "逃脫大師（丘陵消耗 1、村莊防禦 70%、草地閃避 50%）",
       "terrainOverrides": {
         "hills": { "moveCost": 1 },
@@ -183,7 +183,7 @@
     "zandalari-troll": {
       "id": "zandalari-troll",
       "name": "贊達拉食人妖",
-      "camp": "horde",
+      "camp": "neutral",
       "traitSummary": "洛阿庇佑（森林消耗 1 且閃避 65%、城堡與遠古神殿防禦 70%；可招降野怪「森林巨魔狂戰士」）",
       "terrainOverrides": {
         "forest": { "moveCost": 1, "defense": 65 },
@@ -331,10 +331,10 @@
     "gnome": {
       "id": "gnome",
       "name": "諾姆瑞根侏儒",
-      "camp": "alliance",
+      "camp": "neutral",
       "raceId": "gnome",
       "alignment": "neutral",
-      "description": "聯盟秘法工程天才（Gnome），中立全時段穩定，嬌小靈活具高草地與村莊閃避，以法師、術士與盜賊控場。",
+      "description": "中立秘法工程天才（Gnome），全時段穩定且與各勢力預設友好度為 0，嬌小靈活具高草地與村莊閃避，以法師、術士與盜賊控場。",
       "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
       "starterIds": ["warrior", "mage", "warlock"],
       "heroId": "hero-gnome",
@@ -451,10 +451,10 @@
     "zandalari-troll": {
       "id": "zandalari-troll",
       "name": "贊達拉帝國食人妖",
-      "camp": "horde",
+      "camp": "neutral",
       "raceId": "zandalari-troll",
       "alignment": "lawful",
-      "description": "部落黃金帝國盟友（對應聯盟庫爾提拉斯），守序白天 +25%，坐擁聖騎士、德魯伊與薩滿豪華陣容，且可招降野怪「森林巨魔狂戰士」。",
+      "description": "中立黃金帝國，守序白天 +25% 且與各勢力預設友好度為 0，坐擁聖騎士、德魯伊與薩滿豪華陣容，且可招降野怪「森林巨魔狂戰士」。",
       "recruitIds": ["warrior", "paladin", "hunter", "priest", "shaman", "mage", "druid"],
       "starterIds": ["paladin", "shaman", "druid"],
       "heroId": "hero-zandalari-troll",

@@ -567,7 +567,7 @@ describe('Scoring AI decision making', () => {
       const afterTrade = stepAiUnit(tradeState, 'e-caravan');
       expect(afterTrade.state.gold.enemy).toBeGreaterThan(30);
 
-      // 2. Diplomacy: friendly gnome AI recruits an envoy and signs non-aggression treaty with dwarf (+50 friendliness)
+      // 2. Diplomacy: friendly human AI recruits an envoy and signs non-aggression treaty with dwarf (+50 friendliness)
       const dipMap = createMapFromAscii([
         'CGGGC',
         'GGGGG',
@@ -577,11 +577,11 @@ describe('Scoring AI decision making', () => {
         aiDifficulty: diff,
         turn: 1,
         activeFaction: 'enemy',
-        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dwarf', enemy: 'gnome' },
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'dwarf', enemy: 'human' },
         castleOwners: { '0,0': 'enemy', '4,0': 'player' },
         gold: createGoldMap({ enemy: 80, player: 80 }),
         units: [
-          createGameUnit('e-lord', 'warrior', 'enemy', { col: 0, row: 1 }, { race: 'gnome' }),
+          createGameUnit('e-lord', 'warrior', 'enemy', { col: 0, row: 1 }, { race: 'human' }),
           createGameUnit('p-lord', 'warrior', 'player', { col: 4, row: 1 }, { race: 'dwarf' }),
         ],
       });

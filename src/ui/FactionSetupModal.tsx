@@ -285,7 +285,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
               <div key={campId} className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className={`text-[11px] font-bold ${campHeaderColor}`}>
-                    {CAMP_BADGE[campId]}（{camp.englishName}）
+                    {CAMP_BADGE[campId]}（{camp.englishName} · {presets.length} 族）
                   </span>
                   <span className="text-[10px] text-slate-500">{camp.motto}</span>
                 </div>
@@ -354,7 +354,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold">
-              ⚔️ 奇幻戰棋開局設定（2～21 人 · 全 21 種族 · 16 張地圖依人數排序 · 外交友好度）
+              ⚔️ 奇幻戰棋開局設定（2～21 人 · 聯盟 7／部落 7／中立 7 · 16 張地圖依人數排序 · 外交友好度）
             </h3>
             <p className="text-xs text-slate-400">
               支援 2～21 位玩家與全 21 種族自由對戰，所有地圖依玩家人數上限（2→4→6→8→12→16→21 人）升冪排序；包含 4／6／8／12 人純獸潮戰場（含 6 人獸潮隘口）與「萬界全種族大戰（124×82 · 21 城 · 全傭兵＋全野怪＋五色龍）」。
@@ -819,7 +819,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       {CAMP_IDS.map((campId) => (
                         <optgroup
                           key={campId}
-                          label={`${CAMP_BADGE[campId]} ${CAMPS[campId].name}`}
+                          label={`${CAMP_BADGE[campId]} ${CAMPS[campId].name}（${getFactionsByCamp(campId).length} 族）`}
                         >
                           {getFactionsByCamp(campId).map((p) => (
                             <option key={p.id} value={p.id}>

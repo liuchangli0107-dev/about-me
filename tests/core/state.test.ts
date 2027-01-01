@@ -316,7 +316,6 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'dwarf',
       'draenei',
       'worgen',
-      'gnome',
       'void-elf',
       'kul-tiran',
     ]);
@@ -328,7 +327,6 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'troll',
       'nightborne',
       'bilgewater-goblin',
-      'zandalari-troll',
     ]);
     expect(getFactionsByCamp('neutral').map((f) => f.id)).toEqual([
       'pandaren',
@@ -336,9 +334,33 @@ describe('Initial 1v1 skirmish setup (WoW Alliance vs Horde)', () => {
       'earthen',
       'ogre',
       'dragonkin',
+      'gnome',
+      'zandalari-troll',
     ]);
-    // Alliance & Horde race counts are strictly balanced (8 vs 8)
-    expect(getFactionsByCamp('alliance')).toHaveLength(getFactionsByCamp('horde').length);
+    // Alliance, Horde, and Neutral race counts are strictly balanced (7 / 7 / 7)
+    expect(getFactionsByCamp('alliance')).toHaveLength(7);
+    expect(getFactionsByCamp('horde')).toHaveLength(7);
+    expect(getFactionsByCamp('neutral')).toHaveLength(7);
+    expect(RACES.gnome.camp).toBe('neutral');
+    expect(FACTION_PRESETS.gnome.camp).toBe('neutral');
+    expect(RACES['zandalari-troll'].camp).toBe('neutral');
+    expect(FACTION_PRESETS['zandalari-troll'].camp).toBe('neutral');
+    expect(RACES.pandaren.camp).toBe('neutral');
+    expect(getDefaultRacialFriendliness('gnome', 'dwarf')).toBe(0);
+    expect(getDefaultRacialFriendliness('zandalari-troll', 'troll')).toBe(0);
+    expect(getDefaultRacialFriendliness('gnome', 'zandalari-troll')).toBe(0);
+
+    // Gnome & Zandalari Troll start with strictly 1 starting lord each and 0 extra units
+    const neutralMatch = createInitialSkirmishState(108, undefined, {
+      player: 'gnome',
+      enemy: 'zandalari-troll',
+    });
+    const gnomeUnits = neutralMatch.units.filter((u) => u.faction === 'player');
+    const zandalariUnits = neutralMatch.units.filter((u) => u.faction === 'enemy');
+    expect(gnomeUnits).toHaveLength(1);
+    expect(zandalariUnits).toHaveLength(1);
+    expect(gnomeUnits[0].isHero && gnomeUnits[0].isStartingLord && gnomeUnits[0].race === 'gnome').toBe(true);
+    expect(zandalariUnits[0].isHero && zandalariUnits[0].isStartingLord && zandalariUnits[0].race === 'zandalari-troll').toBe(true);
 
     const state = createInitialSkirmishState(99, undefined, {
       player: 'night-elf',
@@ -748,7 +770,7 @@ describe('Undo history stack', () => {
 });
 
 describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abilities', () => {
-  it('defines 21 WoW races (Alliance 8, Horde 8, Neutral 5) covering all classes and Lv2 specializations', () => {
+  it('defines 21 WoW races (Alliance 7, Horde 7, Neutral 7) covering all classes and Lv2 specializations', () => {
     const allRecruitableClasses = new Set<string>();
     const allLv2Specs = new Set<string>();
 
@@ -6953,6 +6975,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         activeFaction: 'enemy',
         activeSides: ['player', 'enemy', 'side3'],
         factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc', side3: 'human' },
+        racialHatred: { 'gnome->orc': -50, 'orc->gnome': -50 },
         gold: createGoldMap({ player: 10, enemy: 10, side3: 10 }),
         researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
         treaties: [{ sideA: 'player', sideB: 'side3', type: 'non-aggression', signedTurn: 1 }],
@@ -7356,6 +7379,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         map,
         activeFaction: 'enemy',
         factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc' },
+        racialHatred: { 'gnome->orc': -50, 'orc->gnome': -50 },
         gold: createGoldMap({ player: 0, enemy: 10 }),
         researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
         units: [gob, ...foes],
@@ -7527,6 +7551,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         map: killMap,
         activeFaction: 'enemy',
         factions: { ...DEFAULT_FACTION_MATCHUP, player: 'gnome', enemy: 'orc' },
+        racialHatred: { 'gnome->orc': -50, 'orc->gnome': -50 },
         gold: createGoldMap({ player: 0, enemy: 10 }),
         researchedRacialTechs: { player: ['goblin-t1', 'goblin-t2', 'goblin-t3'] },
         units: [gob, killerOrc, summonPet],
