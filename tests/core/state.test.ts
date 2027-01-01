@@ -99,8 +99,10 @@ import {
   UNIT_TEMPLATES,
   VILLAGE_HEAL_AMOUNT,
   VILLAGE_TO_TOWN_COST,
+  WILD_FAMILY_ALLOWED_TEMPLATES,
   WILD_FAMILY_DEFS,
   WILD_FAMILY_POOL_DEFS,
+  WILD_FAMILY_TERRITORY_TERRAIN,
   WILD_GLOBAL_MAX_CAP,
   WILD_NEST_CLEAR_BOUNTY,
   WILD_NEST_EARLY_GUARD_TURNS,
@@ -132,7 +134,10 @@ import {
   getNestPactCost,
   getNestTerritory,
   getNestWildFamilyId,
+  getRaceTerritoryTerrain,
   hasNestKinPact,
+  isTemplateAllowedForWildFamily,
+  sanitizeWildNestGuardians,
   isMajorRaidEligibleMap,
   isMiniRaidEligibleMap,
   signNestKinPact,
@@ -7536,6 +7541,204 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(seenFamilies.has('centaur')).toBe(true);
       expect(seenFamilies.has('quilboar')).toBe(true);
       expect(seenFamilies.has('furbolg')).toBe(true);
+    });
+
+    it('strictly locks wild nest & lair guardians/spawns to same-family whitelists (murloc nests never spawn gnoll-warlord or Hogger)', () => {
+      // 1. All 10 families have explicit whitelists; only gnoll permits gnoll-warlord / hero-creep-chieftain
+      for (const famId of ALL_WILD_FAMILY_IDS) {
+        const wl = WILD_FAMILY_ALLOWED_TEMPLATES[famId];
+        expect(wl.length).toBeGreaterThanOrEqual(2);
+        if (famId === 'gnoll') {
+          expect(wl).toContain('gnoll-warlord');
+          expect(wl).toContain(CREEP_HERO_TEMPLATE_ID);
+        } else {
+          expect(wl).not.toContain('gnoll-warlord');
+          expect(wl).not.toContain(CREEP_HERO_TEMPLATE_ID);
+        }
+      }
+      expect(isTemplateAllowedForWildFamily('murloc', 'murloc-oracle')).toBe(true);
+      expect(isTemplateAllowedForWildFamily('murloc', 'gnoll-warlord')).toBe(false);
+      expect(isTemplateAllowedForWildFamily('murloc', CREEP_HERO_TEMPLATE_ID)).toBe(false);
+
+      // 2. Opening wild nests on 12p Beast Tide strictly match their family whitelist
+      const st12 = createInitialSkirmishState(20261231, 'beast-tide-pass-12p', undefined, 12);
+      for (const nest of (st12.nests ?? []).filter((n) => n.nestKind === 'wild' && n.alive)) {
+        const famId = getNestWildFamilyId(nest);
+        const guard = st12.units.find((u) => u.id === nest.guardianUnitId);
+        expect(guard).toBeDefined();
+        expect(isTemplateAllowedForWildFamily(famId, guard!.typeId)).toBe(true);
+      }
+
+      // 3. Legacy murloc lair spawner at radius 3 -> 4 never spawns Hogger (hero-creep-chieftain) or gnoll-warlord
+      const lairMap = createMapFromAscii([
+        'GGGGGGG',
+        'GGGLGGG',
+        'GGGGGGG',
+      ]);
+      const pHero = createGameUnit('p1', 'warrior', 'player', { col: 0, row: 0 });
+      const eHero = createGameUnit('e1', 'warrior', 'enemy', { col: 6, row: 2 });
+      for (let seed = 1; seed <= 25; seed++) {
+        const lairState = makeTestState({
+          map: lairMap,
+          turn: 5,
+          rngSeed: seed,
+          lairTerritories: { '3,1': 3 },
+          lairSpecies: { '3,1': 'murloc' },
+          units: [pHero, eHero],
+        });
+        const after = runCreepPhase(lairState);
+        const spawned = after.units.filter((u) => u.faction === 'creep');
+        expect(spawned.length).toBeGreaterThanOrEqual(1);
+        for (const c of spawned) {
+          expect(c.typeId).not.toBe('gnoll-warlord');
+          expect(c.typeId).not.toBe(CREEP_HERO_TEMPLATE_ID);
+          expect(isTemplateAllowedForWildFamily('murloc', c.typeId)).toBe(true);
+        }
+      }
+
+      // 4. sanitizeWildNestGuardians repairs corrupted cross-family guardian (murloc nest with gnoll-warlord) while keeping wave leaders intact
+      const murlocNest: WildNest = {
+        id: 'nest-murloc-corrupt',
+        family: 'murloc',
+        poolFamily: 'murloc',
+        center: { col: 3, row: 1 },
+        level: 1,
+        guardianUnitId: 'bad-guard',
+        nextUpgradeTurn: 8,
+        nextSpawnTurn: 5,
+        alive: true,
+        nestKind: 'wild',
+      };
+      const badGuard = createGameUnit('bad-guard', 'gnoll-warlord', 'creep', { col: 3, row: 1 }, {
+        race: 'creep',
+        nestId: murlocNest.id,
+        wildRole: 'guardian',
+        isElite: true,
+      });
+      const waveLeader = createGameUnit('wl-keep', 'rare-elite', 'creep', { col: 4, row: 1 }, {
+        race: 'creep',
+        nestId: murlocNest.id,
+        wildRole: 'wandering',
+        isElite: true,
+        eliteTier: 'rare-elite',
+        isWaveLeader: true,
+      });
+      const repaired = sanitizeWildNestGuardians(
+        makeTestState({
+          map: lairMap,
+          nests: [murlocNest],
+          units: [pHero, eHero, badGuard, waveLeader],
+        }),
+      );
+      const fixedGuard = repaired.units.find((u) => u.id === 'bad-guard')!;
+      expect(fixedGuard.typeId).toBe('murloc-oracle');
+      expect(isTemplateAllowedForWildFamily('murloc', fixedGuard.typeId)).toBe(true);
+      expect(repaired.units.find((u) => u.id === 'wl-keep')?.typeId).toBe('rare-elite');
+    });
+
+    it('progressively expands racial territory terrain around castles on upgrade and wild nests on level-up without blocking passable paths', () => {
+      // 1. Opening skirmish applies racial biomes around starting keeps and tracks territoryRings
+      const openSt = createInitialSkirmishState(
+        20261231,
+        'twin-castles',
+        { player: 'night-elf', enemy: 'undead' },
+        2,
+      );
+      const pKeep = openSt.startingKeepCoords!.player!;
+      const eKeep = openSt.startingKeepCoords!.enemy!;
+      expect(openSt.territoryRings?.[hexKey(pKeep)]).toBe(getBuildingTerritoryRadius('castle', 1));
+      expect(openSt.territoryRings?.[hexKey(eKeep)]).toBe(getBuildingTerritoryRadius('castle', 1));
+      expect(getRaceTerritoryTerrain('night-elf')).toBe('forest');
+      expect(getRaceTerritoryTerrain('undead')).toBe('snow');
+
+      // 2. Castle Lv1 -> Lv2 -> Lv3 progressively expands forest terrain radius (2 -> 3 -> 4) while preserving river/bridge/mountain
+      const upgradeMap = createMapFromAscii([
+        'GGGGGGGGGGG',
+        'GGGGGRGGGGG',
+        'GGGGGBGGGGG',
+        'GGGGGXGGGGG',
+        'GGGGGCGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+        'GGGGGGGGGGG',
+      ]);
+      const keepCoord = { col: 5, row: 4 };
+      const pUnit = createGameUnit('p-lord', 'warrior', 'player', keepCoord, { race: 'night-elf' });
+      const eUnit = createGameUnit('e-lord', 'warrior', 'enemy', { col: 0, row: 0 }, { race: 'orc' });
+      let st = makeTestState({
+        map: upgradeMap,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'night-elf', enemy: 'orc' },
+        castleOwners: { [hexKey(keepCoord)]: 'player' },
+        castleLevels: { [hexKey(keepCoord)]: 1 },
+        territoryRings: { [hexKey(keepCoord)]: 2 },
+        gold: createGoldMap({ player: 500, enemy: 100 }),
+        units: [pUnit, eUnit],
+      });
+
+      const lv2 = upgradeBuilding(st, keepCoord);
+      expect(lv2.upgraded).toBe(true);
+      expect(lv2.state.territoryRings?.[hexKey(keepCoord)]).toBe(3);
+      // Tile at distance 3 south (5, 7) becomes forest; tile at distance 4 (5, 8) stays grassland
+      expect(getTerrainAt(lv2.state.map, { col: 5, row: 7 })?.id).toBe('forest');
+      expect(getTerrainAt(lv2.state.map, { col: 5, row: 8 })?.id).toBe('grassland');
+      // River (5,1), Bridge (5,2), Mountain (5,3) are strictly untouched!
+      expect(getTerrainAt(lv2.state.map, { col: 5, row: 1 })?.id).toBe('river');
+      expect(getTerrainAt(lv2.state.map, { col: 5, row: 2 })?.id).toBe('bridge');
+      expect(getTerrainAt(lv2.state.map, { col: 5, row: 3 })?.id).toBe('mountain');
+
+      st = lv2.state;
+      const lv3 = upgradeBuilding(st, keepCoord);
+      expect(lv3.upgraded).toBe(true);
+      expect(lv3.state.territoryRings?.[hexKey(keepCoord)]).toBe(4);
+      // Tile at distance 4 (5, 8) now expands into forest; river/bridge/mountain still intact
+      expect(getTerrainAt(lv3.state.map, { col: 5, row: 8 })?.id).toBe('forest');
+      expect(getTerrainAt(lv3.state.map, { col: 5, row: 2 })?.id).toBe('bridge');
+      expect(getTerrainAt(lv3.state.map, { col: 5, row: 2 })?.moveCost).toBeLessThan(99);
+
+      // 3. Wild nest Lv1 -> Lv2 expands nest biome terrain (troll -> forest) and updates territoryRings
+      const nestMap = createMapFromAscii([
+        'GGGGGGGGG',
+        'GGGGGGGGG',
+        'GGGGGGGGG',
+        'GGGGGGGGG',
+        'GGGGGGGGG',
+      ]);
+      const trollNest: WildNest = {
+        id: 'nest-troll-grow',
+        family: 'troll',
+        poolFamily: 'troll',
+        center: { col: 4, row: 2 },
+        level: 1,
+        guardianUnitId: 'g-troll',
+        nextUpgradeTurn: 8,
+        nextSpawnTurn: 99,
+        alive: true,
+        nestKind: 'wild',
+      };
+      const trollGuard = createGameUnit('g-troll', 'forest-troll-warlord', 'creep', { col: 4, row: 2 }, {
+        race: 'creep',
+        nestId: trollNest.id,
+        wildRole: 'guardian',
+        isElite: true,
+      });
+      const beforeNestUpgrade = makeTestState({
+        map: nestMap,
+        turn: 8,
+        nests: [trollNest],
+        territoryRings: { [trollNest.id]: 1 },
+        units: [
+          createGameUnit('p-far', 'warrior', 'player', { col: 0, row: 0 }),
+          createGameUnit('e-far', 'warrior', 'enemy', { col: 8, row: 4 }),
+          trollGuard,
+        ],
+      });
+      const afterNestUpgrade = runCreepPhase(beforeNestUpgrade);
+      expect(afterNestUpgrade.territoryRings?.[trollNest.id]).toBe(2);
+      expect(getTerrainAt(afterNestUpgrade.map, { col: 4, row: 0 })?.id).toBe(
+        WILD_FAMILY_TERRITORY_TERRAIN.troll,
+      );
+      expect(getTerrainAt(afterNestUpgrade.map, { col: 4, row: 0 })?.moveCost).toBeLessThan(99);
     });
   });
 });

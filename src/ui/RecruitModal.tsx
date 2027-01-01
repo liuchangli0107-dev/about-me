@@ -123,10 +123,14 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="城堡召喚單位"
+      onClick={onCancel}
     >
-      <div className="w-full max-w-lg ui-modal-card overflow-hidden">
+      <div
+        className="w-full max-w-lg ui-modal-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
+        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold flex flex-wrap items-center gap-2">
               <span>🏰 {FACTION_LABELS[faction]}·{preset.name} 召喚單位</span>
@@ -179,13 +183,15 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1"
+            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1 shrink-0"
             aria-label="關閉召喚視窗"
           >
             ✕
           </button>
         </div>
 
+        {/* Scrollable Content Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Castle Upgrade (Lv1..Lv7, expands annexes up to 6 + territory radius) */}
         {onUpgradeCastle && (
           <div className="px-6 pt-4">
@@ -327,7 +333,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
         )}
 
         {/* Faction Unit cards (Fallen Hero Revival + Hero featured first + standard classes + envoy + bloodline hybrid heroes) */}
-        <div className="p-6 space-y-3 max-h-[65vh] overflow-y-auto">
+        <div className="p-6 space-y-3">
           {onReviveHero && fallenHeroes.length > 0 && (
             <div className="pb-3 mb-2 border-b border-fuchsia-500/35 space-y-2">
               <div className="text-xs font-bold text-fuchsia-300">
@@ -645,8 +651,9 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
             </div>
           )}
         </div>
+        </div>
 
-        <div className="px-6 py-3 bg-slate-800/60 border-t border-slate-700 flex justify-end">
+        <div className="px-6 py-3 bg-slate-800/60 border-t border-slate-700 flex justify-end shrink-0">
           <button
             type="button"
             onClick={onCancel}

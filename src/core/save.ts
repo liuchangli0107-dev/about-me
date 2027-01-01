@@ -15,6 +15,7 @@ import {
   INITIAL_GOLD,
   getActiveSides,
   getSideLabel,
+  sanitizeWildNestGuardians,
   type AiDifficulty,
   type FallenUnitRecord,
   type GameState,
@@ -479,6 +480,9 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       ? { lairTerritories: normalizeRecord<number>(state.lairTerritories) }
       : {}),
     nests: Array.isArray(state.nests) ? state.nests : [],
+    ...(state.territoryRings !== undefined
+      ? { territoryRings: normalizeRecord<number>(state.territoryRings) }
+      : {}),
     townCores: isRecord(state.townCores)
       ? (normalizeRecord<number>(state.townCores) as Readonly<Partial<Record<PlayableFactionId, number>>>)
       : {},
@@ -547,10 +551,12 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       : {}),
   };
 
+  const sanitizedState = sanitizeWildNestGuardians(validatedState);
+
   const label =
     typeof parsed.label === 'string' && parsed.label.trim()
       ? parsed.label.trim()
-      : createSavePayload(validatedState, sideControl, undefined, savedAt).label;
+      : createSavePayload(sanitizedState, sideControl, undefined, savedAt).label;
 
   return {
     ok: true,
@@ -560,8 +566,8 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
       label,
       vsAi: sideControl.enemy === 'ai',
       sideControl,
-      summary: buildSaveSummary(validatedState, sideControl),
-      state: validatedState,
+      summary: buildSaveSummary(sanitizedState, sideControl),
+      state: sanitizedState,
     },
   };
 }

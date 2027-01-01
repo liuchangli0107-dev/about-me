@@ -137,10 +137,14 @@ const CombatModal: React.FC<CombatModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="戰鬥預測視窗"
+      onClick={onCancel}
     >
-      <div className="w-full max-w-xl ui-modal-card overflow-hidden">
+      <div
+        className="w-full max-w-xl ui-modal-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
+        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold">戰鬥預測</h3>
             <p className="text-xs text-slate-400">
@@ -149,14 +153,17 @@ const CombatModal: React.FC<CombatModalProps> = ({
             </p>
           </div>
           <button
+            type="button"
             onClick={onCancel}
-            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1"
+            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1 shrink-0"
             aria-label="關閉戰鬥預測"
           >
             ✕
           </button>
         </div>
 
+        {/* Scrollable Content Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Weapon selector */}
         <div className="px-6 pt-4">
           <div className="text-xs text-slate-400 mb-2">選擇攻擊武器：</div>
@@ -352,9 +359,10 @@ const CombatModal: React.FC<CombatModalProps> = ({
             )}
           </div>
         </div>
+        </div>
 
         {/* Footer actions */}
-        <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex justify-end gap-3">
+        <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex justify-end gap-3 shrink-0">
           <button
             type="button"
             onClick={onCancel}

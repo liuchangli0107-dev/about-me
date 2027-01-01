@@ -54,7 +54,6 @@ import {
   TOWN_TO_CASTLE_COST,
   UNIT_TEMPLATES,
   VILLAGE_TO_TOWN_COST,
-  WILD_FAMILY_DEFS,
   WILD_NEST_CLEAR_BOUNTY,
   WILD_NEST_PATROL_CAPS,
   WILD_NEST_WANDERING_CAP_PER_NEST,
@@ -63,6 +62,8 @@ import {
   getBuildingHp,
   getBuildingMaxHpAt,
   getBuildingRegenAt,
+  getNestWildFamilyId,
+  getWildFamilyDef,
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
   getCastleGoldIncome,
@@ -292,7 +293,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
         aria-label="單位詳細訊息"
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
-        className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+        className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[min(72%,calc(100dvh-5rem))] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">
@@ -976,7 +977,8 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
     return null;
   }
 
-  const wildNestFam = wildNest ? WILD_FAMILY_DEFS[wildNest.family] : null;
+  const wildNestFamilyId = wildNest ? getNestWildFamilyId(wildNest) : null;
+  const wildNestFam = wildNestFamilyId ? getWildFamilyDef(wildNestFamilyId) : null;
   const raidFlight =
     wildNest?.nestKind === 'raid' && wildNest.dragonColor
       ? DRAGON_FLIGHT_DEFS[wildNest.dragonColor]
@@ -984,7 +986,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   const icon = wildNest
     ? raidFlight
       ? raidFlight.icon
-      : wildNest.family === 'frost-wolf'
+      : wildNestFamilyId === 'frost-wolf'
         ? '❄️'
         : (wildNestFam?.icon ?? '🐾')
     : (BUILDING_ICONS[terrain.id] ?? '🏗️');
@@ -1109,7 +1111,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
       aria-label="建築詳細訊息"
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
+      className={`absolute bottom-3 left-3 z-20 w-[min(26rem,calc(100%-1.5rem))] max-h-[min(72%,calc(100dvh-5rem))] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md ring-1 ring-white/5 border ${borderTone} shadow-2xl p-3.5 text-xs text-slate-100`}
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-700/80">
@@ -1132,7 +1134,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   ? wildNest.raidTier === 'major'
                     ? '🐉 大型奧妮克希亞副本'
                     : `${raidFlight?.icon ?? '🐉'} 迷你五色龍巢 · ${raidFlight?.name ?? ''}`
-                  : `${wildNest.family === 'frost-wolf' ? '❄️' : wildNestFam.icon} 動態野怪巢穴 · Lv${wildNest.level}`}
+                  : `${wildNestFamilyId === 'frost-wolf' ? '❄️' : wildNestFam.icon} 動態野怪巢穴 · Lv${wildNest.level}`}
               </span>
             ) : terrain.id === 'lair' ? (
               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
@@ -1369,7 +1371,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
         {wildNest && wildNest.nestKind !== 'raid' && wildNestFam && (() => {
           const hasGuardian = Boolean(
             wildNest.guardianUnitId &&
-              state.units.some((u) => u.id === wildNest.guardianUnitId && u.hp > 0),
+              state.units.some(
+                (u) => u.id === wildNest.guardianUnitId && u.hp > 0 && !u.isWaveLeader,
+              ),
           );
           const territoryTiles = getNestTerritory(state, wildNest).length;
           const patrolCount = state.units.filter(
@@ -1388,7 +1392,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
             <div className="px-2.5 py-2 rounded-lg bg-amber-950/45 border border-amber-400/45 text-[11px] text-amber-100 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <span className="font-bold">
-                  {wildNest.family === 'frost-wolf' ? '❄️' : wildNestFam.icon}{' '}
+                  {wildNestFamilyId === 'frost-wolf' ? '❄️' : wildNestFam.icon}{' '}
                   {wildNestFam.name}（Lv{wildNest.level} · 領土半徑 R{wildNest.level} / {territoryTiles} 格）
                 </span>
                 <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${hasGuardian ? 'bg-rose-500/20 text-rose-200' : 'bg-emerald-500/20 text-emerald-200'}`}>
@@ -1411,7 +1415,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               <div className="text-[10px] text-slate-300">
                 🔍 存活巢穴核心 1 格內可揭露潛行使者；{wildNestFam.isDetectorElite ? `首領「${wildNestFam.eliteTitle}」具 2 格偵查反潛行。` : '本族首領無偵查反潛行能力。'}
               </div>
-              {(wildNest.family === 'troll' || wildNest.family === 'ogre') && (() => {
+              {(wildNestFamilyId === 'troll' || wildNestFamilyId === 'ogre') && (() => {
                 const aff = getNestKinAffinity(state, activeFaction, wildNest.id);
                 const pacted = hasNestKinPact(state, wildNest.id, activeFaction);
                 const pCost = getNestPactCost(aff);

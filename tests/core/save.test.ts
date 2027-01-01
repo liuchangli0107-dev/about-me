@@ -348,6 +348,41 @@ describe('Save/Load serialization and validation', () => {
           Boolean(u.eliteTier),
       );
       expect(openingRares).toHaveLength(2);
+
+      // territoryRings are preserved across save/load round-trip
+      expect(parsed.payload.state.territoryRings).toEqual(base.territoryRings);
+      expect(Object.keys(parsed.payload.state.territoryRings ?? {}).length).toBeGreaterThan(0);
+    }
+
+    // Legacy save with corrupted cross-family guardian (murloc nest guarded by gnoll-warlord) is auto-repaired on load
+    const baseRaw = JSON.parse(serializeGameSave(base, true));
+    const murlocNest = {
+      id: 'nest-murloc-legacy',
+      family: 'murloc',
+      poolFamily: 'murloc',
+      center: { col: 10, row: 10 },
+      level: 1,
+      guardianUnitId: 'legacy-bad-guard',
+      nextUpgradeTurn: 8,
+      nextSpawnTurn: 5,
+      alive: true,
+      nestKind: 'wild',
+    };
+    const badGuard = createGameUnit('legacy-bad-guard', 'gnoll-warlord', 'creep', { col: 10, row: 10 }, {
+      race: 'creep',
+      nestId: 'nest-murloc-legacy',
+      wildRole: 'guardian',
+      isElite: true,
+    });
+    baseRaw.state.nests = [...(baseRaw.state.nests ?? []), murlocNest];
+    baseRaw.state.units = [...baseRaw.state.units, badGuard];
+    delete baseRaw.state.territoryRings;
+    const repaired = parseGameSave(JSON.stringify(baseRaw));
+    expect(repaired.ok).toBe(true);
+    if (repaired.ok) {
+      const fixed = repaired.payload.state.units.find((u) => u.id === 'legacy-bad-guard')!;
+      expect(fixed.typeId).toBe('murloc-oracle');
+      expect(repaired.payload.state.territoryRings).toBeUndefined();
     }
   });
 });

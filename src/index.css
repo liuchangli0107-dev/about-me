@@ -54,11 +54,11 @@ body {
 
 @layer components {
   .ui-modal-backdrop {
-    @apply fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4;
+    @apply fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-3 sm:p-5 overflow-hidden;
   }
 
   .ui-modal-card {
-    @apply rounded-2xl bg-slate-900/95 border border-slate-700/85 ring-1 ring-white/5 shadow-2xl text-slate-100;
+    @apply max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden rounded-2xl bg-slate-900/95 border border-slate-700/85 ring-1 ring-white/5 shadow-2xl text-slate-100;
   }
 
   .ui-hud-panel {

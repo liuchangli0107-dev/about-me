@@ -3413,7 +3413,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             </div>
 
             {showGameMenu && (
-              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto ui-modal-card p-3 space-y-3 text-xs backdrop-blur-md">
+              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto ui-hud-panel rounded-2xl p-3 space-y-3 text-xs">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <span className="font-extrabold text-slate-100">⚔️ 遊戲選單與設定</span>
                   <button

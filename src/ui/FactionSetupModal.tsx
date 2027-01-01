@@ -343,10 +343,14 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="選擇魔獸陣營、玩家人數與種族仇恨設定"
+      onClick={onCancel}
     >
-      <div className="w-full max-w-6xl max-h-[90vh] overflow-y-auto ui-modal-card">
+      <div
+        className="w-full max-w-6xl ui-modal-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between">
+        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
             <h3 className="text-lg font-bold">
               ⚔️ 魔獸戰場設定（2～21 人 · 全 21 種族 · 聯盟 8 vs 部落 8 · 外交友好度）
@@ -358,13 +362,15 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1"
+            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1 shrink-0"
             aria-label="關閉陣營設定"
           >
             ✕
           </button>
         </div>
 
+        {/* Scrollable Content Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Player Count Selector (2..maxPlayersForMap) */}
         <div className="px-6 pt-4 pb-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -832,9 +838,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
             </div>
           </div>
         )}
+        </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-800/60 border-t border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-400">
             套用設定將以最新地圖、人數、種族與仇恨外交規則重新開局（初始金幣 20G）。
           </p>

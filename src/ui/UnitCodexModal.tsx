@@ -1231,8 +1231,12 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="兵種單位與特技說明"
+      onClick={onClose}
     >
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col ui-modal-card overflow-hidden">
+      <div
+        className="w-full max-w-4xl ui-modal-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="px-6 py-4 bg-slate-800/85 border-b border-slate-700 flex items-center justify-between shrink-0">
           <div>
@@ -1337,7 +1341,7 @@ const UnitCodexModal: React.FC<UnitCodexModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-6 overflow-y-auto flex-1">
+        <div className="p-6 overflow-y-auto flex-1 min-h-0">
           {activeTab === 'rules'
             ? renderRulesTab()
             : activeTab === 'hybrids'
