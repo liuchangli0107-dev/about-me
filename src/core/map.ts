@@ -151,6 +151,7 @@ export type MapPresetId =
   | 'forest-ambush'
   | 'twin-castles'
   | 'beast-tide-pass'
+  | 'beast-tide-pass-6p'
   | 'beast-tide-pass-8p'
   | 'beast-tide-pass-12p'
   | 'northrend-tundra'
@@ -1377,6 +1378,120 @@ function buildBeastTidePass(): BuiltPreset {
   };
 }
 
+function buildBeastTidePass6p(): BuiltPreset {
+  const cols = 68;
+  const rows = 50;
+  const grid = createBaseGrid(cols, rows, 'G');
+  const placed: PlacedBuilding[] = [];
+
+  // 中環天然河道與隘口石橋（環繞內環六角 6 城與外環獸潮荒原）
+  for (let r = 7; r <= 42; r++) {
+    const isBridge = r === 13 || r === 24 || r === 36;
+    grid[r][10] = isBridge ? 'B' : 'R';
+    grid[r][57] = isBridge ? 'B' : 'R';
+  }
+  for (let c = 10; c <= 57; c++) {
+    const isBridge = c === 22 || c === 34 || c === 45;
+    if (grid[7][c] !== 'B') grid[7][c] = isBridge ? 'B' : 'R';
+    if (grid[42][c] !== 'B') grid[42][c] = isBridge ? 'B' : 'R';
+  }
+
+  scatterNaturalTerrain(grid, { forestThreshold: 4, hillsThreshold: 8, seedOffset: 81 });
+
+  // 內環 6 座六角對稱主堡（兩兩間距 >= 13，周邊距 <= 2 全為平地確保 Lv1..Lv5 附屬零卡河卡山）
+  const nw = placeCastleOnGrid(grid, placed, 22, 13, 'G');
+  const ne = placeCastleOnGrid(grid, placed, 45, 13, 'G');
+  const w = placeCastleOnGrid(grid, placed, 15, 24, 'G');
+  const e = placeCastleOnGrid(grid, placed, 52, 24, 'G');
+  const sw = placeCastleOnGrid(grid, placed, 22, 36, 'G');
+  const se = placeCastleOnGrid(grid, placed, 45, 36, 'G');
+
+  const castleAnchors = [nw[0], ne[0], w[0], e[0], sw[0], se[0]];
+  for (const anchor of castleAnchors) {
+    for (let r = Math.max(0, anchor.row - 2); r <= Math.min(rows - 1, anchor.row + 3); r++) {
+      for (let c = Math.max(0, anchor.col - 2); c <= Math.min(cols - 1, anchor.col + 3); c++) {
+        if (grid[r][c] !== 'C' && hexDistance({ col: c, row: r }, anchor) <= 2) {
+          grid[r][c] = 'G';
+        }
+      }
+    }
+  }
+
+  // 內環聯絡平路（串聯六角主堡形成協防內線）
+  for (let c = 22; c <= 46; c++) {
+    if (grid[13][c] !== 'C') grid[13][c] = 'G';
+    if (grid[36][c] !== 'C') grid[36][c] = 'G';
+  }
+  for (let r = 14; r <= 36; r++) {
+    if (grid[r][22] !== 'C') grid[r][22] = 'G';
+    if (grid[r][45] !== 'C') grid[r][45] = 'G';
+  }
+  for (let c = 16; c <= 52; c++) {
+    if (grid[24][c] !== 'C') grid[24][c] = 'G';
+  }
+
+  // 外環無主城鎮（2）與四角無主村莊（4），無傭兵營地，建築間距 >= 12
+  placePointBuilding(grid, placed, 26, 2, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 41, 47, 'T', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 2, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 63, 2, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 4, 47, 'V', MIN_BUILDING_SPACING, 'G');
+  placePointBuilding(grid, placed, 63, 47, 'V', MIN_BUILDING_SPACING, 'G');
+
+  // 外環五色巨龍迷你巢穴地貌標定（核心與 6 鄰格皆合法自然地形）
+  const dragonSiteTerrains: ReadonlyArray<{ readonly coord: OffsetCoord; readonly tile: string }> = [
+    { coord: { col: 4, row: 24 }, tile: 'H' },   // red（西翼荒丘）
+    { coord: { col: 16, row: 2 }, tile: 'S' },   // blue（北西雪原）
+    { coord: { col: 51, row: 2 }, tile: 'F' },   // green（北東密林）
+    { coord: { col: 63, row: 25 }, tile: 'D' },  // bronze（東翼沙原）
+    { coord: { col: 51, row: 47 }, tile: 'H' },  // black（南東岩丘）
+  ];
+  for (const site of dragonSiteTerrains) {
+    grid[site.coord.row][site.coord.col] = site.tile;
+    for (const nb of getNeighbors(site.coord, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  // 外環 7 族動態野怪巢穴均勻錨點 + 中央盆地 1 座中區野巢（共 8 座野巢 + 5 座龍巢）
+  const wildAnchorCoords: readonly OffsetCoord[] = [
+    { col: 4, row: 11 },
+    { col: 4, row: 38 },
+    { col: 16, row: 47 },
+    { col: 36, row: 2 },
+    { col: 63, row: 11 },
+    { col: 63, row: 38 },
+    { col: 31, row: 47 },
+    { col: 34, row: 24 }, // 中央盆地野巢（距六城均 15～18 格，向內環六方位施壓）
+  ];
+  for (const anchor of wildAnchorCoords) {
+    if (grid[anchor.row][anchor.col] === 'R' || grid[anchor.row][anchor.col] === 'X') {
+      grid[anchor.row][anchor.col] = 'G';
+    }
+    for (const nb of getNeighbors(anchor, { cols, rows })) {
+      if (grid[nb.row][nb.col] === 'R' || grid[nb.row][nb.col] === 'X') {
+        grid[nb.row][nb.col] = 'G';
+      }
+    }
+  }
+
+  const nwS = startersFromCastle(nw, cols, rows, grid);
+  const neS = startersFromCastle(ne, cols, rows, grid);
+  const swS = startersFromCastle(sw, cols, rows, grid);
+  const seS = startersFromCastle(se, cols, rows, grid);
+  return {
+    asciiRows: finalizeRows(grid),
+    westStarters: nwS,
+    eastStarters: seS,
+    northWestStarters: nwS,
+    northEastStarters: neS,
+    southWestStarters: swS,
+    southEastStarters: seS,
+  };
+}
+
 function buildBeastTidePass8p(): BuiltPreset {
   const cols = 72;
   const rows = 52;
@@ -1623,6 +1738,7 @@ const BUILT_BRIDGE_CROSSING = buildBridgeCrossing();
 const BUILT_FOREST_AMBUSH = buildForestAmbush();
 const BUILT_TWIN_CASTLES = buildTwinCastles();
 const BUILT_BEAST_TIDE_PASS = buildBeastTidePass();
+const BUILT_BEAST_TIDE_PASS_6P = buildBeastTidePass6p();
 const BUILT_BEAST_TIDE_PASS_8P = buildBeastTidePass8p();
 const BUILT_BEAST_TIDE_PASS_12P = buildBeastTidePass12p();
 const BUILT_NORTHREND_TUNDRA = buildNorthrendTundra();
@@ -1702,6 +1818,39 @@ export const MAP_PRESETS: Readonly<Record<MapPresetId, MapPresetDef>> = {
       ],
     },
     ...BUILT_BEAST_TIDE_PASS,
+  },
+  'beast-tide-pass-6p': {
+    id: 'beast-tide-pass-6p',
+    name: '獸潮隘口（6人）',
+    sizeLabel: '68×50 · 六方獸潮',
+    castleCount: 6,
+    description:
+      '3,400 格六方獸潮防禦戰場（最多 6 人，無傭兵營地）！內環 6 城六角對稱環繞與內線道路互連、中環河橋隘口，外環 7 座野巢＋五色巨龍迷你巢穴四象限合圍，中央盆地另駐 1 座中區野巢向六城施壓，第 3 回合起每 4 回合獸潮來襲。',
+    beastTide: {
+      initialWildNests: 8,
+      minCastleNestDistance: 10,
+      startTurn: 3,
+      interval: 4,
+      extraSpawnsPerNest: 1,
+      miniDragonRaidSites: [
+        { color: 'red', coord: { col: 4, row: 24 } },
+        { color: 'blue', coord: { col: 16, row: 2 } },
+        { color: 'green', coord: { col: 51, row: 2 } },
+        { color: 'bronze', coord: { col: 63, row: 25 } },
+        { color: 'black', coord: { col: 51, row: 47 } },
+      ],
+      wildNestAnchorSites: [
+        { col: 4, row: 11 },
+        { col: 4, row: 38 },
+        { col: 16, row: 47 },
+        { col: 36, row: 2 },
+        { col: 63, row: 11 },
+        { col: 63, row: 38 },
+        { col: 31, row: 47 },
+        { col: 34, row: 24 },
+      ],
+    },
+    ...BUILT_BEAST_TIDE_PASS_6P,
   },
   'beast-tide-pass-8p': {
     id: 'beast-tide-pass-8p',
@@ -1871,14 +2020,15 @@ export const MAP_PRESET_IDS: readonly MapPresetId[] = [
   'forest-ambush',
   'twin-castles',
   'beast-tide-pass',
-  'beast-tide-pass-8p',
-  'beast-tide-pass-12p',
   'northrend-tundra',
   'uldum-canyon',
+  'beast-tide-pass-6p',
   'maelstrom-islands',
   'six-kingdoms',
+  'beast-tide-pass-8p',
   'mercenary-citadel',
   'eight-realms',
+  'beast-tide-pass-12p',
   'sixteen-castles',
   'azeroth-grand-war',
 ] as const;

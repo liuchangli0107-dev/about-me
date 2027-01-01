@@ -414,10 +414,13 @@ export interface FactionIncomeInfo {
   readonly townCount: number;
   readonly castleCount: number;
   readonly mercCount: number;
+  readonly territoryTileCount: number;
   readonly baseIncome: number;
   readonly villageIncome: number;
   readonly townIncome: number;
   readonly castleIncome: number;
+  readonly territoryIncome: number;
+  readonly territoryIncomeCap: number;
   readonly mercUpkeep: number;
   readonly totalIncome: number;
   readonly netIncome: number;
@@ -909,6 +912,8 @@ export interface WildNest {
   readonly nextUpgradeTurn: number;
   readonly nextSpawnTurn: number;
   readonly promotionTurn?: number;
+  /** 巢穴被清理後預定延遲重生的目標回合（seeded 6..12 回合冷卻；到期若無合法空地則安全順延） */
+  readonly respawnTurn?: number;
   readonly alive: boolean;
   readonly nestKind?: 'wild' | 'raid';
   readonly raidTier?: 'mini' | 'major';
@@ -917,6 +922,26 @@ export interface WildNest {
   readonly phaseTriggered?: boolean;
   readonly raidDamageBySide?: Readonly<Partial<Record<PlayableFactionId, number>>>;
   readonly raidTotalHp?: number;
+}
+
+export const WILD_NEST_RESPAWN_MIN_DELAY = 6;
+export const WILD_NEST_RESPAWN_MAX_DELAY = 12;
+export const WILD_NEST_RESPAWN_RETRY_DELAY = 2;
+
+export function computeWildNestRespawnDelay(
+  seed: number,
+  turn: number,
+  nestId: string,
+): number {
+  let idHash = 2166136261;
+  for (let i = 0; i < nestId.length; i++) {
+    idHash ^= nestId.charCodeAt(i);
+    idHash = Math.imul(idHash, 16777619);
+  }
+  const mixedSeed = ((seed ^ (turn * 2654435761) ^ idHash) >>> 0) || 1;
+  const localRng = createSeededRng(mixedSeed);
+  const span = WILD_NEST_RESPAWN_MAX_DELAY - WILD_NEST_RESPAWN_MIN_DELAY + 1;
+  return WILD_NEST_RESPAWN_MIN_DELAY + Math.floor(localRng.next() * span);
 }
 
 export const ACTIVE_WILD_FAMILY_IDS: readonly ActiveWildFamilyId[] = [
@@ -2178,7 +2203,22 @@ export const TOWN_TO_CASTLE_COST = 20;
 export const MAX_CASTLE_LEVEL = 7;
 
 export function getCastleGoldIncome(level: number): number {
-  return GOLD_PER_CASTLE_BASE + Math.max(1, level) * GOLD_PER_CASTLE_LEVEL;
+  const lv = Math.max(1, Math.floor(level));
+  const linear = GOLD_PER_CASTLE_BASE + lv * GOLD_PER_CASTLE_LEVEL;
+  // Lv4+ 高級城堡滾雪球加速：Lv4:+2(14G), Lv5:+5(19G), Lv6:+9(25G), Lv7:+14(32G)
+  const snowballBonus = lv > 3 ? ((lv - 3) * (lv - 2)) / 2 + (lv - 3) : 0;
+  return linear + snowballBonus;
+}
+
+/**
+ * 單座城堡提供的人口上限（Lv1..Lv3 線性 +4/級，Lv4+ 逐級額外遞增）：
+ * Lv1: 6 / Lv2: 10 / Lv3: 14 / Lv4: 19 / Lv5: 25 / Lv6: 32 / Lv7: 40
+ */
+export function getCastlePopulationCap(level: number): number {
+  const lv = Math.max(1, Math.floor(level));
+  const linear = 6 + (lv - 1) * 4;
+  const highTier = lv > 3 ? ((lv - 3) * (lv - 2)) / 2 : 0;
+  return linear + highTier;
 }
 
 export function getCastleUpgradeCost(currentLevel: number): number {
@@ -2325,6 +2365,7 @@ export const STARTING_LORD_HP_BONUS = 8;
 export const STARTING_LORD_DAMAGE_BONUS = 1;
 
 export interface SideHeroCounts {
+  readonly castleCount: number;
   readonly startingLordCount: number;
   readonly formalRacialHeroCount: number;
   readonly extraHeroCount: number;
@@ -2358,7 +2399,36 @@ export function isExtraHeroType(
 }
 
 /**
+ * 計算指定勢力目前擁有的獨立城堡數量（相連城堡群與附屬城堡合併計為 1 座城堡）。
+ */
+export function getSideCastleCount(
+  state: GameState,
+  side: PlayableFactionId,
+): number {
+  const visitedCastles = new Set<string>();
+  let castleCount = 0;
+  for (const [key, owner] of Object.entries(state.castleOwners)) {
+    if (owner !== side || visitedCastles.has(key)) {
+      continue;
+    }
+    const [colStr, rowStr] = key.split(',');
+    const coord = { col: Number(colStr), row: Number(rowStr) };
+    const info = getCastleKeepAndLevel(state, coord, side);
+    if (info) {
+      for (const member of info.cluster) {
+        visitedCastles.add(hexKey(member));
+      }
+    } else {
+      visitedCastles.add(key);
+    }
+    castleCount++;
+  }
+  return castleCount;
+}
+
+/**
  * 統計指定勢力目前持有的三軌英雄數（含場上存活與被俘待贖回，明確排除雷克薩分身夥伴與潛行使者）。
+ * 英雄上限與己方城堡數量（相連城堡群數）連動：每擁有 1 座城堡解鎖 1 位正式種族英雄與 1 位額外／混血英雄。
  */
 export function getSideHeroCounts(
   state: GameState,
@@ -2406,12 +2476,14 @@ export function getSideHeroCounts(
     }
   }
 
+  const castleCount = getSideCastleCount(state, side);
   return {
+    castleCount,
     startingLordCount,
     formalRacialHeroCount,
     extraHeroCount,
-    maxFormalRacialHeroes: MAX_FORMAL_RACIAL_HEROES_PER_SIDE,
-    maxExtraHeroes: MAX_EXTRA_HEROES_PER_SIDE,
+    maxFormalRacialHeroes: castleCount * MAX_FORMAL_RACIAL_HEROES_PER_SIDE,
+    maxExtraHeroes: castleCount * MAX_EXTRA_HEROES_PER_SIDE,
   };
 }
 
@@ -2460,7 +2532,7 @@ export function canRecruitHero(
     if (counts.extraHeroCount >= counts.maxExtraHeroes) {
       return {
         allowed: false,
-        reason: `額外／混血英雄已達上限（${counts.extraHeroCount}/${counts.maxExtraHeroes}，含被俘中英雄）`,
+        reason: `已達英雄上限：${counts.extraHeroCount}/${counts.maxExtraHeroes}，佔領或升格更多城堡以解鎖`,
       };
     }
     if (isHeroGloballyTaken(state, heroTemplateId)) {
@@ -2472,7 +2544,7 @@ export function canRecruitHero(
     return { allowed: true };
   }
 
-  // 正式種族英雄：僅限本勢力所屬種族、每勢力上限 1 位且全場唯一
+  // 正式種族英雄：僅限本勢力所屬種族、上限與己方城堡數連動且全場唯一
   const allowedFactionHeroes = getFactionHeroIds(preset);
   if (!allowedFactionHeroes.includes(heroTemplateId)) {
     return {
@@ -2483,7 +2555,7 @@ export function canRecruitHero(
   if (counts.formalRacialHeroCount >= counts.maxFormalRacialHeroes) {
     return {
       allowed: false,
-      reason: `正式種族英雄已達上限（${counts.formalRacialHeroCount}/${counts.maxFormalRacialHeroes}，含被俘中英雄）`,
+      reason: `已達英雄上限：${counts.formalRacialHeroCount}/${counts.maxFormalRacialHeroes}，佔領或升格更多城堡以解鎖`,
     };
   }
   if (isHeroGloballyTaken(state, heroTemplateId)) {
@@ -3728,9 +3800,15 @@ export function getRevivableHeroes(
       return counts.startingLordCount === 0;
     }
     if (isExtraHeroType(u)) {
-      return !isHeroGloballyTaken(state, u.typeId);
+      return (
+        counts.extraHeroCount < counts.maxExtraHeroes &&
+        !isHeroGloballyTaken(state, u.typeId)
+      );
     }
-    return counts.formalRacialHeroCount < counts.maxFormalRacialHeroes && !isHeroGloballyTaken(state, u.typeId);
+    return (
+      counts.formalRacialHeroCount < counts.maxFormalRacialHeroes &&
+      !isHeroGloballyTaken(state, u.typeId)
+    );
   });
 }
 
@@ -4067,6 +4145,55 @@ export function buildDefaultCastleOwners(
   return owners;
 }
 
+export const TERRITORY_TILES_PER_GOLD = 10;
+export const TERRITORY_INCOME_BASE_CAP = 6;
+export const TERRITORY_INCOME_CAP_PER_CASTLE = 6;
+export const TERRITORY_INCOME_CAP_PER_CASTLE_LEVEL = 4;
+/** 單座滿級 Lv7 城堡之領地稅收參考上限（多堡時無全局硬封頂，隨城堡數與總等級持續滾雪球擴張） */
+export const TERRITORY_INCOME_CAP =
+  TERRITORY_INCOME_CAP_PER_CASTLE +
+  (MAX_CASTLE_LEVEL - 1) * TERRITORY_INCOME_CAP_PER_CASTLE_LEVEL;
+
+/**
+ * 依勢力擁有的城堡總等級與城堡數量計算領地稅收上限（無全局硬封頂，城堡數與等級越高越能滾雪球）：
+ * - 無城堡：上限 +6G
+ * - 每座城堡基礎提供 +6G 領地稅收上限，超過 Lv1 的總城堡等級每 +1 級再額外 +4G 上限
+ *   （單堡 Lv1:+6, Lv2:+10, Lv3:+14, Lv4:+18, Lv5:+22, Lv6:+26, Lv7:+30；雙 Lv7 堡:+60）
+ */
+export function getTerritoryIncomeCap(
+  totalCastleLevels = 1,
+  castleCount = 1,
+): number {
+  const castles = Math.max(0, Math.floor(castleCount));
+  const levels = Math.max(0, Math.floor(totalCastleLevels));
+  if (castles === 0) {
+    return TERRITORY_INCOME_BASE_CAP;
+  }
+  return (
+    castles * TERRITORY_INCOME_CAP_PER_CASTLE +
+    Math.max(0, levels - castles) * TERRITORY_INCOME_CAP_PER_CASTLE_LEVEL
+  );
+}
+
+/**
+ * 領地稅收加成（城堡收入滾雪球曲線）：
+ * - 每 10 格領地基礎 +1G/回合
+ * - 超過 Lv1 的總城堡等級每累計 +3 級，領地稅收倍率 +10%（1.0x -> 1.1x -> 1.2x ...）
+ * - 上限隨己方城堡數與總等級正相關（無全局硬封頂）
+ */
+export function getTerritoryGoldIncome(
+  territoryTileCount: number,
+  totalCastleLevels = 1,
+  castleCount = 1,
+): number {
+  const tiles = Math.max(0, Math.floor(territoryTileCount));
+  const castles = Math.max(0, Math.floor(castleCount));
+  const extraLevels = Math.max(0, Math.floor(totalCastleLevels) - Math.max(1, castles));
+  const multiplier = 1 + Math.floor(extraLevels / 3) * 0.1;
+  const raw = Math.floor((tiles / TERRITORY_TILES_PER_GOLD) * multiplier);
+  return Math.min(getTerritoryIncomeCap(totalCastleLevels, castleCount), raw);
+}
+
 export function getFactionIncome(
   state: GameState,
   faction: FactionId,
@@ -4089,10 +4216,11 @@ export function getFactionIncome(
     }
   }
 
-  // Sum castle income by each owned castle cluster's level (level * GOLD_PER_CASTLE_LEVEL)
+  // Sum castle income by each owned castle cluster's level and accumulate totalCastleLevels for territory snowball
   const visitedCastles = new Set<string>();
   let castleCount = 0;
   let castleIncome = 0;
+  let totalCastleLevels = 0;
   for (const [key, owner] of Object.entries(state.castleOwners)) {
     if (owner !== faction || visitedCastles.has(key)) {
       continue;
@@ -4107,8 +4235,25 @@ export function getFactionIncome(
       visitedCastles.add(hexKey(member));
     }
     castleCount++;
+    totalCastleLevels += Math.max(1, info.level);
     castleIncome += getCastleGoldIncome(info.level);
   }
+
+  let territoryTileCount = 0;
+  if (faction !== 'creep') {
+    const territoryMap = computeBuildingTerritoryMap(state);
+    for (const claim of Object.values(territoryMap)) {
+      if (claim.owner === faction) {
+        territoryTileCount++;
+      }
+    }
+  }
+  const territoryIncomeCap = getTerritoryIncomeCap(totalCastleLevels, castleCount);
+  const territoryIncome = getTerritoryGoldIncome(
+    territoryTileCount,
+    totalCastleLevels,
+    castleCount,
+  );
 
   const villageIncome = villageCount * GOLD_PER_VILLAGE;
   const humanT2TownBonus =
@@ -4124,16 +4269,20 @@ export function getFactionIncome(
       mercUpkeep += Math.max(0, u.upkeepPerTurn ?? 0);
     }
   }
-  const totalIncome = BASE_TURN_INCOME + villageIncome + townIncome + castleIncome;
+  const totalIncome =
+    BASE_TURN_INCOME + villageIncome + townIncome + castleIncome + territoryIncome;
   return {
     villageCount,
     townCount,
     castleCount,
     mercCount,
+    territoryTileCount,
     baseIncome: BASE_TURN_INCOME,
     villageIncome,
     townIncome,
     castleIncome,
+    territoryIncome,
+    territoryIncomeCap,
     mercUpkeep,
     totalIncome,
     netIncome: totalIncome - mercUpkeep,
@@ -5615,6 +5764,10 @@ export function clearWildNest(
   const fam = getWildFamilyDef(getNestWildFamilyId(targetNest));
   const bounty = WILD_NEST_CLEAR_BOUNTY[targetNest.level];
   const migrationGroupId = `mig-${targetNest.id}-t${state.turn}`;
+  const respawnDelay =
+    targetNest.nestKind !== 'raid'
+      ? computeWildNestRespawnDelay(state.rngSeed, state.turn, targetNest.id)
+      : undefined;
 
   const nextNests = nests.map((n) =>
     n.id === nestId
@@ -5623,6 +5776,7 @@ export function clearWildNest(
           alive: false,
           guardianUnitId: undefined,
           promotionTurn: undefined,
+          ...(respawnDelay !== undefined ? { respawnTurn: state.turn + respawnDelay } : {}),
         }
       : n,
   );
@@ -7094,7 +7248,7 @@ export const BUILDING_TERRITORY_BASE_RADIUS: Readonly<Record<TerritoryBuildingKi
 };
 
 export const BUILDING_TERRITORY_MAX_RADIUS: Readonly<Record<TerritoryBuildingKind, number>> = {
-  castle: 5,
+  castle: BUILDING_TERRITORY_BASE_RADIUS.castle + (MAX_CASTLE_LEVEL - 1),
   village: 3,
   town: 4,
   'merc-camp': 2,
@@ -7415,24 +7569,28 @@ export function computeBuildingTerritoryMap(
     const info = getCastleKeepAndLevel(state, coord, owner);
     if (info) {
       for (const m of info.cluster) visitedCastles.add(hexKey(m));
+      const baseRadius = getBuildingTerritoryRadius('castle', info.level);
+      const trackedRadius = state.territoryRings?.[info.keepKey] ?? 0;
       sources.push({
         owner,
         anchorCoord: info.keepCoord,
         anchorKey: info.keepKey,
         buildingKind: 'castle',
         level: info.level,
-        radius: getBuildingTerritoryRadius('castle', info.level),
+        radius: Math.max(baseRadius, trackedRadius),
       });
     } else {
       visitedCastles.add(key);
       const level = Math.max(1, state.castleLevels?.[key] ?? 1);
+      const baseRadius = getBuildingTerritoryRadius('castle', level);
+      const trackedRadius = state.territoryRings?.[key] ?? 0;
       sources.push({
         owner,
         anchorCoord: coord,
         anchorKey: key,
         buildingKind: 'castle',
         level,
-        radius: getBuildingTerritoryRadius('castle', level),
+        radius: Math.max(baseRadius, trackedRadius),
       });
     }
   }
@@ -7567,7 +7725,8 @@ export function getBuildingUpgradeInfo(
   if (terrain.id === 'town' && state.villageOwners[key] === faction) {
     const nextGold = getCastleGoldIncome(1);
     const nextRegen = getBuildingRegenPerTurn('castle', 1);
-    const nextRadius = getBuildingTerritoryRadius('castle', 1);
+    const prevRadius = state.territoryRings?.[key] ?? getBuildingTerritoryRadius('town', 1);
+    const nextRadius = Math.max(getBuildingTerritoryRadius('castle', 1), prevRadius + 1);
     return {
       kind: 'town-to-castle',
       cost: TOWN_TO_CASTLE_COST,
@@ -7590,7 +7749,15 @@ export function getBuildingUpgradeInfo(
       nextAnnexTarget > curAnnexTarget
         ? `附屬+1（${nextAnnexTarget}/${MAX_CASTLE_ANNEX_COUNT}）`
         : `附屬已滿 ${MAX_CASTLE_ANNEX_COUNT}`;
-    const nextRadius = getBuildingTerritoryRadius('castle', nextLevel);
+    const prevRadius =
+      state.territoryRings?.[info.keepKey] ??
+      getBuildingTerritoryRadius('castle', info.level);
+    const nextRadius = Math.max(
+      getBuildingTerritoryRadius('castle', nextLevel),
+      prevRadius + 1,
+    );
+    const popGain =
+      getCastlePopulationCap(nextLevel) - getCastlePopulationCap(info.level);
     return {
       kind: 'castle-expand',
       cost,
@@ -7598,7 +7765,7 @@ export function getBuildingUpgradeInfo(
       nextLevel,
       keepCoord: info.keepCoord,
       expandCoord: null,
-      label: `升級城堡 Lv${info.level} → Lv${nextLevel}（+${nextGold}G/回合 · 回血+${nextRegen} · ${annexNote} · 領地 R${nextRadius}）`,
+      label: `升級城堡 Lv${info.level} → Lv${nextLevel}（+${nextGold}G/回合 · 人口+${popGain} · 回血+${nextRegen} · ${annexNote} · 領地 R${nextRadius}/稅收上限+${TERRITORY_INCOME_CAP_PER_CASTLE_LEVEL}G）`,
     };
   }
 
@@ -7632,7 +7799,18 @@ export function upgradeBuilding(
   const nextGold = currentGold - info.cost;
 
   if (info.kind === 'village-to-town') {
-    const nextMap = cloneMapWithTile(state.map, coord, 'town');
+    const townRadius = getBuildingTerritoryRadius('town', 1);
+    const protectedCores = new Set<string>(
+      (state.nests ?? []).filter((n) => n.alive).map((n) => hexKey(n.center)),
+    );
+    const nextMap = applyTerritoryTerrainRing(
+      cloneMapWithTile(state.map, coord, 'town'),
+      coord,
+      townRadius,
+      getRaceTerritoryTerrain(state.factions[faction]),
+      protectedCores,
+      false,
+    ).map;
     const prevMax = getBuildingMaxHp('village');
     const nextMax = getBuildingMaxHp('town');
     const curHp = state.buildingHp?.[key] ?? prevMax;
@@ -7641,6 +7819,10 @@ export function upgradeBuilding(
       state: {
         ...state,
         map: nextMap,
+        territoryRings: {
+          ...(state.territoryRings ?? {}),
+          [key]: townRadius,
+        },
         buildingHp: {
           ...(state.buildingHp ?? {}),
           [key]: upgradedHp,
@@ -7648,7 +7830,7 @@ export function upgradeBuilding(
         gold: { ...state.gold, [faction]: nextGold },
         log: appendLog(
           state.log,
-          `🏘️ ${getSideLabel(state, faction)} 花費 ${info.cost}G 將村落 (${coord.col},${coord.row}) 升級為城鎮（+${GOLD_PER_TOWN}G/回合、回血 +${getBuildingRegenPerTurn('town')}/回合、剩餘 ${nextGold}G）！`,
+          `🏘️ ${getSideLabel(state, faction)} 花費 ${info.cost}G 將村落 (${coord.col},${coord.row}) 升級為城鎮（+${GOLD_PER_TOWN}G/回合、回血 +${getBuildingRegenPerTurn('town')}/回合、領地半徑 R${townRadius}，剩餘 ${nextGold}G）！`,
         ),
       },
       upgraded: true,
@@ -7656,7 +7838,11 @@ export function upgradeBuilding(
   }
 
   if (info.kind === 'town-to-castle') {
-    const castleBaseRadius = getBuildingTerritoryRadius('castle', 1);
+    const prevRadius = state.territoryRings?.[key] ?? getBuildingTerritoryRadius('town', 1);
+    const castleBaseRadius = Math.max(
+      getBuildingTerritoryRadius('castle', 1),
+      prevRadius + 1,
+    );
     const protectedCores = new Set<string>(
       (state.nests ?? []).filter((n) => n.alive).map((n) => hexKey(n.center)),
     );
@@ -7692,7 +7878,7 @@ export function upgradeBuilding(
         gold: { ...state.gold, [faction]: nextGold },
         log: appendLog(
           state.log,
-          `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城鎮 (${coord.col},${coord.row}) 升級為前線城堡 Lv1（+${getCastleGoldIncome(1)}G/回合、回血 +${getBuildingRegenPerTurn('castle', 1)}/回合、剩餘 ${nextGold}G）！`,
+          `🏰 ${getSideLabel(state, faction)} 花費 ${info.cost}G 將城鎮 (${coord.col},${coord.row}) 升級為前線城堡 Lv1（+${getCastleGoldIncome(1)}G/回合、回血 +${getBuildingRegenPerTurn('castle', 1)}/回合、領地半徑 R${castleBaseRadius}，剩餘 ${nextGold}G）！`,
         ),
       },
       upgraded: true,
@@ -7725,7 +7911,13 @@ export function upgradeBuilding(
     faction,
     info.nextLevel,
   );
-  const nextRadius = getBuildingTerritoryRadius('castle', info.nextLevel);
+  const prevRadius =
+    state.territoryRings?.[keepKey] ??
+    getBuildingTerritoryRadius('castle', info.currentLevel ?? 1);
+  const nextRadius = Math.max(
+    getBuildingTerritoryRadius('castle', info.nextLevel),
+    prevRadius + 1,
+  );
   const protectedNestCores = new Set<string>(
     (state.nests ?? []).filter((n) => n.alive).map((n) => hexKey(n.center)),
   );
@@ -11172,6 +11364,9 @@ export function endTurn(state: GameState): GameState {
   if (incomeInfo.villageCount > 0 || parts.length === 1) {
     parts.push(`${incomeInfo.villageCount} 村落×${GOLD_PER_VILLAGE}`);
   }
+  if (incomeInfo.territoryIncome > 0) {
+    parts.push(`領地 ${incomeInfo.territoryTileCount} 格 +${incomeInfo.territoryIncome}`);
+  }
   if (mercUpkeep > 0) {
     parts.push(`${incomeInfo.mercCount} 傭兵維持 -${mercUpkeep}G`);
   }
@@ -11895,6 +12090,177 @@ export function runCreepPhase(state: GameState): GameState {
         );
       }
     }
+
+    // 1.9 已清理野怪巢穴延遲隨機重生（seeded 6..12 回合冷卻；到期於合法空地／錨點重生，若被建築佔領則換點或安全順延）
+    const dueClearedWildNests = nextNests.filter(
+      (n) =>
+        !n.alive &&
+        n.nestKind !== 'raid' &&
+        n.respawnTurn !== undefined &&
+        state.turn >= n.respawnTurn,
+    );
+    if (dueClearedWildNests.length > 0) {
+      const respawnCastleCoords = getActiveCastleCoords(state.castleOwners, state.activeSides);
+      const mapPreset = state.mapId ? MAP_PRESETS[state.mapId] : undefined;
+      const anchorSites =
+        mapPreset?.beastTide?.wildNestAnchorSites ??
+        mapPreset?.allRaceBrawl?.wildNestAnchorSites ??
+        [];
+      const minCastleDist =
+        mapPreset?.beastTide?.minCastleNestDistance ??
+        mapPreset?.allRaceBrawl?.minCastleNestDistance ??
+        WILD_NEST_MIN_CASTLE_DIST;
+
+      const occupiedForRespawn = new Set<string>(
+        nextUnits.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+      );
+      const aliveNestCenters = nextNests.filter((n) => n.alive).map((n) => n.center);
+
+      const mapOpenCandidates: OffsetCoord[] = [];
+      for (let r = 1; r < nextMap.rows - 1; r++) {
+        for (let c = 1; c < nextMap.cols - 1; c++) {
+          mapOpenCandidates.push({ col: c, row: r });
+        }
+      }
+      const shuffledOpen = shuffleWithRng(mapOpenCandidates, rng);
+
+      for (const clearedNest of dueClearedWildNests) {
+        const priorityCoords = shuffleWithRng(
+          [...anchorSites, clearedNest.center],
+          rng,
+        );
+
+        const tryFindSite = (distThreshold: number): OffsetCoord | null => {
+          for (const candidate of priorityCoords) {
+            if (
+              isValidWildNestSite(
+                nextMap,
+                candidate,
+                respawnCastleCoords,
+                aliveNestCenters,
+                distThreshold,
+                state.castleOwners,
+                state.villageOwners,
+                state.mercCampOwners,
+                occupiedForRespawn,
+                WILD_NEST_MIN_NEST_DIST,
+              )
+            ) {
+              return candidate;
+            }
+          }
+          for (const candidate of shuffledOpen) {
+            if (
+              isValidWildNestSite(
+                nextMap,
+                candidate,
+                respawnCastleCoords,
+                aliveNestCenters,
+                distThreshold,
+                state.castleOwners,
+                state.villageOwners,
+                state.mercCampOwners,
+                occupiedForRespawn,
+                WILD_NEST_MIN_NEST_DIST,
+              )
+            ) {
+              return candidate;
+            }
+          }
+          return null;
+        };
+
+        const chosenCenter =
+          tryFindSite(minCastleDist) ??
+          (minCastleDist > WILD_NEST_MIN_CASTLE_DIST
+            ? tryFindSite(WILD_NEST_MIN_CASTLE_DIST)
+            : null);
+
+        if (!chosenCenter) {
+          nextNests = nextNests.map((n) =>
+            n.id === clearedNest.id
+              ? { ...n, respawnTurn: state.turn + WILD_NEST_RESPAWN_RETRY_DELAY }
+              : n,
+          );
+          continue;
+        }
+
+        const activeFamilies = new Set<WildFamilyId>(
+          nextNests
+            .filter((n) => n.alive && n.nestKind !== 'raid')
+            .map((n) => getNestWildFamilyId(n)),
+        );
+        const unusedFamilies = ALL_WILD_FAMILY_IDS.filter(
+          (f) => !activeFamilies.has(f),
+        );
+        const familyPool =
+          unusedFamilies.length > 0 ? unusedFamilies : ALL_WILD_FAMILY_IDS;
+        const chosenFamily =
+          familyPool[Math.floor(rng.next() * familyPool.length)];
+        const visualFamily = toBaseVisualWildFamily(chosenFamily);
+        const fam = getWildFamilyDef(chosenFamily);
+        const guardianId = `wild-guardian-${nextUnitSeq++}`;
+
+        const respawnedNest: WildNest = {
+          ...clearedNest,
+          family: visualFamily,
+          poolFamily: chosenFamily,
+          center: chosenCenter,
+          level: 1,
+          guardianUnitId: guardianId,
+          nextUpgradeTurn: state.turn + WILD_NEST_UPGRADE_INTERVAL,
+          nextSpawnTurn: state.turn + fam.spawnInterval,
+          promotionTurn: undefined,
+          respawnTurn: undefined,
+          alive: true,
+          nestKind: 'wild',
+        };
+        const safeGuardianTplId = resolveNestGuardianTemplateId(
+          respawnedNest,
+          fam.eliteTemplateId,
+        );
+        const guardian = createGameUnit(
+          guardianId,
+          safeGuardianTplId,
+          'creep',
+          chosenCenter,
+          {
+            name: fam.eliteTitle,
+            race: 'creep',
+            nestId: respawnedNest.id,
+            wildRole: 'guardian',
+            isElite: true,
+            isDetectorElite: fam.isDetectorElite,
+          },
+        );
+
+        nextUnits.push(guardian);
+        occupiedForRespawn.add(hexKey(chosenCenter));
+        aliveNestCenters.push(chosenCenter);
+        nextNests = nextNests.map((n) =>
+          n.id === clearedNest.id ? respawnedNest : n,
+        );
+
+        const protectedForRespawn = new Set<string>(Object.keys(state.castleOwners));
+        for (const other of nextNests) {
+          if (other.alive && other.id !== respawnedNest.id) {
+            protectedForRespawn.add(hexKey(other.center));
+          }
+        }
+        nextMap = applyTerritoryTerrainRing(
+          nextMap,
+          chosenCenter,
+          1,
+          WILD_FAMILY_TERRITORY_TERRAIN[chosenFamily],
+          protectedForRespawn,
+          true,
+        ).map;
+        nextTerritoryRings[respawnedNest.id] = 1;
+        creepLogs.push(
+          `🌱 荒野異動！新的 Lv1「${fam.icon} ${fam.name}」於 (${chosenCenter.col},${chosenCenter.row}) 重生建立（由「${guardian.name}」鎮守）！`,
+        );
+      }
+    }
   }
 
   // 2. 野怪與營地駐守傭兵行動：鎖定踏入所屬領域／警戒半徑內的入侵者，否則於外圍巡邏
@@ -12522,7 +12888,7 @@ export function getSidePopulationCap(
 ): number {
   let cap = 0;
 
-  // 1. 城堡群（相連城堡格合併為 1 座城堡，依城堡等級計算 6 + (level - 1) * 4）
+  // 1. 城堡群（相連城堡格合併為 1 座城堡，依城堡等級計算 getCastlePopulationCap(level)）
   const visitedCastles = new Set<string>();
   for (const [key, owner] of Object.entries(state.castleOwners)) {
     if (owner !== side || visitedCastles.has(key)) {
@@ -12535,12 +12901,11 @@ export function getSidePopulationCap(
       for (const member of info.cluster) {
         visitedCastles.add(hexKey(member));
       }
-      const level = Math.max(1, info.level);
-      cap += 6 + (level - 1) * 4;
+      cap += getCastlePopulationCap(info.level);
     } else {
       visitedCastles.add(key);
       const level = Math.max(1, state.castleLevels?.[key] ?? 1);
-      cap += 6 + (level - 1) * 4;
+      cap += getCastlePopulationCap(level);
     }
   }
 

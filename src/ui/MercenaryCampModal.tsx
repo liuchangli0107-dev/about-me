@@ -105,7 +105,7 @@ const MercenaryCampModal: React.FC<MercenaryCampModalProps> = ({
                 {income.netIncome >= 0 ? `+${income.netIncome}` : income.netIncome}G
               </span>
               <span className="text-slate-400">
-                （收入 +{income.totalIncome}G，現有 {income.mercCount} 傭兵維持 -{income.mercUpkeep}G）
+                （收入 +{income.totalIncome}G，含領地 {income.territoryTileCount} 格 +{income.territoryIncome}/{income.territoryIncomeCap}G，現有 {income.mercCount} 傭兵維持 -{income.mercUpkeep}G）
               </span>
               {' · '}
               <span

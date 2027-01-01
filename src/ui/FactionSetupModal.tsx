@@ -487,7 +487,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         {/* Map Selector */}
         <div className="px-6 pt-4 pb-2 border-b border-slate-800">
           <div className="text-xs font-bold text-amber-300 mb-2.5">
-            🗺️ 選擇戰場地圖與尺寸
+            🗺️ 選擇戰場地圖與尺寸（依玩家人數上限排序）
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pb-3">
             {MAP_PRESET_IDS.map((id) => {

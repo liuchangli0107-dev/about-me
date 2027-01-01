@@ -393,6 +393,20 @@ function validateGameState(raw: unknown): raw is GameState {
     }
   }
 
+  // Validate optional nests respawnTurn (backward-compatible with older saves)
+  if (raw.nests !== undefined) {
+    if (!Array.isArray(raw.nests)) return false;
+    for (const nest of raw.nests) {
+      if (!isRecord(nest)) return false;
+      if (
+        nest.respawnTurn !== undefined &&
+        (typeof nest.respawnTurn !== 'number' || !Number.isFinite(nest.respawnTurn))
+      ) {
+        return false;
+      }
+    }
+  }
+
   return true;
 }
 

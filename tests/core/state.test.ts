@@ -110,7 +110,12 @@ import {
   WILD_NEST_MIN_CASTLE_DIST,
   WILD_NEST_MIN_NEST_DIST,
   WILD_NEST_PATROL_CAPS,
+  WILD_NEST_RESPAWN_MAX_DELAY,
+  WILD_NEST_RESPAWN_MIN_DELAY,
+  WILD_NEST_RESPAWN_RETRY_DELAY,
   WILD_NEST_WANDERING_CAP_PER_NEST,
+  TERRITORY_INCOME_CAP,
+  TERRITORY_TILES_PER_GOLD,
   assignCaravanEscort,
   buildVillageWithTownCore,
   calcWildKillReward,
@@ -122,10 +127,15 @@ import {
   chooseTwoHeadedAwakeningSkills,
   clearWildNest,
   computeBuildingTerritoryMap,
+  computeWildNestRespawnDelay,
   getAiDifficulty,
   getAvailableTwoHeadedAwakeningSkills,
   getBuildingTerritoryHexes,
   getBuildingTerritoryRadius,
+  getCastlePopulationCap,
+  getSideCastleCount,
+  getTerritoryGoldIncome,
+  getTerritoryIncomeCap,
   getGlobalWildCap,
   getMaxWildNestsForMap,
   getMercCampBranch,
@@ -944,6 +954,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'forest-ambush': [52, 34],
       'twin-castles': [54, 38],
       'beast-tide-pass': [54, 38],
+      'beast-tide-pass-6p': [68, 50],
       'beast-tide-pass-8p': [72, 52],
       'beast-tide-pass-12p': [88, 64],
       'six-kingdoms': [66, 44],
@@ -956,7 +967,42 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       'azeroth-grand-war': [124, 82],
     };
 
-    expect(MAP_PRESET_IDS).toHaveLength(15);
+    expect(MAP_PRESET_IDS).toHaveLength(16);
+    // 地圖清單嚴格依玩家人數上限（castleCount）升冪排序，同人數維持既有順序
+    const maxPlayersSeq = MAP_PRESET_IDS.map((id) => getMapMaxPlayers(id));
+    for (let i = 1; i < maxPlayersSeq.length; i++) {
+      expect(maxPlayersSeq[i]).toBeGreaterThanOrEqual(maxPlayersSeq[i - 1]);
+    }
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 2)).toEqual([
+      'classic-river',
+      'bridge-crossing',
+      'forest-ambush',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 4)).toEqual([
+      'twin-castles',
+      'beast-tide-pass',
+      'northrend-tundra',
+      'uldum-canyon',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 6)).toEqual([
+      'beast-tide-pass-6p',
+      'maelstrom-islands',
+      'six-kingdoms',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 8)).toEqual([
+      'beast-tide-pass-8p',
+      'mercenary-citadel',
+      'eight-realms',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 12)).toEqual([
+      'beast-tide-pass-12p',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 16)).toEqual([
+      'sixteen-castles',
+    ]);
+    expect(MAP_PRESET_IDS.filter((id) => getMapMaxPlayers(id) === 21)).toEqual([
+      'azeroth-grand-war',
+    ]);
     for (const mapId of MAP_PRESET_IDS) {
       const presetMap = createMapFromPreset(mapId);
       expect(getMinBuildingDistance(presetMap)).toBeGreaterThanOrEqual(MIN_BUILDING_SPACING);
@@ -1339,15 +1385,21 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       .map(Number);
     const keepCoord = { col: kCol, row: kRow };
 
-    // Initial Lv1 castle -> +6G/turn
+    // Initial Lv1 castle -> +6G/turn (+ territory income capped by max castle level)
     const lv1Income = getFactionIncome(state, 'player');
     expect(lv1Income.castleCount).toBe(1);
     expect(lv1Income.castleIncome).toBe(getCastleGoldIncome(1));
+    expect(lv1Income.territoryTileCount).toBeGreaterThan(0);
+    expect(lv1Income.territoryIncomeCap).toBe(getTerritoryIncomeCap(1));
+    expect(lv1Income.territoryIncome).toBe(
+      getTerritoryGoldIncome(lv1Income.territoryTileCount, 1),
+    );
     expect(lv1Income.totalIncome).toBe(
       lv1Income.baseIncome +
         lv1Income.villageIncome +
         lv1Income.townIncome +
-        lv1Income.castleIncome,
+        lv1Income.castleIncome +
+        lv1Income.territoryIncome,
     );
 
     // Upgrade castle Lv1 -> Lv2 (+8G/turn) -> Lv3 (+10G/turn)
@@ -5049,7 +5101,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
 
       // Player directly captures unowned village without spending gold or town cores
       const capCapBefore = getSidePopulationCap(state, 'player');
-      const incBefore = getFactionIncome(state, 'player').netIncome;
+      const incBeforeObj = getFactionIncome(state, 'player');
       const capVillage = moveUnit(state, 'p1', villageCoord);
       expect(capVillage.moved).toBe(true);
       expect(capVillage.capturedVillage).toBe(true);
@@ -5057,7 +5109,12 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(capVillage.state.gold.player).toBe(100);
       expect(capVillage.state.townCores?.player ?? 0).toBe(0);
       expect(getSidePopulationCap(capVillage.state, 'player')).toBe(capCapBefore + 2);
-      expect(getFactionIncome(capVillage.state, 'player').netIncome).toBe(incBefore + GOLD_PER_VILLAGE);
+      const incAfterObj = getFactionIncome(capVillage.state, 'player');
+      expect(incAfterObj.netIncome).toBe(
+        incBeforeObj.netIncome +
+          GOLD_PER_VILLAGE +
+          (incAfterObj.territoryIncome - incBeforeObj.territoryIncome),
+      );
       expect(computeBuildingTerritoryMap(capVillage.state)[hexKey(villageCoord)]?.owner).toBe('player');
 
       // Enemy AI prioritizes directly capturing the adjacent unowned town
@@ -5154,7 +5211,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         const cluster = getOwnedCastleCluster(st, keepCoord, 'player');
         expect(cluster.length - 1).toBe(expectedAnnexByLevel[targetLv]);
         // Population cap & income depend strictly on castle level, never double-counted by annex count
-        expect(getSidePopulationCap(st, 'player')).toBe(6 + (targetLv - 1) * 4);
+        expect(getSidePopulationCap(st, 'player')).toBe(getCastlePopulationCap(targetLv));
         expect(getFactionIncome(st, 'player').castleCount).toBe(1);
       }
 
@@ -5180,7 +5237,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(getBuildingTerritoryRadius('castle', 2)).toBe(3);
       expect(getBuildingTerritoryRadius('castle', 3)).toBe(4);
       expect(getBuildingTerritoryRadius('castle', 4)).toBe(5);
-      expect(getBuildingTerritoryRadius('castle', 6)).toBe(5);
+      expect(getBuildingTerritoryRadius('castle', 5)).toBe(6);
+      expect(getBuildingTerritoryRadius('castle', 6)).toBe(7);
+      expect(getBuildingTerritoryRadius('castle', 7)).toBe(8);
+      expect(getBuildingTerritoryRadius('castle', 9)).toBe(8);
 
       const map = createMapFromAscii([
         'GGGGGGGGGGGGG',
@@ -5230,16 +5290,17 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       const countLv3 = getBuildingTerritoryHexes(st, keepCoord).length;
       expect(countLv3).toBeGreaterThan(countLv2);
 
-      st = upgradeBuilding(st, keepCoord).state; // Lv4 -> R5 (cap)
+      st = upgradeBuilding(st, keepCoord).state; // Lv4 -> R5
       const countLv4 = getBuildingTerritoryHexes(st, keepCoord).length;
       expect(countLv4).toBeGreaterThan(countLv3);
 
-      st = upgradeBuilding(st, keepCoord).state; // Lv5 -> R5 (capped)
+      st = upgradeBuilding(st, keepCoord).state; // Lv5 -> R6
       const countLv5 = getBuildingTerritoryHexes(st, keepCoord).length;
-      expect(countLv5).toBe(countLv4);
+      expect(countLv5).toBeGreaterThan(countLv4);
 
-      st = upgradeBuilding(st, keepCoord).state; // Lv6 -> R5 (capped)
-      expect(getBuildingTerritoryHexes(st, keepCoord).length).toBe(countLv4);
+      st = upgradeBuilding(st, keepCoord).state; // Lv6 -> R7
+      const countLv6 = getBuildingTerritoryHexes(st, keepCoord).length;
+      expect(countLv6).toBeGreaterThan(countLv5);
       expect(computeBuildingTerritoryMap(st)[hexKey(nestCenter)]).toBeUndefined();
 
       // Overlap priority: closer wins; at equal distance, higher level wins; enemy building hex itself is never overwritten
@@ -6979,9 +7040,10 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
     });
   });
 
-  describe('8-Player and 12-Player Beast Tide Pass Maps (beast-tide-pass-8p & beast-tide-pass-12p)', () => {
-    it('supports 8-player and 12-player setups with human-first turnOrder, 7+ wild + 5 mini dragon nests, 0 merc camps, central pressure on 12p, and strict spacing invariants', () => {
+  describe('6-Player, 8-Player, and 12-Player Beast Tide Pass Maps (beast-tide-pass-6p / 8p / 12p)', () => {
+    it('supports 6-player, 8-player, and 12-player setups with human-first turnOrder, 7+ wild + 5 mini dragon nests, 0 merc camps, central pressure on 12p, and strict spacing invariants', () => {
       const configs = [
+        { mapId: 'beast-tide-pass-6p' as const, cols: 68, rows: 50, maxPlayers: 6 as const, expectedWild: 8 },
         { mapId: 'beast-tide-pass-8p' as const, cols: 72, rows: 52, maxPlayers: 8 as const, expectedWild: 7 },
         { mapId: 'beast-tide-pass-12p' as const, cols: 88, rows: 64, maxPlayers: 12 as const, expectedWild: 9 },
       ];
@@ -7232,7 +7294,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect((eightBrawl.nests ?? []).filter((n) => n.nestKind === 'raid' && n.raidTier === 'mini')).toHaveLength(5);
 
       // 純獸潮地圖即使帶入 allRaceBrawl 旗標仍維持 0 傭兵營地不變量
-      for (const btMap of ['beast-tide-pass', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
+      for (const btMap of ['beast-tide-pass', 'beast-tide-pass-6p', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
         const bt = createInitialSkirmishState(20261230, btMap, undefined, 4, undefined, {
           allRaceBrawl: true,
         });
@@ -7739,6 +7801,345 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         WILD_FAMILY_TERRITORY_TERRAIN.troll,
       );
       expect(getTerrainAt(afterNestUpgrade.map, { col: 4, row: 0 })?.moveCost).toBeLessThan(99);
+    });
+
+    it('expands castle territory by +1 ring on every single level (Lv1->Lv7) while preserving rivers, bridges, and mountains, and scales territory income with snowball curve', () => {
+      // 1. Verify snowball per-tile rate (10 tiles/+1G + extra castle level multiplier) & unbounded multi-castle cap
+      expect(TERRITORY_TILES_PER_GOLD).toBe(10);
+      expect(getTerritoryIncomeCap(0, 0)).toBe(6);
+      expect(getTerritoryIncomeCap(1, 1)).toBe(6);
+      expect(getTerritoryIncomeCap(4, 1)).toBe(18);
+      expect(getTerritoryIncomeCap(7, 1)).toBe(30);
+      expect(TERRITORY_INCOME_CAP).toBe(30);
+      // Multi-castle snowball: 2x Lv7 castles unlock 60G cap (no global hard cap!)
+      expect(getTerritoryIncomeCap(14, 2)).toBe(60);
+      expect(getTerritoryGoldIncome(0, 1, 1)).toBe(0);
+      expect(getTerritoryGoldIncome(9, 1, 1)).toBe(0);
+      expect(getTerritoryGoldIncome(19, 1, 1)).toBe(1);
+      // Lv1 single castle with 200 tiles is capped at 6G, while 2x Lv7 castles with 380 tiles earn 53G (snowball!)
+      expect(getTerritoryGoldIncome(200, 1, 1)).toBe(6);
+      expect(getTerritoryGoldIncome(217, 7, 1)).toBe(26);
+      expect(getTerritoryGoldIncome(380, 14, 2)).toBe(53);
+      expect(getTerritoryGoldIncome(800, 14, 2)).toBe(60);
+      // Castle gold & population feedback strictly accelerates at Lv4..Lv7
+      expect([1, 2, 3, 4, 5, 6, 7].map((lv) => getCastleGoldIncome(lv))).toEqual([
+        6, 8, 10, 14, 19, 25, 32,
+      ]);
+      expect([1, 2, 3, 4, 5, 6, 7].map((lv) => getCastlePopulationCap(lv))).toEqual([
+        6, 10, 14, 19, 25, 32, 40,
+      ]);
+
+      // 2. Build a 21x21 map with a central Orc castle (desert biome) + river, bridge, and mountain in rings 5..8
+      const rows = Array.from({ length: 21 }, () => 'G'.repeat(21).split(''));
+      rows[10][10] = 'C';
+      rows[10][15] = 'R'; // dist 5 (river - must stay river)
+      rows[10][16] = 'B'; // dist 6 (bridge - must stay bridge)
+      rows[10][17] = 'X'; // dist 7 (mountain - must stay mountain)
+      const map = createMapFromAscii(rows.map((r) => r.join('')));
+      const keepCoord = { col: 10, row: 10 };
+      const keepKey = hexKey(keepCoord);
+
+      const baseGold = makeTestState({ map }).gold;
+      let st = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'human' },
+        castleOwners: { [keepKey]: 'player' },
+        castleLevels: { [keepKey]: 1 },
+        territoryRings: { [keepKey]: 2 },
+        gold: { ...baseGold, player: 5000, enemy: 100 },
+        units: [
+          createGameUnit('p-k', 'warrior', 'player', { col: 10, row: 10 }, { race: 'orc' }),
+          createGameUnit('e-k', 'warrior', 'enemy', { col: 0, row: 0 }, { race: 'human' }),
+        ],
+      });
+
+      let prevIncome = getFactionIncome(st, 'player');
+      expect(prevIncome.territoryTileCount).toBeGreaterThan(0);
+
+      for (let targetLv = 2; targetLv <= MAX_CASTLE_LEVEL; targetLv++) {
+        const upg = upgradeBuilding(st, keepCoord);
+        expect(upg.upgraded).toBe(true);
+        expect(upg.nextLevel).toBe(targetLv);
+        st = upg.state;
+        const expectedRadius = targetLv + 1; // Lv2->3 .. Lv7->8
+        expect(st.territoryRings?.[keepKey]).toBe(expectedRadius);
+
+        // Ring boundary natural tile becomes desert (orc biome)
+        const westRingTile = { col: 10 - expectedRadius, row: 10 };
+        expect(getTerrainAt(st.map, westRingTile)?.id).toBe('desert');
+
+        // River, bridge, and mountain are strictly preserved
+        expect(getTerrainAt(st.map, { col: 15, row: 10 })?.id).toBe('river');
+        expect(getTerrainAt(st.map, { col: 16, row: 10 })?.id).toBe('bridge');
+        expect(getTerrainAt(st.map, { col: 17, row: 10 })?.id).toBe('mountain');
+
+        const curIncome = getFactionIncome(st, 'player');
+        expect(curIncome.territoryTileCount).toBeGreaterThan(prevIncome.territoryTileCount);
+        expect(curIncome.territoryIncomeCap).toBe(getTerritoryIncomeCap(targetLv));
+        expect(curIncome.territoryIncome).toBeGreaterThan(prevIncome.territoryIncome);
+        expect(curIncome.castleIncome).toBe(getCastleGoldIncome(targetLv));
+        expect(getSidePopulationCap(st, 'player')).toBe(getCastlePopulationCap(targetLv));
+        expect(curIncome.totalIncome).toBe(
+          curIncome.baseIncome +
+            curIncome.villageIncome +
+            curIncome.townIncome +
+            curIncome.castleIncome +
+            curIncome.territoryIncome,
+        );
+        prevIncome = curIncome;
+      }
+
+      // Lv7 territory income snowballs with multiplier and is applied in endTurn
+      expect(prevIncome.territoryIncomeCap).toBe(getTerritoryIncomeCap(MAX_CASTLE_LEVEL, 1));
+      expect(prevIncome.territoryIncome).toBe(
+        getTerritoryGoldIncome(prevIncome.territoryTileCount, MAX_CASTLE_LEVEL, 1),
+      );
+      expect(prevIncome.territoryIncome).toBeGreaterThanOrEqual(20);
+      const goldBefore = st.gold.player;
+      const afterEnemy = endTurn(st);
+      const backToPlayer = endTurn(afterEnemy);
+      expect(backToPlayer.gold.player).toBe(goldBefore + prevIncome.totalIncome);
+
+      // 3. Full frontline promotion chain: village (R1) -> town (R2) -> castle Lv1 (R3) -> Lv2..Lv7 (R4..R9)
+      const promoRows = Array.from({ length: 23 }, () => 'G'.repeat(23).split(''));
+      promoRows[11][11] = 'V';
+      const promoMap = createMapFromAscii(promoRows.map((r) => r.join('')));
+      const promoCoord = { col: 11, row: 11 };
+      const promoKey = hexKey(promoCoord);
+      let promoSt = makeTestState({
+        map: promoMap,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'night-elf', enemy: 'human' },
+        villageOwners: { [promoKey]: 'player' },
+        castleOwners: {},
+        gold: { ...makeTestState({ map: promoMap }).gold, player: 8000 },
+        units: [
+          createGameUnit('p-pro', 'warrior', 'player', { col: 0, row: 0 }, { race: 'night-elf' }),
+          createGameUnit('e-pro', 'warrior', 'enemy', { col: 22, row: 22 }, { race: 'human' }),
+        ],
+      });
+      let prevPromoCount = getBuildingTerritoryHexes(promoSt, promoCoord).length;
+
+      // village -> town (R2)
+      const toTown = upgradeBuilding(promoSt, promoCoord);
+      expect(toTown.upgraded).toBe(true);
+      promoSt = toTown.state;
+      expect(promoSt.territoryRings?.[promoKey]).toBe(2);
+      const townCount = getBuildingTerritoryHexes(promoSt, promoCoord).length;
+      expect(townCount).toBeGreaterThan(prevPromoCount);
+      prevPromoCount = townCount;
+
+      // town -> castle Lv1 (R3, strictly +1 over town R2)
+      const toCastle = upgradeBuilding(promoSt, promoCoord);
+      expect(toCastle.upgraded).toBe(true);
+      expect(toCastle.nextLevel).toBe(1);
+      promoSt = toCastle.state;
+      expect(promoSt.territoryRings?.[promoKey]).toBe(3);
+      const castleLv1Count = getBuildingTerritoryHexes(promoSt, promoCoord).length;
+      expect(castleLv1Count).toBeGreaterThan(prevPromoCount);
+      prevPromoCount = castleLv1Count;
+
+      // castle Lv1 -> Lv7 (R4..R9, strictly +1 ring per level)
+      for (let targetLv = 2; targetLv <= MAX_CASTLE_LEVEL; targetLv++) {
+        const upg = upgradeBuilding(promoSt, promoCoord);
+        expect(upg.upgraded).toBe(true);
+        expect(upg.nextLevel).toBe(targetLv);
+        promoSt = upg.state;
+        expect(promoSt.territoryRings?.[promoKey]).toBe(targetLv + 2);
+        const curCount = getBuildingTerritoryHexes(promoSt, promoCoord).length;
+        expect(curCount).toBeGreaterThan(prevPromoCount);
+        prevPromoCount = curCount;
+      }
+    });
+
+    it('schedules seeded delayed respawn (6..12 turns) on cleared wild nests, relocates if occupied by a building, and safely postpones when no site is available', () => {
+      const base = createInitialSkirmishState(20270101, 'beast-tide-pass-6p', undefined, 6);
+      const targetNest = (base.nests ?? []).find((n) => n.nestKind === 'wild' && n.alive)!;
+      expect(targetNest).toBeDefined();
+
+      // Remove guardian so clearWildNest succeeds
+      const unguarded: GameState = {
+        ...base,
+        turn: 4,
+        units: base.units.filter((u) => u.id !== targetNest.guardianUnitId),
+      };
+      const cleared = clearWildNest(unguarded, targetNest.id, 'player');
+      const clearedNest = (cleared.nests ?? []).find((n) => n.id === targetNest.id)!;
+      expect(clearedNest.alive).toBe(false);
+      expect(clearedNest.respawnTurn).toBeDefined();
+      const expectedDelay = computeWildNestRespawnDelay(unguarded.rngSeed, unguarded.turn, targetNest.id);
+      expect(expectedDelay).toBeGreaterThanOrEqual(WILD_NEST_RESPAWN_MIN_DELAY);
+      expect(expectedDelay).toBeLessThanOrEqual(WILD_NEST_RESPAWN_MAX_DELAY);
+      expect(clearedNest.respawnTurn).toBe(unguarded.turn + expectedDelay);
+
+      // Before respawnTurn: stays dead
+      const beforeDue = runCreepPhase({
+        ...cleared,
+        turn: clearedNest.respawnTurn! - 1,
+      });
+      expect((beforeDue.nests ?? []).find((n) => n.id === targetNest.id)?.alive).toBe(false);
+
+      // Occupy the original center with a player village; at respawnTurn it must relocate cleanly without overwriting the village
+      const origCenter = targetNest.center;
+      const origKey = hexKey(origCenter);
+      const tilesWithVillage = cleared.map.tiles.map((rowArr, r) =>
+        r === origCenter.row
+          ? rowArr.map((t, c) => (c === origCenter.col ? ('village' as const) : t))
+          : rowArr,
+      );
+      const atDue = runCreepPhase({
+        ...cleared,
+        turn: clearedNest.respawnTurn!,
+        map: { ...cleared.map, tiles: tilesWithVillage },
+        villageOwners: { ...cleared.villageOwners, [origKey]: 'player' },
+      });
+      const respawned = (atDue.nests ?? []).find((n) => n.id === targetNest.id)!;
+      expect(respawned.alive).toBe(true);
+      expect(respawned.level).toBe(1);
+      expect(respawned.respawnTurn).toBeUndefined();
+      expect(hexKey(respawned.center)).not.toBe(origKey);
+      // Original village is preserved
+      expect(getTerrainAt(atDue.map, origCenter)?.id).toBe('village');
+      expect(atDue.villageOwners[origKey]).toBe('player');
+      // Respawned guardian obeys family whitelist & territoryRings is synced
+      const guardian = atDue.units.find((u) => u.id === respawned.guardianUnitId && u.hp > 0)!;
+      expect(guardian).toBeDefined();
+      expect(
+        isTemplateAllowedForWildFamily(getNestWildFamilyId(respawned), guardian.typeId),
+      ).toBe(true);
+      expect(atDue.territoryRings?.[respawned.id]).toBe(1);
+
+      // Tiny crowded map where every tile is within castle min distance -> safely postpones respawnTurn
+      const tinyMap = createMapFromAscii([
+        'GGGGGGG',
+        'GGGGGGG',
+        'GGGCGGG',
+        'GGGGGGG',
+        'GGGGGGG',
+      ]);
+      const blockedNest: WildNest = {
+        id: 'nest-blocked-1',
+        family: 'gnoll',
+        poolFamily: 'gnoll',
+        center: { col: 1, row: 1 },
+        level: 1,
+        nextUpgradeTurn: 99,
+        nextSpawnTurn: 99,
+        respawnTurn: 10,
+        alive: false,
+        nestKind: 'wild',
+      };
+      const blockedSt = makeTestState({
+        map: tinyMap,
+        turn: 10,
+        castleOwners: { [hexKey({ col: 3, row: 2 })]: 'player' },
+        nests: [blockedNest],
+        units: [
+          createGameUnit('p-tiny', 'warrior', 'player', { col: 3, row: 2 }),
+          createGameUnit('e-tiny', 'warrior', 'enemy', { col: 6, row: 4 }),
+        ],
+      });
+      const postponedSt = runCreepPhase(blockedSt);
+      const postponedNest = (postponedSt.nests ?? []).find((n) => n.id === 'nest-blocked-1')!;
+      expect(postponedNest.alive).toBe(false);
+      expect(postponedNest.respawnTurn).toBe(10 + WILD_NEST_RESPAWN_RETRY_DELAY);
+    });
+
+    it('links hero recruitment cap to owned castle cluster count, preserves living heroes on castle loss, and blocks over-cap recruitment for both player and AI', () => {
+      // Build a map with 2 separate player castles (plus annexes on castle 1 to verify annexes count as 1 cluster) and 1 enemy castle
+      const map = createMapFromAscii([
+        'CCGGGGGGGGCGG',
+        'CGGGGGGGGGGGG',
+        'GGGGGGGGGGGGG',
+        'GGGGGGGGGGCCC',
+      ]);
+      const orcHeroes = getFactionHeroIds(FACTION_PRESETS.orc);
+      expect(orcHeroes.length).toBeGreaterThanOrEqual(2);
+      const [hero1, hero2] = orcHeroes;
+
+      // Start with 1 castle (3 connected hexes -> castleCount = 1)
+      let st = makeTestState({
+        map,
+        factions: { ...DEFAULT_FACTION_MATCHUP, player: 'orc', enemy: 'human' },
+        castleOwners: {
+          '0,0': 'player',
+          '1,0': 'player',
+          '0,1': 'player',
+          '10,3': 'enemy',
+          '11,3': 'enemy',
+          '12,3': 'enemy',
+        },
+        castleLevels: { '0,0': 2, '10,3': 1 },
+        gold: { ...makeTestState({ map }).gold, player: 1000, enemy: 500 },
+        units: [
+          createGameUnit('p-lord', 'warrior', 'player', { col: 2, row: 1 }, { race: 'orc', isHero: true, isStartingLord: true }),
+          createGameUnit('e-lord', 'warrior', 'enemy', { col: 9, row: 3 }, { race: 'human', isHero: true, isStartingLord: true }),
+        ],
+      });
+
+      expect(getSideCastleCount(st, 'player')).toBe(1);
+      expect(getSideHeroCounts(st, 'player')).toMatchObject({
+        castleCount: 1,
+        formalRacialHeroCount: 0,
+        maxFormalRacialHeroes: 1,
+        maxExtraHeroes: 1,
+      });
+
+      // Recruit 1st racial hero -> allowed
+      const rec1 = recruitUnit(st, hero1, { col: 0, row: 0 });
+      expect(rec1.recruitedUnit?.typeId).toBe(hero1);
+      st = rec1.state;
+
+      // Trying to recruit 2nd racial hero with only 1 castle -> blocked with clear castle-cap reason
+      const check2Blocked = canRecruitHero(st, 'player', hero2);
+      expect(check2Blocked.allowed).toBe(false);
+      expect(check2Blocked.reason).toContain('已達英雄上限：1/1');
+      const rec2Blocked = recruitUnit(st, hero2, { col: 1, row: 0 });
+      expect(rec2Blocked.recruitedUnit).toBeNull();
+
+      // Gain a 2nd independent castle at (10,0) -> hero cap increases to 2 and 2nd hero is now allowed!
+      const withTwoCastles: GameState = {
+        ...st,
+        castleOwners: { ...st.castleOwners, '10,0': 'player' },
+        castleLevels: { ...st.castleLevels, '10,0': 1 },
+      };
+      expect(getSideCastleCount(withTwoCastles, 'player')).toBe(2);
+      expect(getSideHeroCounts(withTwoCastles, 'player').maxFormalRacialHeroes).toBe(2);
+      expect(canRecruitHero(withTwoCastles, 'player', hero2).allowed).toBe(true);
+
+      const rec2 = recruitUnit(withTwoCastles, hero2, { col: 10, row: 0 });
+      expect(rec2.recruitedUnit?.typeId).toBe(hero2);
+      expect(getSideHeroCounts(rec2.state, 'player')).toMatchObject({
+        castleCount: 2,
+        formalRacialHeroCount: 2,
+        maxFormalRacialHeroes: 2,
+      });
+
+      // Lose the 2nd castle -> both existing heroes remain alive, cap drops to 1, and over-cap recruitment is blocked
+      const lostCastleOwners = { ...rec2.state.castleOwners };
+      delete lostCastleOwners['10,0'];
+      const afterLoss: GameState = {
+        ...rec2.state,
+        castleOwners: lostCastleOwners,
+      };
+      expect(getSideCastleCount(afterLoss, 'player')).toBe(1);
+      expect(afterLoss.units.filter((u) => u.faction === 'player' && !u.isStartingLord && u.isHero)).toHaveLength(2);
+      expect(getSideHeroCounts(afterLoss, 'player')).toMatchObject({
+        castleCount: 1,
+        formalRacialHeroCount: 2,
+        maxFormalRacialHeroes: 1,
+      });
+      // Extra hybrid hero track (Rexxar, orc x ogre bloodline) has 0/1 with 1 castle, then 0/0 at 0 castles
+      const hybridCheck = canRecruitHero(afterLoss, 'player', 'hero-hybrid-rexxar');
+      expect(hybridCheck.allowed).toBe(true); // extra track has 0/1
+      const afterZeroCastles: GameState = {
+        ...afterLoss,
+        castleOwners: { '10,3': 'enemy', '11,3': 'enemy', '12,3': 'enemy' },
+      };
+      expect(getSideCastleCount(afterZeroCastles, 'player')).toBe(0);
+      expect(canRecruitHero(afterZeroCastles, 'player', 'hero-hybrid-rexxar').allowed).toBe(false);
+      expect(canRecruitHero(afterZeroCastles, 'player', 'hero-hybrid-rexxar').reason).toContain('已達英雄上限：0/0');
+      // Living heroes are still preserved even at 0 castles
+      expect(afterZeroCastles.units.filter((u) => u.faction === 'player' && !u.isStartingLord && u.isHero)).toHaveLength(2);
     });
   });
 });

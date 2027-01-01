@@ -101,8 +101,11 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
   const formalHeroMax = heroCounts?.maxFormalRacialHeroes ?? 1;
   const extraHeroUsed = heroCounts?.extraHeroCount ?? 0;
   const extraHeroMax = heroCounts?.maxExtraHeroes ?? 1;
+  const ownedCastleCount = heroCounts?.castleCount ?? formalHeroMax;
   const formalHeroAtCap = formalHeroUsed >= formalHeroMax;
   const extraHeroAtCap = extraHeroUsed >= extraHeroMax;
+  const formalHeroCapReason = `已達英雄上限：${formalHeroUsed}/${formalHeroMax}，佔領或升格更多城堡以解鎖`;
+  const extraHeroCapReason = `已達英雄上限：${extraHeroUsed}/${extraHeroMax}，佔領或升格更多城堡以解鎖`;
   const bloodlineHybridIds = HYBRID_HERO_TEMPLATE_IDS.filter((id) =>
     hasParentRaceAffinity(UNIT_TEMPLATES[id], preset.raceId),
   );
@@ -165,7 +168,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                 className={`font-mono font-bold ${
                   formalHeroAtCap ? 'text-amber-300' : 'text-yellow-200'
                 }`}
-                title="每勢力限持有 1 位正式種族英雄（含被俘中；開場預設領主不佔名額）"
+                title={`英雄上限與己方城堡數量連動（目前 ${ownedCastleCount} 座城堡，每座城堡解鎖 1 位正式種族英雄；開場預設領主不佔名額）`}
               >
                 👑 正式英雄 {formalHeroUsed}/{formalHeroMax}
               </span>
@@ -174,7 +177,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                 className={`font-mono font-bold ${
                   extraHeroAtCap ? 'text-amber-300' : 'text-cyan-200'
                 }`}
-                title="每勢力限持有 1 位額外／混血英雄（含被俘中）"
+                title={`額外／混血英雄上限與己方城堡數量連動（目前 ${ownedCastleCount} 座城堡，每座城堡解鎖 1 位混血英雄，含被俘中）`}
               >
                 🧬 額外英雄 {extraHeroUsed}/{extraHeroMax}
               </span>
@@ -525,18 +528,24 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                       })
                       .join(' / ')}
                   </div>
+                  {heroQuotaReached && !heroGloballyTaken && (
+                    <div className="text-[11px] text-amber-300 font-semibold mt-1">
+                      ⚠️ {formalHeroCapReason}
+                    </div>
+                  )}
                 </div>
 
                 <button
                   type="button"
                   disabled={!canAfford}
+                  title={heroQuotaReached && !heroGloballyTaken ? formalHeroCapReason : undefined}
                   onClick={() => onRecruit(typeId, selectedCastle)}
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 transition-colors"
                 >
                   {heroGloballyTaken
                     ? '已在場或被俘'
                     : heroQuotaReached
-                      ? `正式英雄已滿 (${formalHeroUsed}/${formalHeroMax})`
+                      ? `已達英雄上限 (${formalHeroUsed}/${formalHeroMax})`
                       : !hasPopRoom
                         ? `人口不足（需 ${popCost}）`
                         : canAfford
@@ -621,11 +630,17 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                         })
                         .join(' / ')}
                     </div>
+                    {extraHeroAtCap && !alreadyAlive && (
+                      <div className="text-[11px] text-amber-300 font-semibold mt-1">
+                        ⚠️ {extraHeroCapReason}
+                      </div>
+                    )}
                   </div>
 
                   <button
                     type="button"
                     disabled={!canAfford}
+                    title={extraHeroAtCap && !alreadyAlive ? extraHeroCapReason : undefined}
                     onClick={() => onRecruit(typeId, selectedCastle)}
                     className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
                       isAffinity
@@ -636,7 +651,7 @@ const RecruitModal: React.FC<RecruitModalProps> = ({
                     {alreadyAlive
                       ? '已在場或被俘'
                       : extraHeroAtCap
-                        ? `額外英雄已滿 (${extraHeroUsed}/${extraHeroMax})`
+                        ? `已達英雄上限 (${extraHeroUsed}/${extraHeroMax})`
                         : !hasPopRoom
                           ? `人口不足（需 ${popCost}）`
                           : canAfford

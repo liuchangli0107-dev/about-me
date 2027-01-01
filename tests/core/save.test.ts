@@ -5,13 +5,17 @@ import {
   serializeGameSave,
 } from '../../src/core/save';
 import {
+  clearWildNest,
   createGameUnit,
   createInitialSkirmishState,
   endTurn,
+  getFactionIncome,
+  getSideHeroCounts,
   getTurnOrder,
   moveUnit,
   recruitUnit,
   getRecruitableCastleHexes,
+  upgradeBuilding,
 } from '../../src/core/state';
 
 describe('Save/Load serialization and validation', () => {
@@ -243,8 +247,9 @@ describe('Save/Load serialization and validation', () => {
     }
   });
 
-  it('round-trips 8-player (beast-tide-pass-8p) and 12-player (beast-tide-pass-12p) states with all nests intact', () => {
+  it('round-trips 6-player (beast-tide-pass-6p), 8-player (beast-tide-pass-8p), and 12-player (beast-tide-pass-12p) states with all nests intact', () => {
     for (const { mapId, count, expectedWild } of [
+      { mapId: 'beast-tide-pass-6p' as const, count: 6 as const, expectedWild: 8 },
       { mapId: 'beast-tide-pass-8p' as const, count: 8 as const, expectedWild: 7 },
       { mapId: 'beast-tide-pass-12p' as const, count: 12 as const, expectedWild: 9 },
     ]) {
@@ -383,6 +388,53 @@ describe('Save/Load serialization and validation', () => {
       const fixed = repaired.payload.state.units.find((u) => u.id === 'legacy-bad-guard')!;
       expect(fixed.typeId).toBe('murloc-oracle');
       expect(repaired.payload.state.territoryRings).toBeUndefined();
+    }
+  });
+
+  it('preserves cleared wild nest respawnTurn, expanded castle territoryRings, and territory income across save/load', () => {
+    let st = createInitialSkirmishState(20270101, 'beast-tide-pass-6p', undefined, 6, undefined, {
+      sideControl: { player: 'manual' },
+    });
+    const keepCoord = st.startingKeepCoords!.player!;
+    st = {
+      ...st,
+      activeFaction: 'player',
+      gold: { ...st.gold, player: 3000 },
+    };
+    // Upgrade player castle Lv1 -> Lv6 (R7)
+    for (let lv = 2; lv <= 6; lv++) {
+      const upg = upgradeBuilding(st, keepCoord);
+      expect(upg.upgraded).toBe(true);
+      st = upg.state;
+    }
+
+    // Clear one wild nest so respawnTurn is recorded
+    const wildNest = (st.nests ?? []).find((n) => n.nestKind === 'wild' && n.alive)!;
+    const cleared = clearWildNest(
+      { ...st, units: st.units.filter((u) => u.id !== wildNest.guardianUnitId) },
+      wildNest.id,
+      'player',
+    );
+    const clearedNestBefore = (cleared.nests ?? []).find((n) => n.id === wildNest.id)!;
+    expect(clearedNestBefore.respawnTurn).toBeGreaterThan(cleared.turn);
+    const incomeBefore = getFactionIncome(cleared, 'player');
+    expect(incomeBefore.territoryIncome).toBeGreaterThan(0);
+
+    const raw = serializeGameSave(cleared, { player: 'manual' });
+    const parsed = parseGameSave(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const loaded = parsed.payload.state;
+      const loadedNest = (loaded.nests ?? []).find((n) => n.id === wildNest.id)!;
+      expect(loadedNest.alive).toBe(false);
+      expect(loadedNest.respawnTurn).toBe(clearedNestBefore.respawnTurn);
+      expect(loaded.territoryRings).toEqual(cleared.territoryRings);
+      const incomeAfter = getFactionIncome(loaded, 'player');
+      expect(incomeAfter.territoryTileCount).toBe(incomeBefore.territoryTileCount);
+      expect(incomeAfter.territoryIncomeCap).toBe(incomeBefore.territoryIncomeCap);
+      expect(incomeAfter.territoryIncome).toBe(incomeBefore.territoryIncome);
+      expect(incomeAfter.totalIncome).toBe(incomeBefore.totalIncome);
+      expect(getSideHeroCounts(loaded, 'player')).toEqual(getSideHeroCounts(cleared, 'player'));
     }
   });
 });

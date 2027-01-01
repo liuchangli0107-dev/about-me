@@ -562,8 +562,8 @@ describe('Neutral Mercenary Camp (地圖傭兵營地) system', () => {
     expect(new Set(branches2)).toEqual(new Set(MERCENARY_BRANCH_IDS));
     expect(branches1.join(',')).not.toBe(branches2.join(','));
 
-    // 3. Pure Beast Tide maps (4p / 8p / 12p) strictly keep 0 merc camps & 0 merc guards across seeds
-    for (const btMap of ['beast-tide-pass', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
+    // 3. Pure Beast Tide maps (4p / 6p / 8p / 12p) strictly keep 0 merc camps & 0 merc guards across seeds
+    for (const btMap of ['beast-tide-pass', 'beast-tide-pass-6p', 'beast-tide-pass-8p', 'beast-tide-pass-12p'] as const) {
       const bt = createInitialSkirmishState(777, btMap, undefined, 4);
       expect(getMercCampCoords(bt.map)).toHaveLength(0);
       expect(Object.keys(bt.mercCampBranches ?? {})).toHaveLength(0);

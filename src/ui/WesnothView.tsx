@@ -3714,8 +3714,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                         ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60 font-bold'
                         : 'text-sky-300/80'
                     }`}
+                    title={`回合收入 +${blueIncome.totalIncome}G（基礎 ${blueIncome.baseIncome} · 城堡 +${blueIncome.castleIncome} · 城鎮 +${blueIncome.townIncome} · 村落 +${blueIncome.villageIncome} · 領地 ${blueIncome.territoryTileCount}格 +${blueIncome.territoryIncome}/${blueIncome.territoryIncomeCap}G${blueIncome.mercUpkeep > 0 ? ` · 傭兵維持 -${blueIncome.mercUpkeep}` : ''}）`}
                   >
-                    藍 💰{gameState.gold.player} 🏠{blueBuildingsCount} ⚔️{blueUnitsCount}
+                    藍 💰{gameState.gold.player} (+{blueIncome.netIncome}) 🏠{blueBuildingsCount} ⚔️{blueUnitsCount}
                   </span>
                   <span className="text-slate-500 font-sans font-bold text-[10px]">VS</span>
                   <span
@@ -3724,8 +3725,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                         ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60 font-bold'
                         : 'text-rose-300/80'
                     }`}
+                    title={`回合收入 +${redIncome.totalIncome}G（基礎 ${redIncome.baseIncome} · 城堡 +${redIncome.castleIncome} · 城鎮 +${redIncome.townIncome} · 村落 +${redIncome.villageIncome} · 領地 ${redIncome.territoryTileCount}格 +${redIncome.territoryIncome}/${redIncome.territoryIncomeCap}G${redIncome.mercUpkeep > 0 ? ` · 傭兵維持 -${redIncome.mercUpkeep}` : ''}）`}
                   >
-                    紅 💰{gameState.gold.enemy} 🏠{redBuildingsCount} ⚔️{redUnitsCount}
+                    紅 💰{gameState.gold.enemy} (+{redIncome.netIncome}) 🏠{redBuildingsCount} ⚔️{redUnitsCount}
                   </span>
                 </span>
               ) : (
@@ -3738,7 +3740,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                     {isAiTurn ? '🤖 ' : ''}
                     {getSideLabel(gameState, gameState.activeFaction)}
                   </span>
-                  <span className="text-yellow-200 font-bold">
+                  <span
+                    className="text-yellow-200 font-bold"
+                    title={`回合收入 +${activeIncome.totalIncome}G（基礎 ${activeIncome.baseIncome} · 城堡 +${activeIncome.castleIncome} · 城鎮 +${activeIncome.townIncome} · 村落 +${activeIncome.villageIncome} · 領地 ${activeIncome.territoryTileCount}格 +${activeIncome.territoryIncome}/${activeIncome.territoryIncomeCap}G${activeIncome.mercUpkeep > 0 ? ` · 傭兵維持 -${activeIncome.mercUpkeep}` : ''}）`}
+                  >
                     💰{activeGold} (+{activeIncome.totalIncome})
                   </span>
                   <span className="hidden sm:inline text-slate-300">
