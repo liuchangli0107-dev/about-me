@@ -228,6 +228,9 @@ const BASE_HEX_SIZE = 44;
 const ZOOM_MIN = 0.8;
 const ZOOM_MAX = 2.8;
 const ZOOM_STEP = 0.2;
+/** 地圖平移外圍緩衝（px）：右下／上方邊緣可拖至畫面中央操作，避開 HUD 與操作列 */
+const MAP_PAN_BUFFER_X = 360;
+const MAP_PAN_BUFFER_Y = 420;
 
 const DEFAULT_CAMERA_VIEW = {
   zoomScale: 1,
@@ -297,6 +300,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
       : false,
   );
   const [dismissedTurn1Banner, setDismissedTurn1Banner] = useState<boolean>(false);
+  const [expandedEnvoyUnitId, setExpandedEnvoyUnitId] = useState<string | null>(null);
+  const [isUnitCardMinimized, setIsUnitCardMinimized] = useState<boolean>(false);
   const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
   const [showCoordinates, setShowCoordinates] = useState<boolean>(false);
@@ -1779,6 +1784,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         e.preventDefault();
         handleWaitSelectedUnit();
       } else if (e.key === 'Escape') {
+        setExpandedEnvoyUnitId((prev) => (prev ? null : prev));
+        setShowGameMenu((prev) => (prev ? false : prev));
         setInspectedTarget((prev) => (prev ? null : prev));
       }
     };
@@ -2012,8 +2019,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     );
     const worldRect = getMapWorldRect(gameState.map, BASE_HEX_SIZE);
     const scaledZoom = baseCam.zoom * cameraView.zoomScale;
-    const contentWidth = worldRect.width * scaledZoom + 80;
-    const contentHeight = worldRect.height * scaledZoom + 120;
+    // 外圍緩衝邊距：讓地圖邊緣（尤其右下角）可拖曳至畫面中央，不被 HUD／側欄／捲軸遮擋
+    const contentWidth = worldRect.width * scaledZoom + MAP_PAN_BUFFER_X;
+    const contentHeight = worldRect.height * scaledZoom + MAP_PAN_BUFFER_Y;
     const overflowX = Math.max(0, contentWidth - viewport.width);
     const overflowY = Math.max(0, contentHeight - viewport.height);
     const maxPanX = overflowX / 2;
@@ -3237,6 +3245,356 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
   const modalAttacker = pendingCombat
     ? gameState.units.find((u) => u.id === pendingCombat.attackerId) ?? null
     : null;
+  const townCoreSection = (() => {
+    if (activeTownCores <= 0 || gameState.winner !== null) return null;
+    const canAct =
+      !isAiTurn &&
+      selectedUnit &&
+      selectedUnit.faction === gameState.activeFaction &&
+      !selectedUnit.isEnvoy &&
+      !selectedUnit.summonerId;
+    const check = canAct
+      ? buildVillageWithTownCore(gameState, gameState.activeFaction, selectedUnit.id)
+      : null;
+    return (
+      <div className="mb-2.5 p-2.5 rounded-xl bg-amber-950/50 border border-amber-400/50 space-y-1.5 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-amber-200 font-bold">🏛️ 城鎮核心 ×{activeTownCores}</span>
+          <span className="text-[10px] text-amber-200/70">建立 Lv1 村莊（人口 +2）</span>
+        </div>
+        {canAct && selectedUnit ? (
+          <button
+            type="button"
+            disabled={!check?.built}
+            onClick={() => handleBuildVillageWithTownCore(selectedUnit.id)}
+            className="w-full px-2.5 py-1.5 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm transition-colors"
+          >
+            🏛️ 以「{selectedUnit.name}」建立村莊（消耗 1 核心）
+          </button>
+        ) : (
+          <div className="text-[11px] text-amber-200/80">
+            請先在地圖選取一名己方單位，並移至合法中立空地。
+          </div>
+        )}
+        {canAct && check && !check.built && check.error && (
+          <div className="text-[11px] text-amber-200/80">{check.error}</div>
+        )}
+      </div>
+    );
+  })();
+
+  const envoySection = selectedUnit &&
+              !isInteractionLocked &&
+              gameState.winner === null &&
+              selectedUnit.isEnvoy &&
+              !selectedUnit.hasAttacked &&
+              (() => {
+                const mercOpt = getEnvoyMercTreatyOption(gameState, selectedUnit.id);
+                const factionOpts = getEnvoyTreatyOptions(gameState, selectedUnit.id);
+                const isActionableMerc = Boolean(
+                  mercOpt &&
+                    (mercOpt.canSignNonAggression ||
+                      mercOpt.canCancelNonAggression ||
+                      mercOpt.canSignMutualDefense ||
+                      mercOpt.canCancelMutualDefense),
+                );
+                const sortedFactionOpts = [...factionOpts].sort((a, b) => {
+                  const aAct =
+                    a.canSignNonAggression ||
+                    a.canCancelNonAggression ||
+                    a.canSignMutualDefense ||
+                    a.canCancelMutualDefense
+                      ? 1
+                      : 0;
+                  const bAct =
+                    b.canSignNonAggression ||
+                    b.canCancelNonAggression ||
+                    b.canSignMutualDefense ||
+                    b.canCancelMutualDefense
+                      ? 1
+                      : 0;
+                  if (bAct !== aAct) return bAct - aAct;
+                  return b.friendliness - a.friendliness;
+                });
+                const actionableCount =
+                  (isActionableMerc ? 1 : 0) +
+                  sortedFactionOpts.filter(
+                    (o) =>
+                      o.canSignNonAggression ||
+                      o.canCancelNonAggression ||
+                      o.canSignMutualDefense ||
+                      o.canCancelMutualDefense,
+                  ).length;
+                const isExpanded = expandedEnvoyUnitId === selectedUnit.id;
+
+                if (!isExpanded) {
+                  return (
+                    <div className="w-full mb-2.5 px-2.5 py-1.5 rounded-xl bg-sky-950/60 border border-sky-400/50 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-sky-200 font-bold">
+                        🕊️ 外交使者條約談判
+                      </span>
+                      <span className="text-[11px] text-slate-300">
+                        {actionableCount > 0
+                          ? `可操作 ${actionableCount} 項`
+                          : `共 ${factionOpts.length} 國 · 友好 ≥ 50 可簽約（點地圖格可直接移動）`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedEnvoyUnitId(selectedUnit.id)}
+                        className="px-2.5 py-0.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold transition-colors shrink-0"
+                      >
+                        ▼ 展開談判
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    onWheel={(e) => e.stopPropagation()}
+                    className="w-full mb-2.5 px-2.5 py-2 rounded-xl bg-sky-950/60 border border-sky-400/50 flex flex-col gap-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-sky-200 font-bold shrink-0">
+                      <span className="truncate">
+                        🕊️ 外交使者條約談判（友好 ≥ 50 互不侵犯 · 友好 100 互相安保）
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedEnvoyUnitId(null)}
+                          title="收合外交使者條約談判面板（Esc）"
+                          aria-label="收合外交使者條約談判面板"
+                          className="px-2 py-0.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-600 text-[11px] font-semibold transition-colors"
+                        >
+                          ▲ 收合
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedEnvoyUnitId(null)}
+                          title="關閉（Esc）"
+                          aria-label="關閉外交使者條約談判面板"
+                          className="px-1.5 py-0.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-600 text-[11px] font-bold transition-colors"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 max-h-[min(38dvh,260px)] overflow-y-auto overscroll-contain pr-1">
+                      {mercOpt && (
+                        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-500/45">
+                          <span className="font-semibold text-amber-200">
+                            ⛺ 中立傭兵營地
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                              mercOpt.friendliness >= 100
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : mercOpt.friendliness >= 50
+                                  ? 'bg-sky-500/25 text-sky-200'
+                                  : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            友好 +{mercOpt.friendliness}
+                          </span>
+                          {mercOpt.canSignNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                            >
+                              🕊️ 簽訂互不侵犯
+                            </button>
+                          )}
+                          {mercOpt.canCancelNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互不侵犯
+                            </button>
+                          )}
+                          {mercOpt.canSignMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
+                            >
+                              🛡️ 簽訂互相安保
+                            </button>
+                          )}
+                          {mercOpt.canCancelMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互相安保
+                            </button>
+                          )}
+                          {!isActionableMerc && (
+                            <span className="text-[11px] text-slate-400">需友好 ≥ 50</span>
+                          )}
+                        </div>
+                      )}
+                      {sortedFactionOpts.map((opt) => (
+                        <div
+                          key={`envoy-${opt.targetFaction}`}
+                          className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700/80"
+                        >
+                          <span className="font-semibold text-slate-200">
+                            {opt.targetLabel}
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                              opt.friendliness >= 100
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : opt.friendliness >= 50
+                                  ? 'bg-sky-500/25 text-sky-200'
+                                  : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            友好 {opt.friendliness >= 0 ? `+${opt.friendliness}` : opt.friendliness}
+                          </span>
+                          {opt.canSignNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                            >
+                              🕊️ 簽訂互不侵犯
+                            </button>
+                          )}
+                          {opt.canCancelNonAggression && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互不侵犯
+                            </button>
+                          )}
+                          {opt.canSignMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'sign')
+                              }
+                              className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
+                            >
+                              🛡️ 簽訂互相安保
+                            </button>
+                          )}
+                          {opt.canCancelMutualDefense && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'cancel')
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
+                            >
+                              ✖ 取消互相安保
+                            </button>
+                          )}
+                          {!opt.canSignNonAggression &&
+                            !opt.canCancelNonAggression &&
+                            !opt.canSignMutualDefense &&
+                            !opt.canCancelMutualDefense && (
+                              <span className="text-[11px] text-slate-500">需友好 ≥ 50</span>
+                            )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })();
+
+  const endTurnLabel = isMultiplayerSyncing
+    ? '⟳ 同步戰局中...'
+    : isAiTurn
+      ? isMultiplayer && !isRoomHost && !isManualAiTakeover
+        ? '⏳ 等待房主執行 AI 回合…'
+        : '🤖 AI 行動中...'
+      : isMultiplayer && !isMyMultiplayerTurn
+        ? '⏳ 等待對手回合...'
+        : readyUnits.length > 0
+          ? `結束回合（尚有 ${readyUnits.length} 單位）`
+          : '✓ 結束回合';
+
+  const actionBar = (
+    <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 p-2.5 space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {canRecruitNow && (
+          <button
+            type="button"
+            onClick={() => {
+              if (availableCastles.length > 0) setRecruitCastle(availableCastles[0]);
+              setShowStatsDrawer(false);
+            }}
+            title="於空格己方城堡召喚單位"
+            className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border border-yellow-400/50 transition-colors whitespace-nowrap"
+          >
+            🏰 召喚
+          </button>
+        )}
+        {accessibleMercCamps.length > 0 && !isInteractionLocked && gameState.winner === null && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMercCamp(accessibleMercCamps[0]);
+              setShowStatsDrawer(false);
+            }}
+            title="開啟鄰近中立傭兵營地"
+            className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-orange-500/20 hover:bg-orange-500/35 text-orange-200 border border-orange-400/50 transition-colors whitespace-nowrap"
+          >
+            ⛺ 傭兵 ({accessibleMercCamps.length})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={handleUndo}
+          disabled={!undoAvailable || isInteractionLocked}
+          title="撤銷上一步（Cmd/Ctrl + Z）"
+          className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/85 hover:bg-slate-700 disabled:opacity-40 text-amber-200 border border-slate-700/90 transition-colors whitespace-nowrap"
+        >
+          ↩ 上一步{undoAvailable ? ` (${history.past.length})` : ''}
+        </button>
+        <button
+          type="button"
+          onClick={handleSelectNextReadyUnit}
+          disabled={isInteractionLocked || gameState.winner !== null || readyUnits.length === 0}
+          title="跳選下一個待命單位並聚焦鏡頭（Tab / N）"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-800/85 hover:bg-slate-700 disabled:opacity-40 text-sky-200 border border-sky-500/45 transition-colors whitespace-nowrap"
+        >
+          <span>⏭ 下一個</span>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-sky-500 text-slate-950">
+            {readyUnits.length}
+          </span>
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={handleEndTurn}
+        disabled={gameState.winner !== null || isInteractionLocked}
+        className="w-full px-4 py-2.5 rounded-2xl text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-lg shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all whitespace-nowrap"
+      >
+        {endTurnLabel}
+      </button>
+    </div>
+  );
+
   const modalDefender = pendingCombat
     ? gameState.units.find((u) => u.id === pendingCombat.defenderId) ?? null
     : null;
@@ -3288,7 +3646,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             aria-valuemin={0}
             aria-valuemax={100}
             onPointerDown={(e) => handleScrollbarTrackPointerDown('x', e)}
-            className="absolute bottom-1 left-3 right-6 z-30 h-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
+            className="absolute bottom-1 left-3 right-6 z-10 h-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
           >
             <div
               onPointerDown={(e) => handleScrollbarThumbPointerDown('x', e)}
@@ -3319,7 +3677,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             aria-valuemin={0}
             aria-valuemax={100}
             onPointerDown={(e) => handleScrollbarTrackPointerDown('y', e)}
-            className="absolute top-14 bottom-5 right-1 z-30 w-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
+            className="absolute top-14 bottom-5 right-1 z-10 w-3 rounded-full bg-slate-900/80 border border-slate-700/85 backdrop-blur-sm cursor-pointer shadow-lg"
           >
             <div
               onPointerDown={(e) => handleScrollbarThumbPointerDown('y', e)}
@@ -3340,13 +3698,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         )}
       </div>
 
-      {/* Floating Game HUD Overlay (pointer-events-none outer; pointer-events-auto on interactive controls) */}
-      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-2 p-2 sm:p-3">
+      {/* Floating Game HUD Overlay (pointer-events-none outer; pointer-events-auto only on interactive controls) */}
+      <div
+        className={`pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-2 p-2 sm:p-3 ${
+          mapScrollMetrics.showX ? 'pb-5 sm:pb-6' : ''
+        } ${mapScrollMetrics.showY ? 'pr-5 sm:pr-6' : ''}`}
+      >
         {/* TOP HUD BAR: Left Menu | Center Compact Status Bar | Right Zoom + Terrain Tooltip */}
-        <div className="flex items-start justify-between gap-2 min-w-0">
+        <div className="pointer-events-none flex items-start justify-between gap-2 min-w-0">
           {/* Top-Left: Collapsible Game Menu + Quick Home + Multiplayer + Envoy */}
-          <div className="pointer-events-auto relative shrink-0">
-            <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="pointer-events-none relative shrink-0">
+            <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowGameMenu((v) => !v)}
@@ -3420,7 +3782,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             </div>
 
             {showGameMenu && (
-              <div className="mt-2 w-72 sm:w-80 max-h-[80vh] overflow-y-auto ui-hud-panel rounded-2xl p-3 space-y-3 text-xs">
+              <div className="pointer-events-auto absolute top-full left-0 mt-2 z-40 w-72 sm:w-80 max-h-[80vh] overflow-y-auto ui-hud-panel rounded-2xl p-3 space-y-3 text-xs">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <span className="font-extrabold text-slate-100">⚔️ 遊戲選單與設定</span>
                   <button
@@ -3696,7 +4058,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           {/* Top-Center: Compact Single-Line Status Bar (Click to open Slide-over Drawer) */}
-          <div className="pointer-events-auto flex flex-col items-center gap-1.5 min-w-0 flex-1 max-w-[min(64vw,760px)]">
+          <div className="pointer-events-none flex flex-col items-center gap-1.5 min-w-0 flex-1 max-w-[min(100%,760px)] [&>*]:pointer-events-auto">
             <button
               type="button"
               onClick={() => setShowStatsDrawer((v) => !v)}
@@ -4057,162 +4419,6 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 </div>
               )}
 
-            {selectedUnit &&
-              !isInteractionLocked &&
-              gameState.winner === null &&
-              selectedUnit.isEnvoy &&
-              !selectedUnit.hasAttacked && (
-                <div className="px-3 py-2 rounded-xl bg-sky-950/92 border border-sky-400/55 shadow-xl backdrop-blur-md flex flex-col gap-1.5 text-xs max-w-[92vw]">
-                  <div className="flex items-center justify-between gap-2 text-sky-200 font-bold">
-                    <span>🕊️ 外交使者條約談判（友好 ≥ 50 互不侵犯 · 友好 100 互相安保）</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(() => {
-                      const mercOpt = getEnvoyMercTreatyOption(gameState, selectedUnit.id);
-                      if (!mercOpt) return null;
-                      return (
-                        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-500/45">
-                          <span className="font-semibold text-amber-200">
-                            ⛺ 中立傭兵營地
-                          </span>
-                          <span
-                            className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
-                              mercOpt.friendliness >= 100
-                                ? 'bg-emerald-500/25 text-emerald-200'
-                                : mercOpt.friendliness >= 50
-                                  ? 'bg-sky-500/25 text-sky-200'
-                                  : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            友好 +{mercOpt.friendliness}
-                          </span>
-                          {mercOpt.canSignNonAggression && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'sign')
-                              }
-                              className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
-                            >
-                              🕊️ 簽訂互不侵犯
-                            </button>
-                          )}
-                          {mercOpt.canCancelNonAggression && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleEnvoyMercTreaty(selectedUnit.id, 'non_aggression', 'cancel')
-                              }
-                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
-                            >
-                              ✖ 取消互不侵犯
-                            </button>
-                          )}
-                          {mercOpt.canSignMutualDefense && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'sign')
-                              }
-                              className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
-                            >
-                              🛡️ 簽訂互相安保
-                            </button>
-                          )}
-                          {mercOpt.canCancelMutualDefense && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleEnvoyMercTreaty(selectedUnit.id, 'mutual_defense', 'cancel')
-                              }
-                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
-                            >
-                              ✖ 取消互相安保
-                            </button>
-                          )}
-                          {!mercOpt.canSignNonAggression &&
-                            !mercOpt.canCancelNonAggression &&
-                            !mercOpt.canSignMutualDefense &&
-                            !mercOpt.canCancelMutualDefense && (
-                              <span className="text-[11px] text-slate-400">需友好 ≥ 50</span>
-                            )}
-                        </div>
-                      );
-                    })()}
-                    {getEnvoyTreatyOptions(gameState, selectedUnit.id).map((opt) => (
-                      <div
-                        key={`envoy-${opt.targetFaction}`}
-                        className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700/80"
-                      >
-                        <span className="font-semibold text-slate-200">
-                          {opt.targetLabel}
-                        </span>
-                        <span
-                          className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
-                            opt.friendliness >= 100
-                              ? 'bg-emerald-500/25 text-emerald-200'
-                              : opt.friendliness >= 50
-                                ? 'bg-sky-500/25 text-sky-200'
-                                : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          友好 {opt.friendliness >= 0 ? `+${opt.friendliness}` : opt.friendliness}
-                        </span>
-                        {opt.canSignNonAggression && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'sign')
-                            }
-                            className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
-                          >
-                            🕊️ 簽訂互不侵犯
-                          </button>
-                        )}
-                        {opt.canCancelNonAggression && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'non_aggression', 'cancel')
-                            }
-                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
-                          >
-                            ✖ 取消互不侵犯
-                          </button>
-                        )}
-                        {opt.canSignMutualDefense && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'sign')
-                            }
-                            className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
-                          >
-                            🛡️ 簽訂互相安保
-                          </button>
-                        )}
-                        {opt.canCancelMutualDefense && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleEnvoyTreaty(selectedUnit.id, opt.targetFaction, 'mutual_defense', 'cancel')
-                            }
-                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 font-semibold"
-                          >
-                            ✖ 取消互相安保
-                          </button>
-                        )}
-                        {!opt.canSignNonAggression &&
-                          !opt.canCancelNonAggression &&
-                          !opt.canSignMutualDefense &&
-                          !opt.canCancelMutualDefense && (
-                            <span className="text-[11px] text-slate-500">需友好 ≥ 50</span>
-                          )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
             {selectedUnit &&
               !isInteractionLocked &&
@@ -4298,42 +4504,6 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 ))}
               </div>
             )}
-
-            {/* Town Core Build Village Floating Pill */}
-            {!isAiTurn &&
-              gameState.winner === null &&
-              selectedUnit &&
-              selectedUnit.faction === gameState.activeFaction &&
-              !selectedUnit.isEnvoy &&
-              !selectedUnit.summonerId &&
-              activeTownCores > 0 &&
-              (() => {
-                const check = buildVillageWithTownCore(
-                  gameState,
-                  gameState.activeFaction,
-                  selectedUnit.id,
-                );
-                return (
-                  <div className="px-3 py-1.5 rounded-xl bg-amber-950/92 border border-amber-400/60 shadow-xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-amber-200 font-bold">
-                      🏛️ 城鎮核心 ×{activeTownCores}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!check.built}
-                      onClick={() => handleBuildVillageWithTownCore(selectedUnit.id)}
-                      className="px-2.5 py-1 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 shadow-sm transition-colors"
-                    >
-                      🏛️ 建立村莊（消耗 1 核心）
-                    </button>
-                    {!check.built && check.error && (
-                      <span className="text-[11px] text-amber-200/80">
-                        {check.error}
-                      </span>
-                    )}
-                  </div>
-                );
-              })()}
 
             {/* Rexxar Beastmaster Split / Immediate Merge Floating Pill */}
             {rexxarPillData && (
@@ -4470,8 +4640,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           {/* Top-Right: Zoom Controls + Hover Terrain Tooltip */}
-          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0 pr-1.5 sm:pr-2">
-            <div className="flex items-center gap-1 rounded-xl bg-slate-900/85 border border-slate-700/90 px-2 py-1.5 text-xs font-mono text-slate-200 shadow-lg backdrop-blur-md whitespace-nowrap">
+          <div className="pointer-events-none flex flex-col items-end gap-1.5 shrink-0">
+            <div className="pointer-events-auto flex items-center gap-1 rounded-xl bg-slate-900/85 border border-slate-700/90 px-2 py-1.5 text-xs font-mono text-slate-200 shadow-lg backdrop-blur-md whitespace-nowrap">
               <button
                 type="button"
                 title="縮小地圖 (-20%)"
@@ -4531,9 +4701,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
               )}
             </div>
 
-            {/* Compact Hover Terrain Tooltip */}
+            {/* Compact Hover Terrain Tooltip (read-only: never intercepts map clicks/drags) */}
             {hoveredHex && (
-              <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/88 border border-slate-700/80 shadow-lg backdrop-blur-md text-[11px] font-mono text-slate-200 max-w-[230px] xl:max-w-xs max-h-[26dvh] overflow-y-auto text-right">
+              <div className="pointer-events-none px-2.5 py-1.5 rounded-xl bg-slate-900/88 border border-slate-700/80 shadow-lg backdrop-blur-md text-[11px] font-mono text-slate-200 max-w-[230px] xl:max-w-xs max-h-[26dvh] overflow-hidden text-right">
                 {hoveredVisibility === 'unexplored' ? (
                   <span className="text-slate-400">
                     🌫️ 未探索區域 ({hoveredHex.col},{hoveredHex.row})
@@ -4582,11 +4752,29 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         </div>
 
         {/* BOTTOM HUD ROW: Bottom-Left Conditional Selected Unit Card | Bottom-Right Core Turn Action Zone */}
-        <div className="flex items-end justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="pointer-events-none flex items-end justify-between gap-2 sm:gap-3 min-w-0">
           {/* Bottom-Left: Conditional Selected Unit Card (Hidden when no unit selected) */}
-          <div className="pointer-events-auto min-w-0 max-w-[min(20rem,calc(100%-11.5rem))]">
-            {selectedUnit && (
-              <div className="w-64 sm:w-72 xl:w-80 max-w-full max-h-[min(44dvh,290px)] flex flex-col rounded-2xl bg-slate-900/90 border border-slate-700/90 shadow-2xl backdrop-blur-md overflow-hidden">
+          <div className="pointer-events-none min-w-0 shrink max-w-[min(20rem,calc(100%-13rem))]">
+            {selectedUnit && isUnitCardMinimized && (
+              <button
+                type="button"
+                onClick={() => setIsUnitCardMinimized(false)}
+                title="展開單位資訊卡"
+                aria-label="展開單位資訊卡"
+                className="pointer-events-auto inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/90 shadow-lg backdrop-blur-md text-xs font-bold text-slate-100"
+              >
+                <span>▴</span>
+                <span className="truncate">{selectedUnit.name}</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px]">
+                  Lv{selectedUnit.level}
+                </span>
+                <span className="font-mono text-emerald-300 text-[11px]">
+                  {selectedUnit.hp}/{selectedUnit.maxHp}
+                </span>
+              </button>
+            )}
+            {selectedUnit && !isUnitCardMinimized && (
+              <div className="pointer-events-auto w-64 sm:w-72 xl:w-80 max-w-full max-h-[min(44dvh,290px)] flex flex-col rounded-2xl bg-slate-900/90 border border-slate-700/90 shadow-2xl backdrop-blur-md overflow-hidden">
                 {/* Faction Accent Bar */}
                 <div
                   className={`h-1.5 w-full shrink-0 ${
@@ -4597,6 +4785,15 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                         : 'bg-amber-400'
                   }`}
                 />
+                <button
+                  type="button"
+                  onClick={() => setIsUnitCardMinimized(true)}
+                  title="最小化單位資訊卡（讓出地圖視野）"
+                  aria-label="最小化單位資訊卡"
+                  className="shrink-0 w-full py-0.5 text-[10px] font-semibold text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition-colors"
+                >
+                  ▾ 最小化
+                </button>
                 <div className="p-2.5 sm:p-3 space-y-1.5 sm:space-y-2 overflow-y-auto min-h-0">
                   {/* Unit Name, Lv & Controls */}
                   <div className="flex items-start justify-between gap-2">
@@ -4733,73 +4930,34 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             )}
           </div>
 
-          {/* Bottom-Right: Core Turn Action Zone (Thumb Hot Zone) */}
-          <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 min-w-0 shrink-0 max-w-full pr-1 sm:pr-1.5">
-            {/* Secondary Action Row */}
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              {canRecruitNow && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (availableCastles.length > 0) setRecruitCastle(availableCastles[0]);
-                  }}
-                  title="於空格己方城堡召喚單位"
-                  className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border border-yellow-400/50 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
-                >
-                  🏰 召喚
-                </button>
-              )}
-              {accessibleMercCamps.length > 0 && !isInteractionLocked && gameState.winner === null && (
-                <button
-                  type="button"
-                  onClick={() => setActiveMercCamp(accessibleMercCamps[0])}
-                  title="開啟鄰近中立傭兵營地"
-                  className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-orange-500/20 hover:bg-orange-500/35 text-orange-200 border border-orange-400/50 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
-                >
-                  ⛺ 傭兵 ({accessibleMercCamps.length})
-                </button>
-              )}
+          {/* Bottom-Right: compact End Turn shortcut (only while the right panel is collapsed) */}
+          <div
+            className={`pointer-events-none flex items-end gap-1.5 shrink-0 ${
+              isDesktopDockOpen ? 'xl:hidden' : ''
+            }`}
+          >
+            {selectedUnit?.isEnvoy && (
               <button
                 type="button"
-                onClick={handleUndo}
-                disabled={!undoAvailable || isInteractionLocked}
-                title="撤銷上一步（Cmd/Ctrl + Z）"
-                className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-semibold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-amber-200 border border-slate-700/90 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
+                onClick={() => {
+                  setExpandedEnvoyUnitId(selectedUnit.id);
+                  setIsDesktopDockOpen(true);
+                  setDrawerTab('units');
+                  setShowStatsDrawer(true);
+                }}
+                title="開啟右側面板的外交使者條約談判"
+                className="pointer-events-auto px-2.5 py-2 rounded-xl text-xs font-bold bg-sky-950/90 hover:bg-sky-900 text-sky-200 border border-sky-400/55 shadow-lg backdrop-blur-md whitespace-nowrap"
               >
-                ↩ 上一步{undoAvailable ? ` (${history.past.length})` : ''}
+                🕊️ 談判
               </button>
-              <button
-                type="button"
-                onClick={handleSelectNextReadyUnit}
-                disabled={isInteractionLocked || gameState.winner !== null || readyUnits.length === 0}
-                title="跳選下一個待命單位並聚焦鏡頭（Tab / N）"
-                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl text-xs font-bold bg-slate-900/85 hover:bg-slate-800 disabled:opacity-40 text-sky-200 border border-sky-500/45 shadow-lg backdrop-blur-md transition-colors whitespace-nowrap"
-              >
-                <span>⏭ 下一個</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-sky-500 text-slate-950">
-                  {readyUnits.length}
-                </span>
-              </button>
-            </div>
-
-            {/* Primary High-Contrast CTA: End Turn */}
+            )}
             <button
               type="button"
               onClick={handleEndTurn}
               disabled={gameState.winner !== null || isInteractionLocked}
-              className="px-4 py-2 sm:px-6 sm:py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all whitespace-nowrap shrink-0"
+              className="pointer-events-auto px-4 py-2 sm:px-5 sm:py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold tracking-wide bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 shadow-2xl shadow-emerald-950/60 ring-2 ring-emerald-300/60 transition-all whitespace-nowrap shrink-0"
             >
-              {isMultiplayerSyncing
-                ? '⟳ 同步戰局中...'
-                : isAiTurn
-                  ? isMultiplayer && !isRoomHost && !isManualAiTakeover
-                    ? '⏳ 等待房主執行 AI 回合…'
-                    : '🤖 AI 行動中...'
-                  : isMultiplayer && !isMyMultiplayerTurn
-                    ? '⏳ 等待對手回合...'
-                    : readyUnits.length > 0
-                      ? `結束回合（尚有 ${readyUnits.length} 單位）`
-                      : '✓ 結束回合'}
+              {endTurnLabel}
             </button>
           </div>
         </div>
@@ -4859,12 +5017,17 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             onClick={() => setIsDesktopDockOpen(true)}
             title={`展開我方陣營單位表（目前金幣 ${activeGold}G · 人口 ${activePopUsed}/${activePopCap}）`}
             aria-label="展開我方陣營單位表"
-            className="hidden xl:inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 right-3 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap"
+            className={`hidden xl:inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 ${
+              mapScrollMetrics.showY ? 'right-5' : 'right-3'
+            } z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap`}
           >
             <span>«</span>
             <span>📊</span>
             <span className="font-mono text-amber-200">💰{activeGold}</span>
             <span className="font-mono text-sky-300">👥{activePopUsed}/{activePopCap}</span>
+            {activeTownCores > 0 && (
+              <span className="font-mono text-amber-300">🏛️{activeTownCores}</span>
+            )}
           </button>
         )}
 
@@ -4875,11 +5038,16 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             onClick={() => setShowStatsDrawer(true)}
             title={`開啟我方陣營單位表（目前金幣 ${activeGold}G · 人口 ${activePopUsed}/${activePopCap}）`}
             aria-label="開啟我方陣營單位表"
-            className="xl:hidden inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 right-2.5 z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap"
+            className={`xl:hidden inline-flex items-center gap-1.5 absolute top-1/2 -translate-y-1/2 ${
+              mapScrollMetrics.showY ? 'right-5' : 'right-2.5'
+            } z-20 px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-sky-200 border border-slate-700 shadow-xl backdrop-blur-md text-xs font-bold transition-colors whitespace-nowrap`}
           >
             <span>📊</span>
             <span className="hidden sm:inline font-mono text-amber-200">💰{activeGold}</span>
             <span className="hidden md:inline font-mono text-sky-300">👥{activePopUsed}/{activePopCap}</span>
+            {activeTownCores > 0 && (
+              <span className="font-mono text-amber-300">🏛️{activeTownCores}</span>
+            )}
           </button>
         )}
       </div>
@@ -4927,6 +5095,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
+            {drawerTab === 'units' && townCoreSection}
+            {drawerTab === 'units' && envoySection}
             {drawerTab === 'units' ? (
               <BattleStatsPanel
                 state={gameState}
@@ -4977,6 +5147,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
               </ul>
             )}
           </div>
+          {actionBar}
         </aside>
       )}
 
@@ -5024,6 +5195,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
+              {drawerTab === 'units' && townCoreSection}
+              {drawerTab === 'units' && envoySection}
               {drawerTab === 'units' ? (
                 <BattleStatsPanel
                   state={gameState}
@@ -5076,6 +5249,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 </ul>
               )}
             </div>
+            {actionBar}
           </div>
         </div>
       )}
