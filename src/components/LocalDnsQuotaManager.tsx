@@ -4,10 +4,7 @@ import {
   Bell,
   CheckCircle2,
   Clock,
-  Cloud,
-  Copy,
   Edit3,
-  Laptop,
   Plus,
   Power,
   RefreshCw,
@@ -23,7 +20,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import LoginCard from './LoginCard';
 import {
-  cloneRemoteDnsQuotaDevice,
   createLocalDnsQuotaGroup,
   deleteLocalDnsQuotaGroup,
   extendLocalDnsQuotaGroup,
@@ -37,6 +33,8 @@ import {
   type QuotaGroup,
   type QuotaStatePayload,
 } from '../utils/localDnsQuota';
+
+const DEFAULT_QUOTA_DEVICE_NAME = 'default';
 
 interface GroupFormState {
   group_name: string;
@@ -68,10 +66,7 @@ function parseDomainsText(text: string): string[] {
 const LocalDnsQuotaManager: React.FC = () => {
   const { user, token, isBootstrapping: authLoading } = useAuth();
   const isLocalHost = isLocalHostEnvironment();
-  const [apiMode, setApiMode] = useState<QuotaApiMode>(isLocalHost ? 'local' : 'remote');
-  const [selectedDevice, setSelectedDevice] = useState<string>('');
-  const [newDeviceInput, setNewDeviceInput] = useState<string>('');
-  const [cloneSourceDevice, setCloneSourceDevice] = useState<string>('');
+  const apiMode: QuotaApiMode = isLocalHost ? 'local' : 'remote';
   const [data, setData] = useState<QuotaStatePayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -87,7 +82,8 @@ const LocalDnsQuotaManager: React.FC = () => {
   const [showBlockList, setShowBlockList] = useState(false);
   const loadedKeyRef = useRef<string | null>(null);
 
-  const activeDeviceName = apiMode === 'remote' ? (selectedDevice || data?.selected_device || '') : '';
+  const activeDeviceName =
+    apiMode === 'remote' ? (data?.selected_device || DEFAULT_QUOTA_DEVICE_NAME) : '';
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -96,53 +92,36 @@ const LocalDnsQuotaManager: React.FC = () => {
     }, 3000);
   }, []);
 
-  const loadQuota = useCallback(
-    async (overrideMode?: QuotaApiMode, overrideDevice?: string) => {
-      if (!token) return;
-      const targetMode = overrideMode ?? apiMode;
-      const targetDevice = overrideDevice ?? (targetMode === 'remote' ? selectedDevice : undefined);
-      setLoading(true);
-      setError(null);
-      try {
-        const payload = await fetchLocalDnsQuota(token, targetMode, targetDevice || undefined);
-        const resolvedDevice =
-          targetMode === 'remote' ? (targetDevice || payload.selected_device || '') : '';
-        loadedKeyRef.current = `${targetMode}:${resolvedDevice}`;
-        setData(payload);
-        if (targetMode === 'remote' && payload.selected_device && !overrideDevice) {
-          setSelectedDevice(payload.selected_device);
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '無法讀取域名配額資料');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [token, apiMode, selectedDevice],
-  );
+  const loadQuota = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const payload = await fetchLocalDnsQuota(token, apiMode);
+      loadedKeyRef.current = apiMode;
+      setData(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '無法讀取域名配額資料');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, apiMode]);
 
   useEffect(() => {
     if (!token || !user?.can_access_quota) {
       loadedKeyRef.current = null;
       return;
     }
-    const targetDevice = apiMode === 'remote' ? selectedDevice : '';
-    const requestKey = `${apiMode}:${targetDevice}`;
-    if (loadedKeyRef.current === requestKey) {
+    if (loadedKeyRef.current === apiMode) {
       return;
     }
     let cancelled = false;
-    fetchLocalDnsQuota(token, apiMode, targetDevice || undefined)
+    fetchLocalDnsQuota(token, apiMode)
       .then((payload) => {
         if (!cancelled) {
-          const resolvedDevice =
-            apiMode === 'remote' ? (targetDevice || payload.selected_device || '') : '';
-          loadedKeyRef.current = `${apiMode}:${resolvedDevice}`;
+          loadedKeyRef.current = apiMode;
           setData(payload);
           setError(null);
-          if (apiMode === 'remote' && payload.selected_device && !selectedDevice) {
-            setSelectedDevice(payload.selected_device);
-          }
         }
       })
       .catch((err: unknown) => {
@@ -153,7 +132,7 @@ const LocalDnsQuotaManager: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [token, user?.can_access_quota, apiMode, selectedDevice]);
+  }, [token, user?.can_access_quota, apiMode]);
 
   if (authLoading) {
     return (
@@ -234,8 +213,8 @@ const LocalDnsQuotaManager: React.FC = () => {
 
   const handleSyncNow = async () => {
     if (apiMode === 'remote') {
-      await loadQuota('remote', activeDeviceName || undefined);
-      showToast('已重新載入雲端最新狀態（裝置將於 1 分鐘內自動套用）');
+      await loadQuota();
+      showToast('已重新載入最新狀態（quota_enforcer.py 將於 1 分鐘內自動同步套用）');
       return;
     }
     setBusyId('sync');
@@ -419,24 +398,6 @@ const LocalDnsQuotaManager: React.FC = () => {
     }
   };
 
-  const handleCloneFromDevice = async () => {
-    if (!activeDeviceName || !cloneSourceDevice || activeDeviceName === cloneSourceDevice) return;
-    if (!window.confirm(`確定要從「${cloneSourceDevice}」複製全部規則覆蓋到「${activeDeviceName}」嗎？`)) {
-      return;
-    }
-    setBusyId('clone');
-    setError(null);
-    try {
-      const next = await cloneRemoteDnsQuotaDevice(token, activeDeviceName, cloneSourceDevice);
-      setData(next);
-      showToast(`已將「${cloneSourceDevice}」的規則複製至「${activeDeviceName}」`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '複製裝置規則失敗');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const enabledGroupsCount = data ? data.groups.filter((g) => g.enabled).length : 0;
   const blockedGroupsCount = data ? data.groups.filter((g) => g.is_blocked).length : 0;
   const totalUsedMinutes = data
@@ -444,48 +405,20 @@ const LocalDnsQuotaManager: React.FC = () => {
     : 0;
 
   return (
-    <section className="pt-24 pb-20 px-4 sm:px-6 bg-ivory min-h-screen">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <section className="pt-20 sm:pt-24 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-20 px-3 sm:px-6 bg-ivory min-h-screen">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-6">
         {/* Top Control Card */}
-        <div className="bg-slate-900 text-slate-100 rounded-3xl p-6 sm:p-8 border border-slate-700/80 shadow-2xl">
+        <div className="bg-slate-900 text-slate-100 rounded-3xl p-4 sm:p-6 lg:p-8 border border-slate-700/80 shadow-2xl">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div>
-              <div className="flex flex-wrap items-center gap-2 mb-2">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                  {apiMode === 'remote' ? <Cloud size={13} /> : <Shield size={13} />}
-                  {apiMode === 'remote' ? '雲端多裝置控管（每台獨立）' : '127.0.0.1 本機直連'}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 mb-2.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 whitespace-nowrap">
+                  <Shield size={13} />
+                  {apiMode === 'local' ? '127.0.0.1 本機直連' : '本機域名控管'}
                 </span>
-                {isLocalHost && (
-                  <div className="inline-flex items-center rounded-full bg-slate-800 p-0.5 border border-slate-700 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApiMode('local');
-                        setEditingGroupId(null);
-                      }}
-                      className={`px-2.5 py-0.5 rounded-full font-semibold transition ${
-                        apiMode === 'local' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      💻 本機直連
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApiMode('remote');
-                        setEditingGroupId(null);
-                      }}
-                      className={`px-2.5 py-0.5 rounded-full font-semibold transition ${
-                        apiMode === 'remote' ? 'bg-sky-500 text-white' : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      ☁️ 遠端多裝置
-                    </button>
-                  </div>
-                )}
                 {data && (
                   <span
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold border ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${
                       data.is_weekend
                         ? 'bg-violet-500/20 text-violet-300 border-violet-500/30'
                         : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
@@ -496,37 +429,37 @@ const LocalDnsQuotaManager: React.FC = () => {
                   </span>
                 )}
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
                 域名使用時間控管中心
               </h1>
-              <p className="text-slate-400 text-sm mt-1">
+              <p className="text-slate-400 text-sm leading-relaxed break-words mt-1">
                 {apiMode === 'remote' ? (
                   <>
-                    遠端獨立管理每台電腦的規則與計時；各台 Mac 每分鐘透過{' '}
-                    <code className="text-sky-300">quota_enforcer.py</code> 自動雙向同步。
+                    即時控管本機域名規則與計時；每分鐘透過{' '}
+                    <code className="text-sky-300 break-all">quota_enforcer.py</code> 自動雙向同步。
                   </>
                 ) : (
                   <>
-                    直接讀寫 <code className="text-sky-300">~/dns-monitor/dns_monitor.db</code>，與每分鐘 cron 與 Telegram Bot 即時同步。
+                    直接讀寫 <code className="text-sky-300 break-all">~/dns-monitor/dns_monitor.db</code>，與每分鐘 cron 與 Telegram Bot 即時同步。
                   </>
                 )}
               </p>
             </div>
 
-            {/* Action Buttons */}
-            <div className="flex flex-wrap items-center gap-2.5">
+            {/* Action Buttons: Mobile 2-col grid + full-width Sync at bottom; Desktop horizontal flex */}
+            <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-center">
               {data && (
                 <button
                   type="button"
                   disabled={busyId === 'global'}
                   onClick={handleToggleGlobal}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all border ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all border whitespace-nowrap ${
                     data.settings.global_enabled
                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
                       : 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
                   }`}
                 >
-                  <Power size={16} />
+                  <Power size={15} className="shrink-0" />
                   {data.settings.global_enabled ? '總控管：開啟中' : '總控管：已暫停'}
                 </button>
               )}
@@ -536,14 +469,14 @@ const LocalDnsQuotaManager: React.FC = () => {
                   type="button"
                   disabled={busyId === 'tg'}
                   onClick={handleToggleTelegramNotify}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border whitespace-nowrap ${
                     data.settings.telegram_notify_enabled
                       ? 'bg-sky-500/15 text-sky-300 border-sky-500/30 hover:bg-sky-500/25'
                       : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
                   }`}
                   title="超時封鎖時是否發送 Telegram 延長通知"
                 >
-                  <Bell size={14} />
+                  <Bell size={14} className="shrink-0" />
                   TG 通知：{data.settings.telegram_notify_enabled ? '開' : '關'}
                 </button>
               )}
@@ -552,9 +485,9 @@ const LocalDnsQuotaManager: React.FC = () => {
                 type="button"
                 disabled={busyId === 'sync'}
                 onClick={handleSyncNow}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all"
+                className="order-last sm:order-none col-span-2 w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-3 sm:py-2.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all whitespace-nowrap"
               >
-                <Zap size={14} className={busyId === 'sync' ? 'animate-pulse' : ''} />
+                <Zap size={14} className={`shrink-0 ${busyId === 'sync' ? 'animate-pulse' : ''}`} />
                 立即同步封鎖檔
               </button>
 
@@ -562,9 +495,9 @@ const LocalDnsQuotaManager: React.FC = () => {
                 type="button"
                 disabled={loading}
                 onClick={() => void loadQuota()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition-all"
+                className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition-all whitespace-nowrap"
               >
-                <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                <RefreshCw size={14} className={`shrink-0 ${loading ? 'animate-spin' : ''}`} />
                 重新整理
               </button>
 
@@ -577,147 +510,42 @@ const LocalDnsQuotaManager: React.FC = () => {
                   });
                   setShowCreateModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold bg-sky-500 text-white hover:bg-sky-400 transition-all shadow-lg shadow-sky-900/40"
+                className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-xl text-xs font-bold bg-sky-500 text-white hover:bg-sky-400 transition-all shadow-lg shadow-sky-900/40 whitespace-nowrap"
               >
-                <Plus size={15} />
+                <Plus size={15} className="shrink-0" />
                 新增群組
               </button>
             </div>
           </div>
 
-          {/* Remote Multi-Device Selector */}
-          {apiMode === 'remote' && (
-            <div className="mt-5 pt-5 border-t border-slate-800 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-300">
-                  <Laptop size={14} className="text-sky-400" />
-                  <span>選擇要控管的電腦（每台獨立規則與計時）：</span>
-                </div>
-                {data?.device_meta && (
-                  <span className="text-[11px] text-slate-400">
-                    版本 r{data.device_meta.revision} ·{' '}
-                    {data.device_meta.last_sync_at
-                      ? `最後同步：${new Date(data.device_meta.last_sync_at).toLocaleString('zh-TW')}`
-                      : '尚未收到此電腦同步'}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {(data?.devices ?? []).map((dev) => {
-                  const isSelected = dev.device_name === activeDeviceName;
-                  return (
-                    <button
-                      key={dev.device_name}
-                      type="button"
-                      onClick={() => {
-                        setSelectedDevice(dev.device_name);
-                        setEditingGroupId(null);
-                      }}
-                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
-                        isSelected
-                          ? 'bg-sky-500 text-white border-sky-400 shadow-lg shadow-sky-900/40'
-                          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800 hover:text-white'
-                      }`}
-                    >
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          dev.last_sync_at ? 'bg-emerald-400' : 'bg-slate-500'
-                        }`}
-                      />
-                      <span>{dev.device_name}</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-sky-600/80 text-sky-100' : 'bg-slate-900 text-slate-400'}`}>
-                        {dev.group_count} 組
-                      </span>
-                    </button>
-                  );
-                })}
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = newDeviceInput.trim();
-                    if (!trimmed) return;
-                    setSelectedDevice(trimmed);
-                    setNewDeviceInput('');
-                  }}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <input
-                    type="text"
-                    value={newDeviceInput}
-                    onChange={(e) => setNewDeviceInput(e.target.value)}
-                    placeholder="輸入新裝置名稱..."
-                    className="w-36 px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
-                  >
-                    切換/新增
-                  </button>
-                </form>
-              </div>
-
-              {activeDeviceName && (data?.devices?.length ?? 0) > 1 && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                  <Copy size={13} className="text-slate-400" />
-                  <span>從其他裝置複製規則至「{activeDeviceName}」：</span>
-                  <select
-                    value={cloneSourceDevice}
-                    onChange={(e) => setCloneSourceDevice(e.target.value)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-xs"
-                  >
-                    <option value="">選擇來源裝置...</option>
-                    {(data?.devices ?? [])
-                      .filter((d) => d.device_name !== activeDeviceName && d.group_count > 0)
-                      .map((d) => (
-                        <option key={d.device_name} value={d.device_name}>
-                          {d.device_name}（{d.group_count} 組規則）
-                        </option>
-                      ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!cloneSourceDevice || busyId === 'clone'}
-                    onClick={() => void handleCloneFromDevice()}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 font-semibold"
-                  >
-                    複製套用
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Summary KPI Row */}
           {data && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-6 border-t border-slate-800">
-              <div className="bg-slate-800/70 rounded-2xl p-4 border border-slate-700/60">
-                <div className="text-xs text-slate-400">啟用群組 / 總數</div>
-                <div className="text-2xl font-extrabold text-white mt-1">
-                  {enabledGroupsCount} <span className="text-sm font-normal text-slate-400">/ {data.groups.length}</span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 mt-5 sm:mt-6 pt-5 sm:pt-6 border-t border-slate-800">
+              <div className="bg-slate-800/70 rounded-2xl p-3 sm:p-4 border border-slate-700/60">
+                <div className="text-[11px] sm:text-xs text-slate-400 whitespace-nowrap truncate">啟用群組 / 總數</div>
+                <div className="text-xl sm:text-2xl font-extrabold text-white mt-1">
+                  {enabledGroupsCount} <span className="text-xs sm:text-sm font-normal text-slate-400">/ {data.groups.length}</span>
                 </div>
               </div>
-              <div className="bg-slate-800/70 rounded-2xl p-4 border border-slate-700/60">
-                <div className="text-xs text-slate-400">目前封鎖中群組</div>
-                <div className={`text-2xl font-extrabold mt-1 ${blockedGroupsCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              <div className="bg-slate-800/70 rounded-2xl p-3 sm:p-4 border border-slate-700/60">
+                <div className="text-[11px] sm:text-xs text-slate-400 whitespace-nowrap truncate">目前封鎖中群組</div>
+                <div className={`text-xl sm:text-2xl font-extrabold mt-1 ${blockedGroupsCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                   {blockedGroupsCount}
                 </div>
               </div>
-              <div className="bg-slate-800/70 rounded-2xl p-4 border border-slate-700/60">
-                <div className="text-xs text-slate-400">今日累計使用</div>
-                <div className="text-2xl font-extrabold text-sky-400 mt-1">
+              <div className="bg-slate-800/70 rounded-2xl p-3 sm:p-4 border border-slate-700/60">
+                <div className="text-[11px] sm:text-xs text-slate-400 whitespace-nowrap truncate">今日累計使用</div>
+                <div className="text-xl sm:text-2xl font-extrabold text-sky-400 mt-1">
                   {totalUsedMinutes} <span className="text-xs font-normal text-slate-400">分鐘</span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowBlockList((v) => !v)}
-                className="text-left bg-slate-800/70 hover:bg-slate-800 rounded-2xl p-4 border border-slate-700/60 transition-colors"
+                className="text-left bg-slate-800/70 hover:bg-slate-800 rounded-2xl p-3 sm:p-4 border border-slate-700/60 transition-colors"
               >
-                <div className="text-xs text-slate-400">封鎖網域清單（點此檢視）</div>
-                <div className="text-2xl font-extrabold text-amber-300 mt-1">
+                <div className="text-[11px] sm:text-xs text-slate-400 whitespace-nowrap truncate">封鎖網域清單（檢視）</div>
+                <div className="text-xl sm:text-2xl font-extrabold text-amber-300 mt-1">
                   {data.block_file.count} <span className="text-xs font-normal text-slate-400">個子網域</span>
                 </div>
               </button>
@@ -804,7 +632,7 @@ const LocalDnsQuotaManager: React.FC = () => {
             尚無任何域名控管群組，請點擊右上角「新增群組」建立第一筆規則。
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
             {data?.groups.map((group) => {
               const pct =
                 group.total_limit > 0
@@ -832,7 +660,7 @@ const LocalDnsQuotaManager: React.FC = () => {
               return (
                 <div
                   key={group.id}
-                  className={`bg-slate-900 text-slate-100 rounded-3xl p-6 border shadow-xl transition-all ${
+                  className={`bg-slate-900 text-slate-100 rounded-3xl p-4 sm:p-6 border shadow-xl transition-all ${
                     group.is_blocked
                       ? 'border-rose-500/50'
                       : !group.enabled || !data.settings.global_enabled
@@ -840,56 +668,59 @@ const LocalDnsQuotaManager: React.FC = () => {
                         : 'border-slate-700/80'
                   }`}
                 >
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between gap-3 mb-4">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-xl font-extrabold text-white">{group.group_name}</h2>
-                        <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${statusBadge.cls}`}>
-                          {statusBadge.label}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-400 mt-1">
-                        平日 {group.weekday_limit} 分 / 假日 {group.weekend_limit} 分 · 連續間隔 ≤ {group.gap_threshold} 分
+                  {/* Card Header: Row 1 (Name + Controls), Row 2 (Status Badge + Rule Summary) */}
+                  <div className="mb-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-lg sm:text-xl font-extrabold text-white truncate min-w-0">
+                        {group.group_name}
+                      </h2>
+
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        {/* Enable Toggle */}
+                        <button
+                          type="button"
+                          disabled={busyId === `toggle-${group.id}`}
+                          onClick={() => void handleToggleGroup(group)}
+                          aria-label={`切換 ${group.group_name} 開關`}
+                          className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors ${
+                            group.enabled ? 'bg-emerald-500' : 'bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                              group.enabled ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => (isEditing ? setEditingGroupId(null) : openEditGroup(group))}
+                          className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+                          title="編輯規則"
+                        >
+                          <Edit3 size={15} />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyId === `del-${group.id}`}
+                          onClick={() => void handleDeleteGroup(group)}
+                          className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/80 text-slate-400 hover:text-white transition-colors"
+                          title="刪除群組"
+                        >
+                          <Trash2 size={15} />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {/* Enable Toggle */}
-                      <button
-                        type="button"
-                        disabled={busyId === `toggle-${group.id}`}
-                        onClick={() => void handleToggleGroup(group)}
-                        aria-label={`切換 ${group.group_name} 開關`}
-                        className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors ${
-                          group.enabled ? 'bg-emerald-500' : 'bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                            group.enabled ? 'translate-x-6' : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => (isEditing ? setEditingGroupId(null) : openEditGroup(group))}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
-                        title="編輯規則"
-                      >
-                        <Edit3 size={15} />
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={busyId === `del-${group.id}`}
-                        onClick={() => void handleDeleteGroup(group)}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/80 text-slate-400 hover:text-white transition-colors"
-                        title="刪除群組"
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                      <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 ${statusBadge.cls}`}>
+                        {statusBadge.label}
+                      </span>
+                      <div className="text-xs text-slate-400 w-full sm:w-auto leading-relaxed">
+                        平日 {group.weekday_limit} 分 / 假日 {group.weekend_limit} 分 · 連續間隔 ≤ {group.gap_threshold} 分
+                      </div>
                     </div>
                   </div>
 
@@ -925,9 +756,9 @@ const LocalDnsQuotaManager: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Mode Selector */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                    <div className="inline-flex rounded-xl bg-slate-800 p-1 border border-slate-700/70">
+                  {/* Mode Selector & Quick Time Adjust Buttons */}
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 mb-4">
+                    <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto gap-1 rounded-xl bg-slate-800 p-1 border border-slate-700/70">
                       {(
                         [
                           { id: 'auto', label: '自動計時' },
@@ -940,7 +771,7 @@ const LocalDnsQuotaManager: React.FC = () => {
                           type="button"
                           disabled={busyId === `mode-${group.id}`}
                           onClick={() => void handleChangeForceMode(group, m.id)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                          className={`min-h-[40px] sm:min-h-0 flex items-center justify-center px-2 sm:px-3 py-1.5 sm:py-1 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
                             group.force_mode === m.id
                               ? m.id === 'force_block'
                                 ? 'bg-rose-500 text-white'
@@ -955,8 +786,8 @@ const LocalDnsQuotaManager: React.FC = () => {
                       ))}
                     </div>
 
-                    {/* Quick Time Adjust Buttons */}
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Quick Time Adjust Buttons: Mobile 4-col single row (>= 42px tap height) */}
+                    <div className="grid grid-cols-4 gap-2 w-full sm:flex sm:flex-wrap sm:items-center sm:w-auto sm:gap-1.5">
                       {[10, 30, 60].map((mins) => (
                         <button
                           key={mins}
@@ -964,7 +795,7 @@ const LocalDnsQuotaManager: React.FC = () => {
                           disabled={busyId === `ext-${group.id}`}
                           onClick={() => void handleExtend(group, mins)}
                           title={`以目前上限與已用時間較大者為基準 +${mins} 分鐘，確保超時立即解除並增加 ${mins} 分鐘可用時間`}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 transition-colors"
+                          className="min-h-[42px] sm:min-h-0 flex items-center justify-center px-2 sm:px-2.5 py-2 sm:py-1 rounded-lg text-xs font-bold whitespace-nowrap bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 transition-colors"
                         >
                           +{mins}分
                         </button>
@@ -973,7 +804,7 @@ const LocalDnsQuotaManager: React.FC = () => {
                         type="button"
                         disabled={busyId === `ext-${group.id}`}
                         onClick={() => void handleExtend(group, -15)}
-                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 transition-colors"
+                        className="min-h-[42px] sm:min-h-0 flex items-center justify-center px-2 sm:px-2.5 py-2 sm:py-1 rounded-lg text-xs font-bold whitespace-nowrap bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 transition-colors"
                       >
                         -15分
                       </button>
@@ -982,7 +813,7 @@ const LocalDnsQuotaManager: React.FC = () => {
                           type="button"
                           disabled={busyId === `ext-${group.id}`}
                           onClick={() => void handleExtend(group, undefined, true)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700"
+                          className="col-span-4 sm:col-span-1 min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-xs font-bold whitespace-nowrap bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700"
                           title="重設今日延長分鐘數"
                         >
                           <RotateCcw size={12} />
