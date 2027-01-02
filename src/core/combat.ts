@@ -32,7 +32,9 @@ export type UnitAbility =
   | 'swarm'
   | 'devour'
   | 'runic-power'
-  | 'runic-bulwark';
+  | 'runic-bulwark'
+  | 'scout'
+  | 'detector';
 export type Alignment = 'lawful' | 'neutral' | 'chaotic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -48,6 +50,8 @@ export const UNIT_ABILITY_LABELS: Readonly<Record<UnitAbility, string>> = {
   devour: '吞噬(擊殺習技)',
   'runic-power': '符文符能(攻+15%/防-15%)',
   'runic-bulwark': '鮮血符盾(減傷+25%)',
+  scout: '斥候偵查(反潛2格)',
+  detector: '反潛偵測(2格)',
 };
 
 export const RUNIC_POWER_OFFENSE_BONUS = 15;

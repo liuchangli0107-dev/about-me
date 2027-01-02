@@ -14688,27 +14688,47 @@ export function canRecruitUnitByPopulation(
 }
 
 /**
- * 偵查判定純函式：具備 scout / detector 能力，或屬偵查／斥候系且 maxMoves >= 7。
+ * 偵查判定純函式：
+ * - 潛行使者永不作為反潛偵查單位；
+ * - 商隊單位原則上不具反潛，但 `trade-airship` 僅於高空（altitude === 'high'）且具 `detector`／`scout` 標籤時可反潛（低空或一般地面商隊回傳 false）；
+ * - 其餘勢力單位具備 `scout` / `detector` 能力，或屬偵查／斥候系且 maxMoves >= 7 則為反潛偵查單位。
  */
 export function isDetectorUnit(
   unit: Pick<
     GameUnit,
-    'typeId' | 'name' | 'maxMoves' | 'abilities' | 'isEnvoy' | 'isCaravan'
+    | 'typeId'
+    | 'name'
+    | 'maxMoves'
+    | 'abilities'
+    | 'isEnvoy'
+    | 'isCaravan'
+    | 'flying'
+    | 'highAltitudeCapable'
+    | 'isLowAltitude'
+    | 'altitude'
   > & {
     readonly faction?: FactionId;
     readonly isElite?: boolean;
     readonly isDetectorElite?: boolean;
   },
 ): boolean {
-  if (unit.isEnvoy || unit.isCaravan) {
+  if (unit.isEnvoy) {
     return false;
+  }
+  const abs = unit.abilities as readonly string[] | undefined;
+  const hasDetectorTag = Boolean(abs?.includes('scout') || abs?.includes('detector'));
+  if (unit.isCaravan) {
+    return Boolean(
+      unit.typeId === 'trade-airship' &&
+        hasDetectorTag &&
+        getAirshipAltitude(unit) === 'high',
+    );
   }
   // 潛行反隱隔離：一般野怪（非精英或非偵查型精英）絕不識破潛行使者
   if (unit.faction === 'creep') {
     return Boolean(unit.isElite && unit.isDetectorElite);
   }
-  const abs = unit.abilities as readonly string[] | undefined;
-  if (abs?.includes('scout') || abs?.includes('detector')) {
+  if (hasDetectorTag) {
     return true;
   }
   if (unit.maxMoves >= 7) {

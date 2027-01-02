@@ -9265,5 +9265,96 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(engRepair.state.units.find((u) => u.id === 'mech-apc')!.hp).toBe(52);
       expect(engRepair.state.units.find((u) => u.id === 'g-eng')!.hasAttacked).toBe(true);
     });
+
+    it('marks goblin-zeppelin, artisan, orc-wolf-rider, hunter/rogue (+Lv2) and high-altitude trade-airship as detectors while excluding low trade-airship, armored-apc, and ground caravans', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = {
+        ...createInitialSkirmishState(
+          20270128,
+          map,
+          { player: 'goblin', enemy: 'human' },
+          2,
+        ),
+        map,
+        castleOwners: {},
+        nests: [],
+      };
+
+      const detectorTemplates = [
+        'goblin-zeppelin',
+        'artisan',
+        'orc-wolf-rider',
+        'hunter',
+        'rogue',
+        'marksmanship-hunter',
+        'beast-mastery-hunter',
+        'assassination-rogue',
+        'subtlety-rogue',
+      ] as const;
+
+      const enemyEnvoy = createGameUnit('e-envoy', 'envoy', 'enemy', { col: 4, row: 1 }, {
+        race: 'human',
+        stealth: true,
+      });
+
+      for (const tplId of detectorTemplates) {
+        const det = createGameUnit(`det-${tplId}`, tplId, 'player', { col: 2, row: 1 }, {
+          race: 'goblin',
+        });
+        expect(isDetectorUnit(det)).toBe(true);
+        const revealedSt = recalculateStealthDetection({
+          ...base,
+          map,
+          units: [det, enemyEnvoy],
+        });
+        const checkedEnvoy = revealedSt.units.find((u) => u.id === 'e-envoy')!;
+        expect(checkedEnvoy.revealedToSides).toContain('player');
+      }
+
+      // Trade Airship: high altitude -> true (reveals stealth envoy); low altitude -> false (does NOT reveal)
+      const highTradeShip = createGameUnit('ts-high', 'trade-airship', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+      });
+      const lowTradeShip = createGameUnit('ts-low', 'trade-airship', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'low',
+      });
+      expect(isDetectorUnit(highTradeShip)).toBe(true);
+      expect(isDetectorUnit(lowTradeShip)).toBe(false);
+
+      const highRevealSt = recalculateStealthDetection({
+        ...base,
+        map,
+        units: [highTradeShip, enemyEnvoy],
+      });
+      expect(highRevealSt.units.find((u) => u.id === 'e-envoy')?.revealedToSides).toContain('player');
+
+      const lowRevealSt = recalculateStealthDetection({
+        ...base,
+        map,
+        units: [lowTradeShip, enemyEnvoy],
+      });
+      expect(lowRevealSt.units.find((u) => u.id === 'e-envoy')?.revealedToSides ?? []).not.toContain('player');
+
+      // Non-detectors: armored-apc and ground caravans return false and do NOT reveal stealth envoy
+      const apc = createGameUnit('nd-apc', 'armored-apc', 'player', { col: 2, row: 1 }, { race: 'dwarf' });
+      const kodo = createGameUnit('nd-kodo', 'kodo-caravan', 'player', { col: 2, row: 1 }, { race: 'goblin' });
+      const wagon = createGameUnit('nd-wagon', 'human-wagon-caravan', 'player', { col: 2, row: 1 }, { race: 'human' });
+      expect(isDetectorUnit(apc)).toBe(false);
+      expect(isDetectorUnit(kodo)).toBe(false);
+      expect(isDetectorUnit(wagon)).toBe(false);
+
+      const apcCheckSt = recalculateStealthDetection({
+        ...base,
+        map,
+        units: [apc, kodo, wagon, enemyEnvoy],
+      });
+      expect(apcCheckSt.units.find((u) => u.id === 'e-envoy')?.revealedToSides ?? []).not.toContain('player');
+    });
   });
 });

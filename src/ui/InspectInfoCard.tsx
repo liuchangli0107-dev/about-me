@@ -406,10 +406,16 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   {wildRoleBadge}
                 </span>
               )}
-              {isDetectorUnit(unit) && (
+              {isDetectorUnit(unit) ? (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-500/20 text-teal-200 border border-teal-400/45">
-                  🔍 偵查（反潛行 2 格）
+                  👁️ 反潛偵查（半徑 2 格）
                 </span>
+              ) : (
+                unit.typeId === 'trade-airship' && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-600">
+                    👁️ 高空時可反潛（目前低空）
+                  </span>
+                )
               )}
               {unit.isEnvoy && (
                 <span
