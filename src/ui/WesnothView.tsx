@@ -158,6 +158,7 @@ import {
   recruitCaravanAtGoblinCastle,
   recruitUnit,
   removeCaravanTradeRouteStop,
+  repairMechanicalUnit,
   researchRacialTech,
   reviveFallenUnit,
   reviveHero,
@@ -3005,6 +3006,18 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     }
   };
 
+  const handleRepairMechanicalUnit = (repairerId: string, targetMechanicalId: string) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const res = repairMechanicalUnit(gameState, repairerId, targetMechanicalId);
+    if (res.ok) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`🔧 機械裝甲修復完成，車體回復 +${res.healedAmount ?? 0} HP！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
   const handleResearchRacialTech = (techId: string) => {
     const res = researchRacialTech(gameState, techId);
     if (res.researched && res.tech) {
@@ -5255,6 +5268,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             onUnloadAirshipPassenger={handleUnloadAirshipPassenger}
             onCastAirshipEmergencyRepair={handleCastAirshipEmergencyRepair}
             onCastAirshipHighAltitudeBombard={handleCastAirshipHighAltitudeBombard}
+            onRepairMechanicalUnit={handleRepairMechanicalUnit}
             onCastRacialActiveSkill={handleCastRacialActiveSkill}
             onClose={() => setInspectedTarget(null)}
           />

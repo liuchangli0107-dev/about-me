@@ -739,10 +739,11 @@
     "name": "裝甲運兵車",
     "race": "dwarf",
     "unique": true,
+    "isMechanical": true,
     "transportCapacity": 3,
-    "specialSummary": "矮人／土靈／侏儒通用重裝地面運兵車（MP 7 比照騎兵 · 載員上限 3）：受一般地面地形影響；可裝載最多 3 名友軍（含英雄），遭擊毀時載員迫離至原格或半徑 2 內陸地空位並扣 15% 最大 HP（保底 1 HP、已行動）",
+    "specialSummary": "矮人／土靈／侏儒通用重裝地面運兵車（MP 7 比照騎兵 · 載員上限 3 · 機械裝甲）：受一般地面地形影響，僅工匠／工程師可修復車體、補師僅治療載員；遭擊毀時載員迫離並扣 15% 最大 HP（保底 1 HP、已行動）",
     "level": 1,
-    "cost": 24,
+    "cost": 28,
     "alignment": "lawful",
     "maxHp": 52,
     "maxMoves": 7,
@@ -750,7 +751,24 @@
       { "id": "apc-ram", "name": "重裝衝角", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
       { "id": "apc-repeater", "name": "車載連發火槍", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
     ],
-    "resistances": { "blade": 25, "pierce": 25, "impact": 15, "fire": 10 }
+    "resistances": { "blade": 20, "pierce": 20, "impact": 10, "fire": 10 }
+  },
+  "artisan": {
+    "typeId": "artisan",
+    "name": "工匠",
+    "race": "dwarf",
+    "unique": true,
+    "specialSummary": "矮人／土靈／侏儒專用機械工匠：配備鍛造戰錘與高壓鉚釘槍，可對相鄰機械裝甲載具（如裝甲運兵車）執行車體修復（+16 HP）",
+    "level": 1,
+    "cost": 18,
+    "alignment": "lawful",
+    "maxHp": 36,
+    "maxMoves": 5,
+    "weapons": [
+      { "id": "forge-hammer", "name": "鍛造戰錘", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "rivet-gun", "name": "高壓鉚釘槍", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce", "specials": ["marksman"] }
+    ],
+    "resistances": { "blade": 15, "pierce": 15, "impact": 15, "fire": 15 }
   },
   "kodo-caravan": {
     "typeId": "kodo-caravan",

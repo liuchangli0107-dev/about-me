@@ -348,6 +348,9 @@ function validateGameState(raw: unknown): raw is GameState {
     ) {
       return false;
     }
+    if (u.isMechanical !== undefined && typeof u.isMechanical !== 'boolean') {
+      return false;
+    }
     if (u.passengers !== undefined && !Array.isArray(u.passengers)) {
       return false;
     }

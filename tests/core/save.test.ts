@@ -237,6 +237,7 @@ describe('Save/Load serialization and validation', () => {
       expect(loadedCar.tradeRoute?.stops).toHaveLength(3);
       expect(loadedCar.tradeRoute?.loop).toBe(true);
       const loadedApc = giftParsed.payload.state.units.find((u) => u.id === 'apc-1')!;
+      expect(loadedApc.isMechanical).toBe(true);
       expect(loadedApc.transportCapacity).toBe(3);
       expect(loadedApc.passengers).toHaveLength(1);
       expect(loadedApc.passengers![0].isHero).toBe(true);
@@ -246,12 +247,26 @@ describe('Save/Load serialization and validation', () => {
     delete legacyGiftObj.state.caravanTradeFriendlinessTurn;
     const rawCar = legacyGiftObj.state.units.find((u: { id: string }) => u.id === 'car-multi');
     delete rawCar.tradeRoute;
+    const rawApc = legacyGiftObj.state.units.find((u: { id: string }) => u.id === 'apc-1');
+    delete rawApc.isMechanical;
     const legacyGiftParsed = parseGameSave(JSON.stringify(legacyGiftObj));
     expect(legacyGiftParsed.ok).toBe(true);
     if (legacyGiftParsed.ok) {
       expect(legacyGiftParsed.payload.state.diplomaticGiftCooldownUntil).toBeUndefined();
       expect(legacyGiftParsed.payload.state.caravanTradeFriendlinessTurn).toBeUndefined();
       expect(legacyGiftParsed.payload.state.units.find((u) => u.id === 'car-multi')?.tradeRoute).toBeUndefined();
+      expect(legacyGiftParsed.payload.state.units.find((u) => u.id === 'apc-1')?.isMechanical).toBeUndefined();
+    }
+
+    // Legacy save containing a dwarf-race shaman & new artisan unit both load cleanly
+    const legacyDwarfShaman = createGameUnit('old-dw-shaman', 'shaman', 'player', { col: 2, row: 1 }, { race: 'dwarf' });
+    const newArtisan = createGameUnit('new-artisan', 'artisan', 'player', { col: 2, row: 2 }, { race: 'dwarf' });
+    const dwarfRaw = serializeGameSave({ ...base, units: [...base.units, legacyDwarfShaman, newArtisan] }, true);
+    const dwarfParsed = parseGameSave(dwarfRaw);
+    expect(dwarfParsed.ok).toBe(true);
+    if (dwarfParsed.ok) {
+      expect(dwarfParsed.payload.state.units.find((u) => u.id === 'old-dw-shaman')?.typeId).toBe('shaman');
+      expect(dwarfParsed.payload.state.units.find((u) => u.id === 'new-artisan')?.typeId).toBe('artisan');
     }
   });
 

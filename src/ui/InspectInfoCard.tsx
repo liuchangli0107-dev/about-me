@@ -61,9 +61,11 @@ import {
   calcWildKillReward,
   canAssignCaravanEscort,
   canBoardAirship,
+  canRepairMechanicalUnit,
   getAirshipAltitude,
   getAirshipEmpowerments,
   getAirshipHighAltitudeBombardTargets,
+  getMechanicalRepairAmount,
   getBuildingHp,
   getBuildingMaxHpAt,
   getBuildingRegenAt,
@@ -98,6 +100,8 @@ import {
   isDetectorUnit,
   isGoblinEnterpriseRace,
   isHighAltitudeAirship,
+  isMechanicalRepairer,
+  isMechanicalUnit,
   isUnownedBuilding,
   type GameState,
   type GameUnit,
@@ -129,6 +133,7 @@ interface InspectInfoCardProps {
   readonly onUnloadAirshipPassenger?: (airshipId: string, passengerUnitId: string) => void;
   readonly onCastAirshipEmergencyRepair?: (airshipId: string) => void;
   readonly onCastAirshipHighAltitudeBombard?: (airshipId: string, targetUnitId: string) => void;
+  readonly onRepairMechanicalUnit?: (repairerId: string, targetMechanicalId: string) => void;
   readonly onCastRacialActiveSkill?: (unitId: string, skillId: RacialActiveSkillId) => void;
   readonly onClose: () => void;
 }
@@ -187,6 +192,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onUnloadAirshipPassenger,
   onCastAirshipEmergencyRepair,
   onCastAirshipHighAltitudeBombard,
+  onRepairMechanicalUnit,
   onCastRacialActiveSkill,
   onClose,
 }) => {
@@ -594,6 +600,11 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/45 text-[10px] font-mono">
                     {isFlyingTransport ? '🚁' : '🚙'} 載員 {unit.passengers?.length ?? 0}/{maxCap}
                   </span>
+                  {isMechanicalUnit(unit) && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-700/80 text-amber-200 border border-amber-400/45 text-[10px] font-semibold">
+                      ⚙️ 機械裝甲：僅工匠／工程師可修復，補師僅治療載員
+                    </span>
+                  )}
                   {emp.hasEmergencyRepair && (
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
@@ -627,6 +638,11 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 </>
               );
             })()}
+            {isMechanicalRepairer(unit) && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/45 text-[10px] font-semibold">
+                🔧 工匠／工程師（可修復相鄰機械裝甲 +{getMechanicalRepairAmount(unit)} HP）
+              </span>
+            )}
             {(unit.stunnedTurns ?? 0) > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/60 text-[10px] font-bold">
                 💫 暈眩 ({unit.stunnedTurns}回合)
@@ -1050,6 +1066,31 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                       ))}
                     </div>
                   )}
+                  {isMechanicalUnit(unit) &&
+                    unit.hp < unit.maxHp &&
+                    onRepairMechanicalUnit && (() => {
+                      const repairers = state.units.filter(
+                        (u) => canRepairMechanicalUnit(state, u.id, unit.id).ok,
+                      );
+                      return repairers.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {repairers.map((rep) => (
+                            <button
+                              key={rep.id}
+                              type="button"
+                              onClick={() => onRepairMechanicalUnit(rep.id, unit.id)}
+                              className="px-2 py-1 rounded bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 border border-amber-400/50 text-[10px] font-bold transition-colors"
+                            >
+                              🔧 由 {rep.name} 修復車體（+{getMechanicalRepairAmount(rep)} HP）
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-400">
+                          ⚙️ 機械裝甲：需相鄰未行動的工匠／工程師方可修復車體。
+                        </div>
+                      );
+                    })()}
                   {(emp.hasEmergencyRepair || emp.hasHighAltitudeBombard || emp.hasAerialCombat) && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {emp.hasEmergencyRepair && onCastAirshipEmergencyRepair && (

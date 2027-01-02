@@ -269,6 +269,8 @@ export interface GameUnit extends CombatUnit {
   readonly altitude?: AirshipAltitude;
   /** 飛艇載員上限（如哥布林飛艇支援艦上限 3 名） */
   readonly transportCapacity?: number;
+  /** 是否為機械裝甲載具（如裝甲運兵車：一般補師／光環／村莊不回復車體 HP，僅治療車內生物載員，需工匠／工程師修復） */
+  readonly isMechanical?: boolean;
   /** 飛艇車上載員快照（上限 3 名，飛艇遭擊毀時結算迫降扣血） */
   readonly passengers?: readonly GameUnit[];
   /** 飛艇載員賦能冷卻（回合數，舊存檔無此欄時預設皆就緒） */
@@ -419,6 +421,7 @@ export interface UnitTemplate {
   readonly flying?: boolean;
   readonly highAltitudeCapable?: boolean;
   readonly transportCapacity?: number;
+  readonly isMechanical?: boolean;
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -3506,6 +3509,149 @@ export const AIRSHIP_CRASH_SEARCH_RADIUS = 2;
 export const AIRSHIP_HIGH_ALTITUDE_CRASH_DAMAGE_RATIO = 0.5;
 export const AIRSHIP_LOW_ALTITUDE_CRASH_DAMAGE_RATIO = 0.25;
 export const GROUND_TRANSPORT_DESTROY_DAMAGE_RATIO = 0.15;
+export const MECHANICAL_REPAIR_ENGINEER_AMOUNT = 16;
+export const MECHANICAL_REPAIR_ARTISAN_AMOUNT = 12;
+
+/** 判斷單位是否為機械裝甲載具（相容舊存檔無 isMechanical 欄位時依 typeId === 'armored-apc' 推斷） */
+export function isMechanicalUnit(
+  unit: Pick<GameUnit, 'isMechanical' | 'typeId'>,
+): boolean {
+  return Boolean(unit.isMechanical || unit.typeId === 'armored-apc');
+}
+
+/** 判斷單位是否為可修復機械裝甲的工匠／工程師（含工匠 artisan、哥布林工程師、大工匠梅卡托克、加茲魯維與矮人／土靈／侏儒工匠兵種，排除純補師／施法者） */
+export function isMechanicalRepairer(
+  unit: Pick<GameUnit, 'typeId' | 'race' | 'lordBaseTypeId' | 'isMechanical'>,
+): boolean {
+  if (isMechanicalUnit(unit)) return false;
+  if (
+    unit.typeId === 'artisan' ||
+    unit.lordBaseTypeId === 'artisan' ||
+    unit.typeId === 'goblin-engineer' ||
+    unit.lordBaseTypeId === 'goblin-engineer' ||
+    unit.typeId === 'hero-gnome' ||
+    unit.typeId === 'hero-bilgewater-goblin'
+  ) {
+    return true;
+  }
+  if (unit.race === 'dwarf' || unit.race === 'earthen' || unit.race === 'gnome') {
+    const baseType = unit.lordBaseTypeId ?? unit.typeId;
+    return (
+      baseType === 'warrior' ||
+      baseType === 'hunter' ||
+      baseType === 'rogue' ||
+      baseType === 'hero-dwarf' ||
+      baseType === 'hero-earthen' ||
+      baseType === 'hero-earthen-brinthe'
+    );
+  }
+  return false;
+}
+
+/** 取得工匠／工程師單次修復機械裝甲的回復量（專職工匠／工程師／大工匠 +16 HP、矮人／土靈／侏儒戰地工匠 +12 HP） */
+export function getMechanicalRepairAmount(
+  repairer: Pick<GameUnit, 'typeId' | 'race' | 'lordBaseTypeId' | 'isMechanical'>,
+): number {
+  if (!isMechanicalRepairer(repairer)) return 0;
+  if (
+    repairer.typeId === 'artisan' ||
+    repairer.lordBaseTypeId === 'artisan' ||
+    repairer.typeId === 'goblin-engineer' ||
+    repairer.lordBaseTypeId === 'goblin-engineer' ||
+    repairer.typeId === 'hero-gnome' ||
+    repairer.typeId === 'hero-bilgewater-goblin'
+  ) {
+    return MECHANICAL_REPAIR_ENGINEER_AMOUNT;
+  }
+  return MECHANICAL_REPAIR_ARTISAN_AMOUNT;
+}
+
+export interface MechanicalRepairResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly healedAmount?: number;
+  readonly error?: string;
+}
+
+/** 檢核指定工匠／工程師本回合是否可對相鄰機械載具執行車體修復（消耗該修復者本回合行動） */
+export function canRepairMechanicalUnit(
+  state: GameState,
+  repairerId: string,
+  targetMechanicalId: string,
+): { readonly ok: boolean; readonly reason?: string } {
+  if (state.winner !== null) return { ok: false, reason: '對戰已結束' };
+  const repairer = state.units.find(
+    (u) => u.id === repairerId && u.hp > 0 && u.faction === state.activeFaction,
+  );
+  if (!repairer) {
+    return { ok: false, reason: '找不到有效的己方修復單位' };
+  }
+  if (!isMechanicalRepairer(repairer)) {
+    return { ok: false, reason: '僅工匠／工程師單位可修復機械裝甲車體' };
+  }
+  if (repairer.hasAttacked) {
+    return { ok: false, reason: `${repairer.name} 本回合已行動，無法再執行修復` };
+  }
+  const target = state.units.find(
+    (u) => u.id === targetMechanicalId && u.hp > 0 && u.faction === repairer.faction,
+  );
+  if (!target || !isMechanicalUnit(target)) {
+    return { ok: false, reason: '目標必須為己方存活的機械裝甲載具' };
+  }
+  if (hexDistance(repairer.position, target.position) !== 1) {
+    return { ok: false, reason: '工匠／工程師須位於機械載具相鄰 1 格內方可修復' };
+  }
+  if (target.hp >= target.maxHp) {
+    return { ok: false, reason: `${target.name} 車體耐久已滿，無需修復` };
+  }
+  return { ok: true };
+}
+
+/** 由相鄰工匠／工程師對機械載具（如裝甲運兵車）執行車體修復回血（消耗修復者本回合行動，上限 maxHp，寫入戰報） */
+export function repairMechanicalUnit(
+  state: GameState,
+  repairerId: string,
+  targetMechanicalId: string,
+): MechanicalRepairResult {
+  const check = canRepairMechanicalUnit(state, repairerId, targetMechanicalId);
+  if (!check.ok) {
+    return { state, ok: false, error: check.reason };
+  }
+  const repairer = state.units.find((u) => u.id === repairerId)!;
+  const target = state.units.find((u) => u.id === targetMechanicalId)!;
+  const repairAmt = getMechanicalRepairAmount(repairer);
+  const nextHp = Math.min(target.maxHp, target.hp + repairAmt);
+  const healed = nextHp - target.hp;
+
+  const nextUnits = state.units.map((u) => {
+    if (u.id === repairerId) {
+      return {
+        ...u,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      };
+    }
+    if (u.id === targetMechanicalId) {
+      return {
+        ...u,
+        hp: nextHp,
+      };
+    }
+    return u;
+  });
+
+  const nextState: GameState = {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🔧 【機械修復】${repairer.name} 修復了機械載具「${target.name}」，回復 +${healed} HP（${nextHp}/${target.maxHp}）！`,
+    ),
+  };
+
+  return { state: nextState, ok: true, healedAmount: healed };
+}
 export const AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL = 12;
 export const AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER = 4;
 export const AIRSHIP_EMERGENCY_REPAIR_COOLDOWN = 2;
@@ -5483,6 +5629,7 @@ export function createGameUnit(
       | 'isLowAltitude'
       | 'altitude'
       | 'transportCapacity'
+      | 'isMechanical'
       | 'passengers'
       | 'airshipSkillCooldowns'
       | 'summonerId'
@@ -5541,6 +5688,7 @@ export function createGameUnit(
     ...(typeof (overrides.transportCapacity ?? tpl.transportCapacity) === 'number'
       ? { transportCapacity: overrides.transportCapacity ?? tpl.transportCapacity }
       : {}),
+    ...(tpl.isMechanical || overrides.isMechanical ? { isMechanical: true } : {}),
     ...(overrides.passengers
       ? { passengers: overrides.passengers.slice(0, MAX_AIRSHIP_PASSENGERS) }
       : {}),
@@ -12430,13 +12578,21 @@ export function endTurn(state: GameState): GameState {
   });
   const singleHealTargets = new Map<string, GameUnit>();
   for (const cleric of sortedSingleHealers) {
-    const candidates = workingState.units.filter(
-      (u) =>
-        u.faction === nextFaction &&
-        u.id !== cleric.id &&
-        hexDistance(cleric.position, u.position) === 1 &&
-        (u.poisoned || u.hp < u.maxHp),
-    );
+    const candidates = workingState.units.filter((u) => {
+      if (
+        u.faction !== nextFaction ||
+        u.id === cleric.id ||
+        hexDistance(cleric.position, u.position) !== 1
+      ) {
+        return false;
+      }
+      if (isMechanicalUnit(u)) {
+        return (u.passengers ?? []).some(
+          (p) => !isMechanicalUnit(p) && (p.poisoned || p.hp < p.maxHp),
+        );
+      }
+      return Boolean(u.poisoned) || u.hp < u.maxHp;
+    });
     if (candidates.length === 0) {
       continue;
     }
@@ -12566,7 +12722,44 @@ export function endTurn(state: GameState): GameState {
     healSources.sort((a, b) => b.amount - a.amount);
     const bestSource = healSources[0] ?? null;
 
-    if (nextPoisoned) {
+    const isMech = isMechanicalUnit(u);
+    let nextPassengers = u.passengers;
+
+    if (isMech) {
+      // 機械裝甲車體不受一般補師、治療光環、村莊或種族生物自癒回復；若有車內生物載員則改為治療載員
+      if (nextPassengers && nextPassengers.length > 0 && bestSource) {
+        let anyPassengerUpdated = false;
+        const healedPassengers = nextPassengers.map((p) => {
+          if (isMechanicalUnit(p)) return p;
+          if (p.poisoned) {
+            anyPassengerUpdated = true;
+            newLogs.push(
+              `✨ 【載員淨化】${bestSource.label}為「${u.name}」車內載員「${p.name}」解除了中毒狀態！`,
+            );
+            return { ...p, poisoned: false };
+          }
+          if (p.hp < p.maxHp) {
+            const passengerHealAmount =
+              assignedCleric && bestSource.label === assignedCleric.name
+                ? Math.max(1, Math.round(p.maxHp * clericPercent))
+                : bestSource.amount;
+            const nextPassengerHp = Math.min(p.maxHp, p.hp + passengerHealAmount);
+            const gained = nextPassengerHp - p.hp;
+            if (gained > 0) {
+              anyPassengerUpdated = true;
+              newLogs.push(
+                `💚 【載員治療】${bestSource.label}無法修復機械車體「${u.name}」，改為治療車內載員「${p.name}」+${gained} HP（${nextPassengerHp}/${p.maxHp}）！`,
+              );
+              return { ...p, hp: nextPassengerHp };
+            }
+          }
+          return p;
+        });
+        if (anyPassengerUpdated) {
+          nextPassengers = healedPassengers;
+        }
+      }
+    } else if (nextPoisoned) {
       if (bestSource) {
         nextPoisoned = false;
         newLogs.push(`✨ ${u.name} 受到${bestSource.label}淨化，解除了中毒狀態！`);
@@ -12649,7 +12842,7 @@ export function endTurn(state: GameState): GameState {
       racialRegenTotal += PANDAREN_T1_REGEN;
       racialRegenTags.push('禪意吐納');
     }
-    if (racialRegenTotal > 0 && nextHp < u.maxHp) {
+    if (!isMech && racialRegenTotal > 0 && nextHp < u.maxHp) {
       const beforeRacialHeal = nextHp;
       nextHp = Math.min(u.maxHp, nextHp + racialRegenTotal);
       const gained = nextHp - beforeRacialHeal;
@@ -12657,6 +12850,24 @@ export function endTurn(state: GameState): GameState {
         newLogs.push(
           `✨ 【${racialRegenTags.join('＋')}】${u.name} 額外回復 +${gained} HP（${nextHp}/${u.maxHp}）。`,
         );
+      }
+    } else if (isMech && racialRegenTotal > 0 && nextPassengers && nextPassengers.length > 0) {
+      let anyRegenUpdated = false;
+      const regenedPassengers = nextPassengers.map((p) => {
+        if (isMechanicalUnit(p) || p.hp >= p.maxHp) return p;
+        const nextPHp = Math.min(p.maxHp, p.hp + racialRegenTotal);
+        const gained = nextPHp - p.hp;
+        if (gained > 0) {
+          anyRegenUpdated = true;
+          newLogs.push(
+            `✨ 【${racialRegenTags.join('＋')}】為「${u.name}」車內載員「${p.name}」額外回復 +${gained} HP（${nextPHp}/${p.maxHp}）。`,
+          );
+          return { ...p, hp: nextPHp };
+        }
+        return p;
+      });
+      if (anyRegenUpdated) {
+        nextPassengers = regenedPassengers;
       }
     }
 
@@ -12768,6 +12979,7 @@ export function endTurn(state: GameState): GameState {
         ? { racialAtkBuffPct: nextAtkBuffPct, racialAtkBuffTurns: nextAtkBuffTurns }
         : {}),
       ...(u.highAltitudeCapable ? { isLowAltitude: false, altitude: 'high' as const } : {}),
+      ...(nextPassengers ? { passengers: nextPassengers } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,
       slowed: nextSlowed,

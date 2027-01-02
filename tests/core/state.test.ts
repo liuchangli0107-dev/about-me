@@ -193,7 +193,9 @@ import {
   getAirshipHighAltitudeBombardTargets,
   getDiplomaticGiftCooldownRemaining,
   isAirshipRangedPassenger,
+  isMechanicalUnit,
   removeCaravanTradeRouteStop,
+  repairMechanicalUnit,
   sendDiplomaticGift,
   toggleCaravanTradeRouteLoop,
   unloadAirshipPassenger,
@@ -823,7 +825,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           unitId === 'goblin-sapper' ||
           unitId === 'goblin-engineer' ||
           unitId === 'goblin-zeppelin' ||
-          unitId === 'armored-apc';
+          unitId === 'armored-apc' ||
+          unitId === 'artisan';
         if (unitId === 'ogre-raider') {
           expect(options).toEqual(['two-headed-ogre']);
         } else if (unitId === 'human-cavalry') {
@@ -841,7 +844,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(22); // +1 for dwarf/earthen/gnome armored-apc
+    expect(allRecruitableClasses.size).toBe(23); // +1 armored-apc, +1 artisan
     expect(allLv2Specs.size).toBe(30);
   });
 
@@ -9115,6 +9118,11 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(unloadedShip.state.units.find((u) => u.id === 'g-hero')?.isHero).toBe(true);
 
       // 2. Dwarf / Earthen / Gnome Ground Armored APC (MP 7, ground terrain costs, cap 3, 15% eject damage)
+      expect(FACTION_PRESETS.dwarf.recruitIds).not.toContain('shaman');
+      expect(FACTION_PRESETS.dwarf.recruitIds).toContain('artisan');
+      expect(FACTION_PRESETS.earthen.recruitIds).toContain('artisan');
+      expect(FACTION_PRESETS.gnome.recruitIds).toContain('artisan');
+      expect(FACTION_PRESETS.human.recruitIds).not.toContain('artisan');
       expect(FACTION_PRESETS.dwarf.recruitIds).toContain('armored-apc');
       expect(FACTION_PRESETS.earthen.recruitIds).toContain('armored-apc');
       expect(FACTION_PRESETS.gnome.recruitIds).toContain('armored-apc');
@@ -9122,6 +9130,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(FACTION_PRESETS.orc.recruitIds).not.toContain('armored-apc');
 
       const apcTpl = UNIT_TEMPLATES['armored-apc'];
+      expect(apcTpl.cost).toBe(28);
+      expect(apcTpl.resistances).toEqual({ blade: 20, pierce: 20, impact: 10, fire: 10 });
       expect(apcTpl.maxMoves).toBe(7);
       expect(apcTpl.transportCapacity).toBe(3);
       expect(apcTpl.flying).toBeUndefined();
@@ -9184,6 +9194,76 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         expect(u.hasAttacked).toBe(true);
       }
       expect(destroyRes.state.log.filter((l) => l.includes('迫離') && l.includes('15%'))).toHaveLength(3);
+    });
+
+    it('restricts armored-apc mechanical hull from healers/village regen (healing biological passengers instead) and allows engineer/artisan hull repair', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GVGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(
+        20270127,
+        map,
+        { player: 'dwarf', enemy: 'orc' },
+        2,
+      );
+      const woundedPassenger = createGameUnit('bio-p1', 'warrior', 'player', { col: 1, row: 1 }, {
+        race: 'dwarf',
+        hp: 20,
+      });
+      // Damaged APC standing on village (1,1) with injured biological passenger inside
+      const apc = createGameUnit('mech-apc', 'armored-apc', 'player', { col: 1, row: 1 }, {
+        race: 'dwarf',
+        hp: 30,
+        passengers: [woundedPassenger],
+      });
+      expect(apc.isMechanical).toBe(true);
+      expect(isMechanicalUnit(apc)).toBe(true);
+
+      const priest = createGameUnit('d-priest', 'priest', 'player', { col: 2, row: 1 }, { race: 'dwarf' });
+      const shaman = createGameUnit('d-shaman', 'shaman', 'player', { col: 1, row: 0 }, { race: 'dwarf' });
+      const dwarfArtisan = createGameUnit('d-artisan', 'artisan', 'player', { col: 0, row: 1 }, { race: 'dwarf' });
+      const gobEngineer = createGameUnit('g-eng', 'goblin-engineer', 'player', { col: 1, row: 2 }, { race: 'goblin' });
+      const dummyEnemy = createGameUnit('e-far', 'warrior', 'enemy', { col: 5, row: 2 }, { race: 'orc' });
+
+      const st: GameState = {
+        ...base,
+        map,
+        activeFaction: 'enemy', // endTurn -> player's turn start triggers village + priest + shaman healing
+        units: [apc, priest, shaman, dwarfArtisan, gobEngineer, dummyEnemy],
+      };
+
+      const afterTurnStart = endTurn(st);
+      const apcAfterHeal = afterTurnStart.units.find((u) => u.id === 'mech-apc')!;
+      // Mechanical hull does NOT gain HP from village, priest, or shaman
+      expect(apcAfterHeal.hp).toBe(30);
+      // Biological passenger inside DOES get healed & logged
+      expect(apcAfterHeal.passengers![0].hp).toBeGreaterThan(20);
+      expect(afterTurnStart.log.some((l) => l.includes('【載員治療】') && l.includes('無法修復機械車體'))).toBe(true);
+
+      // Priest cannot use repairMechanicalUnit on hull
+      const priestRepair = repairMechanicalUnit(afterTurnStart, 'd-priest', 'mech-apc');
+      expect(priestRepair.ok).toBe(false);
+      expect(priestRepair.error).toContain('僅工匠／工程師');
+
+      // Dedicated Artisan (+16 HP) repairs APC hull (30 -> 46) and consumes its turn action
+      const artisanRepair = repairMechanicalUnit(afterTurnStart, 'd-artisan', 'mech-apc');
+      expect(artisanRepair.ok).toBe(true);
+      expect(artisanRepair.healedAmount).toBe(16);
+      expect(artisanRepair.state.units.find((u) => u.id === 'mech-apc')!.hp).toBe(46);
+      expect(artisanRepair.state.units.find((u) => u.id === 'd-artisan')!.hasAttacked).toBe(true);
+      expect(artisanRepair.state.log.some((l) => l.includes('【機械修復】') && l.includes('+16 HP'))).toBe(true);
+
+      // Same artisan cannot repair twice in one turn
+      expect(repairMechanicalUnit(artisanRepair.state, 'd-artisan', 'mech-apc').ok).toBe(false);
+
+      // Goblin engineer (+16 HP, clamped to maxHp 52 -> +6 HP) tops off APC hull
+      const engRepair = repairMechanicalUnit(artisanRepair.state, 'g-eng', 'mech-apc');
+      expect(engRepair.ok).toBe(true);
+      expect(engRepair.healedAmount).toBe(6);
+      expect(engRepair.state.units.find((u) => u.id === 'mech-apc')!.hp).toBe(52);
+      expect(engRepair.state.units.find((u) => u.id === 'g-eng')!.hasAttacked).toBe(true);
     });
   });
 });
