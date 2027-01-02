@@ -175,7 +175,6 @@ import {
 } from '../renderer/animations';
 import {
   applyCameraViewTransform,
-  createFittedCamera,
   getMapWorldRect,
   pickHexAtClientPoint,
   syncCanvasResolution,
@@ -225,6 +224,7 @@ import SaveLoadModal from './SaveLoadModal';
 import Unit3DOverlay from './Unit3DOverlay';
 import UnitCodexModal from './UnitCodexModal';
 import {
+  filterCanvasUnitsFor3DMode,
   loadUnit3DPrototypeEnabled,
   saveUnit3DPrototypeEnabled,
 } from './unit3dScale';
@@ -233,9 +233,71 @@ const BASE_HEX_SIZE = 44;
 const ZOOM_MIN = 0.8;
 const ZOOM_MAX = 2.8;
 const ZOOM_STEP = 0.2;
+const MAP_FIT_PADDING_X = 20;
+/** 上方安全距離（px）：避開上方中央回合卡＋首回合招募提示橫幅，使開局地圖頂緣完整露出 */
+const MAP_TOP_SAFE_INSET_BANNER = 132;
+/** 上方安全距離（px）：無首回合橫幅時避開上方中央回合卡 */
+const MAP_TOP_SAFE_INSET_DEFAULT = 92;
+/** 下方安全距離（px）：單位卡最小化／未選取時僅保留單行膠囊與結束回合捷徑高度＋安全邊距 */
+const MAP_BOTTOM_SAFE_INSET_COMPACT = 56;
+/** 下方安全距離（px）：左下單位卡展開時保留微幅邊距（不預留整張卡片高度） */
+const MAP_BOTTOM_SAFE_INSET_EXPANDED = 64;
 /** 地圖平移外圍緩衝（px）：右下／上方邊緣可拖至畫面中央操作，避開 HUD 與操作列 */
 const MAP_PAN_BUFFER_X = 360;
 const MAP_PAN_BUFFER_Y = 420;
+
+function computeMapVerticalInsets(
+  viewportHeight: number,
+  showTurn1Banner: boolean,
+  isUnitCardExpanded: boolean,
+): { readonly top: number; readonly bottom: number } {
+  const rawTop = showTurn1Banner
+    ? MAP_TOP_SAFE_INSET_BANNER
+    : MAP_TOP_SAFE_INSET_DEFAULT;
+  const rawBottom = isUnitCardExpanded
+    ? MAP_BOTTOM_SAFE_INSET_EXPANDED
+    : MAP_BOTTOM_SAFE_INSET_COMPACT;
+  const maxTop = Math.max(40, Math.round(viewportHeight * 0.26));
+  const maxBottom = Math.max(24, Math.round(viewportHeight * 0.14));
+  return {
+    top: Math.min(rawTop, maxTop),
+    bottom: Math.min(rawBottom, maxBottom),
+  };
+}
+
+function createSafeFittedCamera(
+  bounds: { readonly cols: number; readonly rows: number },
+  hexSize: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  dpr: number,
+  paddingX: number,
+  topInset: number,
+  bottomInset: number,
+): CameraState {
+  const safeDpr = Math.max(1, dpr || 1);
+  const safeWidth = Math.max(1, viewportWidth);
+  const safeHeight = Math.max(1, viewportHeight);
+  const rect = getMapWorldRect(bounds, hexSize);
+
+  const availW = Math.max(1, safeWidth - paddingX * 2);
+  const availH = Math.max(1, safeHeight - topInset - bottomInset);
+  const zoom = Math.min(2.2, availW / rect.width, availH / rect.height);
+
+  const scaledW = rect.width * zoom;
+  const scaledH = rect.height * zoom;
+  const offsetX = (safeWidth - scaledW) / 2 - rect.minX * zoom;
+  const offsetY = topInset + (availH - scaledH) / 2 - rect.minY * zoom;
+
+  return {
+    offsetX,
+    offsetY,
+    zoom,
+    dpr: safeDpr,
+    viewportWidth: safeWidth,
+    viewportHeight: safeHeight,
+  };
+}
 
 const DEFAULT_CAMERA_VIEW = {
   zoomScale: 1,
@@ -1695,27 +1757,83 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     return getUnitAvailableRacialActiveSkills(gameState, selectedUnit);
   }, [gameState, selectedUnit, isInteractionLocked]);
 
+  const showTurn1Banner = useMemo(
+    () =>
+      gameState.turn === 1 &&
+      !dismissedTurn1Banner &&
+      !gameState.units.some(
+        (u) =>
+          u.faction === gameState.activeFaction &&
+          u.hp > 0 &&
+          !u.isHero &&
+          !u.isHybridHero &&
+          !u.isEnvoy &&
+          !u.summonerId,
+      ) &&
+      !isAiTurn &&
+      gameState.winner === null,
+    [
+      gameState.turn,
+      dismissedTurn1Banner,
+      gameState.units,
+      gameState.activeFaction,
+      isAiTurn,
+      gameState.winner,
+    ],
+  );
+
+  const mapVerticalInsets = useMemo(
+    () =>
+      computeMapVerticalInsets(
+        viewport.height,
+        showTurn1Banner,
+        Boolean(selectedUnit && !isUnitCardMinimized),
+      ),
+    [viewport.height, showTurn1Banner, selectedUnit, isUnitCardMinimized],
+  );
+
+  const baseCamera = useMemo(
+    () =>
+      createSafeFittedCamera(
+        gameState.map,
+        BASE_HEX_SIZE,
+        viewport.width,
+        viewport.height,
+        1,
+        MAP_FIT_PADDING_X,
+        mapVerticalInsets.top,
+        mapVerticalInsets.bottom,
+      ),
+    [
+      gameState.map,
+      viewport.width,
+      viewport.height,
+      mapVerticalInsets.top,
+      mapVerticalInsets.bottom,
+    ],
+  );
+
   const centerCameraOnCoord = useCallback(
     (coord: OffsetCoord) => {
       setCameraView((prev) => {
-        const dpr = window.devicePixelRatio || 1;
-        const baseCam = createFittedCamera(
-          gameState.map,
-          BASE_HEX_SIZE,
-          viewport.width,
-          viewport.height,
-          dpr,
-          20,
-        );
+        // 未放大（≤ 100%）時全圖已完整顯示於安全視口內，保持上下左右置中避免將地圖推離畫面
+        if (prev.zoomScale <= 1) {
+          return prev.panX === 0 && prev.panY === 0
+            ? prev
+            : { ...prev, panX: 0, panY: 0 };
+        }
         const worldPt = hexToPixel(coord, BASE_HEX_SIZE);
         const scale = prev.zoomScale;
-        const targetZoom = baseCam.zoom * scale;
+        const targetZoom = baseCamera.zoom * scale;
         const cx = viewport.width / 2;
         const cy = viewport.height / 2;
-        const baseOffsetX = cx - (cx - baseCam.offsetX) * scale;
-        const baseOffsetY = cy - (cy - baseCam.offsetY) * scale;
+        const safeCy =
+          mapVerticalInsets.top +
+          (viewport.height - mapVerticalInsets.top - mapVerticalInsets.bottom) / 2;
+        const baseOffsetX = cx - (cx - baseCamera.offsetX) * scale;
+        const baseOffsetY = cy - (cy - baseCamera.offsetY) * scale;
         const desiredOffsetX = cx - worldPt.x * targetZoom;
-        const desiredOffsetY = cy - worldPt.y * targetZoom;
+        const desiredOffsetY = safeCy - worldPt.y * targetZoom;
         return {
           ...prev,
           panX: Math.round(desiredOffsetX - baseOffsetX),
@@ -1723,7 +1841,13 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
         };
       });
     },
-    [gameState.map, viewport.width, viewport.height],
+    [
+      baseCamera,
+      viewport.width,
+      viewport.height,
+      mapVerticalInsets.top,
+      mapVerticalInsets.bottom,
+    ],
   );
 
   const handleSelectNextReadyUnit = useCallback(() => {
@@ -2024,16 +2148,8 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
   }, [hoveredVisibleUnit, gameState.activeFaction, gameState.map, gameState.units]);
 
   const mapScrollMetrics = useMemo(() => {
-    const baseCam = createFittedCamera(
-      gameState.map,
-      BASE_HEX_SIZE,
-      viewport.width,
-      viewport.height,
-      1,
-      20,
-    );
     const worldRect = getMapWorldRect(gameState.map, BASE_HEX_SIZE);
-    const scaledZoom = baseCam.zoom * cameraView.zoomScale;
+    const scaledZoom = baseCamera.zoom * cameraView.zoomScale;
     // 外圍緩衝邊距：讓地圖邊緣（尤其右下角）可拖曳至畫面中央，不被 HUD／側欄／捲軸遮擋
     const contentWidth = worldRect.width * scaledZoom + MAP_PAN_BUFFER_X;
     const contentHeight = worldRect.height * scaledZoom + MAP_PAN_BUFFER_Y;
@@ -2069,12 +2185,29 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     };
   }, [
     gameState.map,
+    baseCamera.zoom,
     viewport.width,
     viewport.height,
     cameraView.zoomScale,
     cameraView.panX,
     cameraView.panY,
   ]);
+
+  const activeCamera = useMemo(
+    () =>
+      applyCameraViewTransform(
+        baseCamera,
+        cameraView.zoomScale,
+        mapScrollMetrics.clampedPanX,
+        mapScrollMetrics.clampedPanY,
+      ),
+    [
+      baseCamera,
+      cameraView.zoomScale,
+      mapScrollMetrics.clampedPanX,
+      mapScrollMetrics.clampedPanY,
+    ],
+  );
 
   const setPanByScrollRatio = useCallback(
     (axis: 'x' | 'y', nextRatio: number) => {
@@ -2118,20 +2251,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     const dpr = window.devicePixelRatio || 1;
     syncCanvasResolution(canvas, viewport.width, viewport.height, dpr);
 
-    const baseCamera = createFittedCamera(
-      gameState.map,
-      BASE_HEX_SIZE,
-      viewport.width,
-      viewport.height,
+    const camera: CameraState = {
+      ...activeCamera,
       dpr,
-      20,
-    );
-    const camera = applyCameraViewTransform(
-      baseCamera,
-      cameraView.zoomScale,
-      mapScrollMetrics.clampedPanX,
-      mapScrollMetrics.clampedPanY,
-    );
+    };
     cameraRef.current = camera;
 
     const now = performance.now();
@@ -2139,7 +2262,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     const renderOpts: HexRenderOptions = {
       map: gameState.map,
       hexSize: BASE_HEX_SIZE,
-      units: gameState.units,
+      units: filterCanvasUnitsFor3DMode(gameState.units, showUnit3DPrototype),
       activeFaction: gameState.activeFaction,
       villageOwners: gameState.villageOwners,
       castleOwners: gameState.castleOwners,
@@ -2194,12 +2317,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     hoveredEnemyThreatHexes,
     promotableUnitIds,
     hoveredPath,
-    cameraView,
-    mapScrollMetrics.clampedPanX,
-    mapScrollMetrics.clampedPanY,
+    activeCamera,
     fogView,
     viewerSides,
     showCoordinates,
+    showUnit3DPrototype,
   ]);
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -3660,7 +3782,11 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             zoomScale={cameraView.zoomScale}
             panX={mapScrollMetrics.clampedPanX}
             panY={mapScrollMetrics.clampedPanY}
+            camera={activeCamera}
+            activeFaction={gameState.activeFaction}
             selectedUnitId={selectedUnitId}
+            attackableUnitIds={attackableUnitIds}
+            promotableUnitIds={promotableUnitIds}
             fogView={fogView}
             viewerSides={viewerSides}
           />
@@ -4206,19 +4332,7 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
               <span className="text-slate-400 text-[11px]">📊</span>
             </button>
 
-            {gameState.turn === 1 &&
-              !dismissedTurn1Banner &&
-              !gameState.units.some(
-                (u) =>
-                  u.faction === gameState.activeFaction &&
-                  u.hp > 0 &&
-                  !u.isHero &&
-                  !u.isHybridHero &&
-                  !u.isEnvoy &&
-                  !u.summonerId,
-              ) &&
-              !isAiTurn &&
-              gameState.winner === null && (
+            {showTurn1Banner && (
                 <div className="px-2.5 py-1 rounded-xl bg-sky-950/90 border border-sky-400/55 shadow-xl backdrop-blur-md flex items-center justify-center gap-2 text-[11px] text-sky-100 max-w-full">
                   <span className="truncate">
                     👑 開局僅配 1 名領主（不佔英雄上限），首回合招募即行動

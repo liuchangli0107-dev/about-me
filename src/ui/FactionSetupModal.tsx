@@ -94,6 +94,12 @@ const CAMP_BADGE: Readonly<Record<CampId, string>> = {
   neutral: '⚖️ 中立',
 };
 
+const CAMP_BADGE_STYLES: Readonly<Record<CampId, string>> = {
+  alliance: 'bg-sky-950/90 text-sky-100 border-sky-400/75 shadow-sm',
+  horde: 'bg-rose-950/90 text-rose-100 border-rose-400/75 shadow-sm',
+  neutral: 'bg-emerald-950/90 text-emerald-100 border-emerald-400/75 shadow-sm',
+};
+
 const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
   playerCount,
   selectedMapId,
@@ -184,10 +190,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         ? startingLordClassBySide[side]!
         : '';
     return (
-      <div className="mt-2 p-2 rounded-lg bg-slate-900/80 border border-amber-500/35 space-y-1">
+      <div className="p-2 rounded-lg bg-slate-900/80 border border-amber-500/35 space-y-1.5">
         <label
           htmlFor={`lord-class-${side}`}
-          className="block text-[10px] font-bold text-amber-200 leading-snug"
+          className="block text-[10px] font-bold text-amber-200 leading-4 min-h-[2rem] line-clamp-2"
         >
           👑 預設領主職業（上限 Lv99 · 佔 1 人口 · 不佔城堡英雄上限）
         </label>
@@ -198,7 +204,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
           onChange={(e) =>
             onSelectStartingLordClass(side, e.target.value || undefined)
           }
-          className="w-full px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-950 text-slate-100 border border-slate-600 outline-none focus:border-amber-400"
+          className="w-full h-7 px-2 rounded-md text-[11px] font-semibold bg-slate-950 text-slate-100 border border-slate-600 outline-none focus:border-amber-400 truncate"
         >
           <option value="">🎲 隨機（由本局種子決定）</option>
           {candidates.map((cid) => {
@@ -351,19 +357,19 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-center justify-between shrink-0">
-          <div>
-            <h3 className="text-lg font-bold">
+        <div className="px-6 py-4 bg-slate-800/80 border-b border-slate-700 flex items-start justify-between gap-4 shrink-0">
+          <div className="min-w-0 flex-1 pr-2">
+            <h3 className="text-lg font-bold leading-snug">
               ⚔️ 奇幻戰棋開局設定（2～21 人 · 聯盟 7／部落 7／中立 7 · 16 張地圖依人數排序 · 外交友好度）
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="mt-1 text-xs text-slate-300/90 leading-relaxed">
               支援 2～21 位玩家與全 21 種族自由對戰，所有地圖依玩家人數上限（2→4→6→8→12→16→21 人）升冪排序；包含 4／6／8／12 人純獸潮戰場（含 6 人獸潮隘口）與「萬界全種族大戰（124×82 · 21 城 · 全傭兵＋全野怪＋五色龍）」。
             </p>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            className="text-slate-400 hover:text-slate-200 text-sm px-2 py-1 shrink-0"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-700/70 border border-slate-700/80 text-sm shrink-0 transition-colors"
             aria-label="關閉陣營設定"
           >
             ✕
@@ -798,13 +804,16 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                 return (
                   <div
                     key={side}
-                    className="p-3 rounded-xl bg-slate-800/60 border border-slate-700 space-y-2"
+                    className="flex flex-col h-full p-3 rounded-xl bg-slate-800/60 border border-slate-700/90 gap-2"
                   >
-                    <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center justify-between gap-2 min-h-[1.375rem]">
                       <span className={`text-xs font-bold shrink-0 ${style.text}`}>
                         #{idx + 1} {FACTION_LABELS[side]}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 shrink-0">
+                      <span
+                        title={`${CAMP_BADGE[preset.camp]} · ${race.name}`}
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border shrink-0 max-w-[65%] truncate ${CAMP_BADGE_STYLES[preset.camp]}`}
+                      >
                         {CAMP_BADGE[preset.camp]} · {race.name}
                       </span>
                     </div>
@@ -814,7 +823,7 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       onChange={(e) =>
                         selectFactionWithLordReset(side, e.target.value as FactionPresetId)
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-100 border border-slate-600 outline-none"
+                      className="w-full h-8 px-2.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-100 border border-slate-600 outline-none focus:border-sky-400 truncate"
                     >
                       {CAMP_IDS.map((campId) => (
                         <optgroup
@@ -830,7 +839,10 @@ const FactionSetupModal: React.FC<FactionSetupModalProps> = ({
                       ))}
                     </select>
                     {renderLordClassSelect(side)}
-                    <div className="text-[10px] text-amber-300/90 leading-snug break-words">
+                    <div
+                      title={race.traitSummary}
+                      className="mt-auto text-[11px] text-amber-300/95 leading-4 min-h-[2rem] line-clamp-2 overflow-hidden"
+                    >
                       • {race.traitSummary}
                     </div>
                   </div>
