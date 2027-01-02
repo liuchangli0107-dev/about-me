@@ -136,7 +136,14 @@ import {
   type RacialTechGroupId,
 } from './racialTech';
 export * from './racialTech';
-import { getNeighbors, hexDistance, hexEquals, hexKey, type OffsetCoord } from './hex';
+import {
+  getNeighbors,
+  hexDistance,
+  hexEquals,
+  hexKey,
+  isInBounds,
+  type OffsetCoord,
+} from './hex';
 import {
   CASTLE_HP_PER_LEVEL,
   DEFAULT_MAP_PRESET_ID,
@@ -215,6 +222,9 @@ export interface RexxarSplitActionResult {
   readonly error?: string;
 }
 
+export type AirshipAltitude = 'high' | 'low';
+export type AirshipSkillId = 'emergency-repair' | 'high-altitude-bombard';
+
 export interface GameUnit extends CombatUnit {
   readonly race: RaceId;
   readonly xp: number;
@@ -241,9 +251,17 @@ export interface GameUnit extends CombatUnit {
   readonly mercBranch?: MercenaryBranchId;
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
-  /** 是否具備高空／低空飛行切換能力（如貿易飛艇：預設高空僅飛行單位可攻，主動攻擊切換低空至下次行動升空） */
+  /** 是否具備高空／低空飛行切換能力（如貿易飛艇、哥布林飛艇支援艦：預設高空僅飛行單位可攻，主動攻擊切換低空至下次行動升空） */
   readonly highAltitudeCapable?: boolean;
   readonly isLowAltitude?: boolean;
+  /** 飛艇目前高度（'high' 高空 / 'low' 低空；舊存檔無此欄時依 isLowAltitude 推斷） */
+  readonly altitude?: AirshipAltitude;
+  /** 飛艇載員上限（如哥布林飛艇支援艦上限 3 名） */
+  readonly transportCapacity?: number;
+  /** 飛艇車上載員快照（上限 3 名，飛艇遭擊毀時結算迫降扣血） */
+  readonly passengers?: readonly GameUnit[];
+  /** 飛艇載員賦能冷卻（回合數，舊存檔無此欄時預設皆就緒） */
+  readonly airshipSkillCooldowns?: Partial<Record<AirshipSkillId, number>>;
   readonly unique?: boolean;
   readonly abilities?: readonly UnitAbility[];
   readonly poisoned?: boolean;
@@ -389,6 +407,7 @@ export interface UnitTemplate {
   readonly upkeepPerTurn?: number;
   readonly flying?: boolean;
   readonly highAltitudeCapable?: boolean;
+  readonly transportCapacity?: number;
   readonly unique?: boolean;
   readonly specialSummary?: string;
   readonly abilities?: readonly UnitAbility[];
@@ -2461,6 +2480,16 @@ export function getSideHeroCounts(
   for (const u of state.units) {
     if (u.faction === side && u.hp > 0) {
       countUnit(u);
+      for (const p of u.passengers ?? []) {
+        if (p.faction === side && p.hp > 0) {
+          countUnit(p);
+        }
+      }
+      for (const e of u.escorts ?? []) {
+        if (e.faction === side && e.hp > 0) {
+          countUnit(e);
+        }
+      }
     }
   }
   for (const p of state.prisoners ?? []) {
@@ -2490,7 +2519,15 @@ export function getSideHeroCounts(
 function isHeroGloballyTaken(state: GameState, heroTemplateId: string): boolean {
   if (
     state.units.some(
-      (u) => !u.isStartingLord && u.typeId === heroTemplateId && u.hp > 0,
+      (u) =>
+        u.hp > 0 &&
+        ((!u.isStartingLord && u.typeId === heroTemplateId) ||
+          (u.passengers ?? []).some(
+            (p) => !p.isStartingLord && p.typeId === heroTemplateId && p.hp > 0,
+          ) ||
+          (u.escorts ?? []).some(
+            (e) => !e.isStartingLord && e.typeId === heroTemplateId && e.hp > 0,
+          )),
     )
   ) {
     return true;
@@ -3399,21 +3436,46 @@ export function isDragonBloodlineAlliedPair(
 }
 
 export const MAX_CARAVAN_ESCORTS = 3;
+export const MAX_AIRSHIP_PASSENGERS = 3;
+export const AIRSHIP_CRASH_SEARCH_RADIUS = 2;
+export const AIRSHIP_HIGH_ALTITUDE_CRASH_DAMAGE_RATIO = 0.5;
+export const AIRSHIP_LOW_ALTITUDE_CRASH_DAMAGE_RATIO = 0.25;
+export const AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL = 12;
+export const AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER = 4;
+export const AIRSHIP_EMERGENCY_REPAIR_COOLDOWN = 2;
+export const AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN = 2;
+export const AIRSHIP_HIGH_ALTITUDE_BOMBARD_RANGE = 2;
+export const AIRSHIP_HIGH_ALTITUDE_BOMBARD_BASE_DMG = 14;
+export const AIRSHIP_HIGH_ALTITUDE_BOMBARD_EXTRA_PER_SAPPER = 5;
+export const AIRSHIP_AERIAL_COMBAT_DAMAGE_RATIO = 0.75;
+export const AIRSHIP_HERO_AERIAL_COMBAT_DAMAGE_RATIO = 0.9;
+export const AIRSHIP_AERIAL_MAX_STRIKES_REGULAR = 2;
+export const AIRSHIP_AERIAL_MAX_STRIKES_HERO = 3;
 export const REGULAR_UNIT_REVIVE_MIN_CASTLE_LEVEL = 5;
 export const REGULAR_UNIT_REVIVE_COST_MULTIPLIER = 2;
 export const REGULAR_UNIT_REVIVE_LEVEL_STEP_GOLD = 8;
 
-/** 判斷單位是否目前處於貿易飛艇高空狀態（高空僅飛行單位可攻擊） */
+/** 取得飛艇目前所處高度（'high' 高空 / 'low' 低空），相容舊存檔僅有 isLowAltitude 的情況 */
+export function getAirshipAltitude(
+  unit: Pick<GameUnit, 'altitude' | 'isLowAltitude' | 'highAltitudeCapable' | 'flying'>,
+): AirshipAltitude {
+  if (unit.altitude === 'low' || unit.isLowAltitude) return 'low';
+  if (unit.altitude === 'high') return 'high';
+  return unit.highAltitudeCapable || unit.flying ? 'high' : 'low';
+}
+
+/** 判斷單位是否目前處於飛艇高空狀態（高空僅飛行單位可攻擊） */
 export function isHighAltitudeAirship(
-  unit: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude'>,
+  unit: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude' | 'altitude'>,
 ): boolean {
+  if (unit.altitude === 'low') return false;
   return Boolean(unit.flying && unit.highAltitudeCapable && !unit.isLowAltitude);
 }
 
-/** 判斷攻擊方是否可命中目標所處高度（高空貿易飛艇僅限飛行單位可攻擊；降為低空後地面單位亦可攻擊） */
+/** 判斷攻擊方是否可命中目標所處高度（高空飛艇僅限飛行單位可攻擊；降為低空後地面單位亦可攻擊） */
 export function canAttackerReachTargetAltitude(
   attacker: Pick<GameUnit, 'flying'>,
-  defender: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude'>,
+  defender: Pick<GameUnit, 'flying' | 'highAltitudeCapable' | 'isLowAltitude' | 'altitude'>,
 ): boolean {
   if (!isHighAltitudeAirship(defender)) {
     return true;
@@ -3776,6 +3838,509 @@ export function unloadCaravanEscort(
   });
 
   return { state: nextState, ok: true, unit: restoredEscort };
+}
+
+export interface AirshipBoardResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly unit?: GameUnit;
+  readonly error?: string;
+}
+
+/** 檢查鄰近（<= 1 格）己方單位是否可登上哥布林飛艇支援艦等載具（上限 3 名） */
+export function canBoardAirship(
+  state: GameState,
+  airshipId: string,
+  passengerUnitId: string,
+): { readonly ok: boolean; readonly reason?: string } {
+  if (state.winner !== null) return { ok: false, reason: '對戰已結束' };
+  const airship = state.units.find((u) => u.id === airshipId && u.hp > 0);
+  const passenger = state.units.find((u) => u.id === passengerUnitId && u.hp > 0);
+  const capacity = airship?.transportCapacity ?? 0;
+  if (!airship || capacity <= 0 || airship.faction !== state.activeFaction) {
+    return { ok: false, reason: '找不到有效的己方載運飛艇' };
+  }
+  const maxCap = Math.min(capacity, MAX_AIRSHIP_PASSENGERS);
+  if ((airship.passengers?.length ?? 0) >= maxCap) {
+    return { ok: false, reason: `飛艇載員已達上限（${maxCap}/${maxCap}）` };
+  }
+  if (!passenger || passenger.faction !== airship.faction || passenger.id === airship.id) {
+    return { ok: false, reason: '僅可搭載己方其他存活單位' };
+  }
+  if (passenger.isCaravan || passenger.isEnvoy || passenger.summonerId || (passenger.transportCapacity ?? 0) > 0) {
+    return { ok: false, reason: '商隊、使者、召喚夥伴或載具不可登艦' };
+  }
+  if (hexDistance(airship.position, passenger.position) > 1) {
+    return { ok: false, reason: '單位須位於飛艇相鄰 1 格內方可登艦' };
+  }
+  return { ok: true };
+}
+
+/** 將鄰近（<= 1 格）己方單位搭載至飛艇（上限 3 名） */
+export function boardAirship(
+  state: GameState,
+  airshipId: string,
+  passengerUnitId: string,
+): AirshipBoardResult {
+  const check = canBoardAirship(state, airshipId, passengerUnitId);
+  if (!check.ok) {
+    return { state, ok: false, error: check.reason };
+  }
+  const airship = state.units.find((u) => u.id === airshipId)!;
+  const passenger = state.units.find((u) => u.id === passengerUnitId)!;
+  const maxCap = Math.min(airship.transportCapacity ?? MAX_AIRSHIP_PASSENGERS, MAX_AIRSHIP_PASSENGERS);
+  const snapshot: GameUnit = {
+    ...passenger,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const nextPassengers = [...(airship.passengers ?? []), snapshot].slice(0, maxCap);
+  const nextUnits = state.units
+    .filter((u) => u.id !== passengerUnitId)
+    .map((u) => (u.id === airshipId ? { ...u, passengers: nextPassengers } : u));
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🚁 「${passenger.name}」登上「${airship.name}」（載員 ${nextPassengers.length}/${maxCap}）！`,
+    ),
+  });
+  return { state: nextState, ok: true, unit: snapshot };
+}
+
+/** 自飛艇卸載指定載員至相鄰 1 格合法陸地空位 */
+export function unloadAirshipPassenger(
+  state: GameState,
+  airshipId: string,
+  passengerUnitId: string,
+  preferredCoord?: OffsetCoord,
+): AirshipBoardResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const airship = state.units.find(
+    (u) =>
+      u.id === airshipId &&
+      u.hp > 0 &&
+      (u.transportCapacity ?? 0) > 0 &&
+      u.faction === state.activeFaction,
+  );
+  if (!airship) {
+    return { state, ok: false, error: '找不到有效的己方載運飛艇' };
+  }
+  const passengers = airship.passengers ?? [];
+  const targetPassenger = passengers.find((p) => p.id === passengerUnitId);
+  if (!targetPassenger) {
+    return { state, ok: false, error: '該飛艇中找不到指定載員' };
+  }
+  const occupied = new Set(
+    state.units.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+  );
+  const isValidUnload = (coord: OffsetCoord): boolean =>
+    hexDistance(airship.position, coord) === 1 &&
+    isValidAirshipCrashLandingHex(state.map, coord, occupied, targetPassenger);
+
+  let destCoord: OffsetCoord | null = null;
+  if (preferredCoord && isValidUnload(preferredCoord)) {
+    destCoord = preferredCoord;
+  } else {
+    destCoord =
+      getNeighbors(airship.position, state.map).find((nb) => isValidUnload(nb)) ?? null;
+  }
+  if (!destCoord) {
+    return {
+      state,
+      ok: false,
+      error: '飛艇周圍沒有合法陸地空位可卸載載員',
+    };
+  }
+  const restored: GameUnit = {
+    ...targetPassenger,
+    position: destCoord,
+    movesLeft: 0,
+    hasMoved: true,
+    hasAttacked: true,
+  };
+  const remaining = passengers.filter((p) => p.id !== passengerUnitId);
+  const nextUnits = state.units
+    .map((u) => {
+      if (u.id !== airshipId) return u;
+      const updated = { ...u, passengers: remaining };
+      if (remaining.length === 0) {
+        delete (updated as { passengers?: readonly GameUnit[] }).passengers;
+      }
+      return updated;
+    })
+    .concat(restored);
+
+  const nextState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `⬇️ 載員「${restored.name}」自「${airship.name}」卸載至 (${destCoord.col},${destCoord.row})（剩餘載員 ${remaining.length}/${airship.transportCapacity ?? MAX_AIRSHIP_PASSENGERS}）！`,
+    ),
+  });
+  return { state: nextState, ok: true, unit: restored };
+}
+
+/** 判斷載員是否為工程師（觸發飛艇緊急修復回血賦能，含工程師領主） */
+export function isAirshipEngineerPassenger(
+  unit: Pick<GameUnit, 'typeId' | 'lordBaseTypeId'>,
+): boolean {
+  return (
+    unit.typeId === 'goblin-engineer' ||
+    unit.lordBaseTypeId === 'goblin-engineer'
+  );
+}
+
+/** 判斷載員是否為炸彈兵（觸發飛艇高空投射賦能，含炸彈兵領主） */
+export function isAirshipSapperPassenger(
+  unit: Pick<GameUnit, 'typeId' | 'lordBaseTypeId'>,
+): boolean {
+  return (
+    unit.typeId === 'goblin-sapper' ||
+    unit.lordBaseTypeId === 'goblin-sapper'
+  );
+}
+
+/**
+ * 判斷載員是否為遠程攻擊兵種（含遠程英雄／遠程領主）：
+ * - 與工程師／炸彈兵職能分離以支援混編並發；
+ * - 須具備遠程武器且最強遠程輸出（damage × strikes）>= 最強近戰輸出，
+ *   避免僅附帶副手投擲技的近戰英雄（如瓦里安、穆拉丁、葛羅瑪許）或近戰兵種誤觸空戰支援。
+ */
+export function isAirshipRangedPassenger(
+  unit: Pick<GameUnit, 'typeId' | 'lordBaseTypeId' | 'weapons'>,
+): boolean {
+  if (isAirshipEngineerPassenger(unit) || isAirshipSapperPassenger(unit)) {
+    return false;
+  }
+  let bestRangedPower = 0;
+  let bestMeleePower = 0;
+  for (const w of unit.weapons) {
+    const power = w.damage * w.strikes;
+    if (w.range === 'ranged') {
+      if (power > bestRangedPower) bestRangedPower = power;
+    } else if (w.range === 'melee') {
+      if (power > bestMeleePower) bestMeleePower = power;
+    }
+  }
+  return bestRangedPower > 0 && bestRangedPower >= bestMeleePower;
+}
+
+export interface AirshipEmpowermentSummary {
+  readonly engineerCount: number;
+  readonly sapperCount: number;
+  readonly rangedCount: number;
+  readonly rangedRegularCount: number;
+  readonly rangedHeroCount: number;
+  readonly hasEmergencyRepair: boolean;
+  readonly emergencyRepairHealAmount: number;
+  readonly emergencyRepairCooldown: number;
+  readonly hasHighAltitudeBombard: boolean;
+  readonly highAltitudeBombardDamage: number;
+  readonly highAltitudeBombardCooldown: number;
+  readonly hasAerialCombat: boolean;
+  readonly rangedPassengers: readonly GameUnit[];
+}
+
+/** 統整飛艇目前艙內載員觸發的三種賦能與冷卻狀態（工程師／炸彈兵／遠程兵種含遠程英雄可混編並發、互不覆蓋） */
+export function getAirshipEmpowerments(
+  unit: Pick<GameUnit, 'passengers' | 'airshipSkillCooldowns'>,
+): AirshipEmpowermentSummary {
+  const passengers = (unit.passengers ?? []).slice(0, MAX_AIRSHIP_PASSENGERS);
+  const engineers = passengers.filter((p) => p.hp > 0 && isAirshipEngineerPassenger(p));
+  const sappers = passengers.filter((p) => p.hp > 0 && isAirshipSapperPassenger(p));
+  const rangedPassengers = passengers.filter((p) => p.hp > 0 && isAirshipRangedPassenger(p));
+
+  const engineerCount = engineers.length;
+  const sapperCount = sappers.length;
+  const rangedCount = rangedPassengers.length;
+  const rangedHeroCount = rangedPassengers.filter((p) => Boolean(p.isHero)).length;
+  const rangedRegularCount = rangedCount - rangedHeroCount;
+
+  const emergencyRepairCooldown = Math.max(
+    0,
+    unit.airshipSkillCooldowns?.['emergency-repair'] ?? 0,
+  );
+  const highAltitudeBombardCooldown = Math.max(
+    0,
+    unit.airshipSkillCooldowns?.['high-altitude-bombard'] ?? 0,
+  );
+
+  return {
+    engineerCount,
+    sapperCount,
+    rangedCount,
+    rangedRegularCount,
+    rangedHeroCount,
+    hasEmergencyRepair: engineerCount > 0,
+    emergencyRepairHealAmount:
+      engineerCount > 0
+        ? AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL +
+          (engineerCount - 1) * AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER
+        : 0,
+    emergencyRepairCooldown,
+    hasHighAltitudeBombard: sapperCount > 0,
+    highAltitudeBombardDamage:
+      sapperCount > 0
+        ? AIRSHIP_HIGH_ALTITUDE_BOMBARD_BASE_DMG +
+          (sapperCount - 1) * AIRSHIP_HIGH_ALTITUDE_BOMBARD_EXTRA_PER_SAPPER
+        : 0,
+    highAltitudeBombardCooldown,
+    hasAerialCombat: rangedCount > 0,
+    rangedPassengers,
+  };
+}
+
+export interface AirshipRepairResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly healedAmount?: number;
+  readonly error?: string;
+}
+
+/** 工程師載員賦能：緊急修復飛艇 HP（受冷卻限制，並寫入戰報） */
+export function castAirshipEmergencyRepair(
+  state: GameState,
+  airshipId: string,
+): AirshipRepairResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const airship = state.units.find(
+    (u) => u.id === airshipId && u.hp > 0 && u.faction === state.activeFaction,
+  );
+  if (!airship) {
+    return { state, ok: false, error: '找不到有效的己方飛艇' };
+  }
+  const emp = getAirshipEmpowerments(airship);
+  if (!emp.hasEmergencyRepair) {
+    return { state, ok: false, error: '艙內無工程師載員，無法發動緊急修復' };
+  }
+  if (emp.emergencyRepairCooldown > 0) {
+    return {
+      state,
+      ok: false,
+      error: `緊急修復冷卻中（剩餘 ${emp.emergencyRepairCooldown} 回合）`,
+    };
+  }
+  if (airship.hp >= airship.maxHp) {
+    return { state, ok: false, error: '飛艇目前血量已滿，無需緊急修復' };
+  }
+
+  const nextHp = Math.min(airship.maxHp, airship.hp + emp.emergencyRepairHealAmount);
+  const healed = nextHp - airship.hp;
+  const nextCooldowns: Partial<Record<AirshipSkillId, number>> = {
+    ...(airship.airshipSkillCooldowns ?? {}),
+    'emergency-repair': AIRSHIP_EMERGENCY_REPAIR_COOLDOWN,
+  };
+  const nextUnits = state.units.map((u) =>
+    u.id === airshipId
+      ? {
+          ...u,
+          hp: nextHp,
+          airshipSkillCooldowns: nextCooldowns,
+        }
+      : u,
+  );
+
+  const nextState: GameState = {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🔧 【緊急修復】艙內工程師（×${emp.engineerCount}）緊急搶修「${airship.name}」，回復 +${healed} HP（${nextHp}/${airship.maxHp}，冷卻 ${AIRSHIP_EMERGENCY_REPAIR_COOLDOWN} 回合）！`,
+    ),
+  };
+  return { state: nextState, ok: true, healedAmount: healed };
+}
+
+export interface AirshipBombardTargetOption {
+  readonly unit: GameUnit;
+  readonly distance: number;
+  readonly estimatedDamage: number;
+}
+
+/** 查詢飛艇於高空可透過炸彈兵【高空投射】轟炸的敵對目標（半徑 2 格內） */
+export function getAirshipHighAltitudeBombardTargets(
+  state: GameState,
+  airship: GameUnit,
+): readonly AirshipBombardTargetOption[] {
+  if (state.winner !== null || airship.hp <= 0 || airship.faction === 'creep') {
+    return [];
+  }
+  const emp = getAirshipEmpowerments(airship);
+  if (!emp.hasHighAltitudeBombard || getAirshipAltitude(airship) !== 'high') {
+    return [];
+  }
+  const results: AirshipBombardTargetOption[] = [];
+  for (const target of state.units) {
+    if (target.hp <= 0 || target.id === airship.id) continue;
+    if (!isRacialSkillHostileTarget(state, airship.faction, target, airship)) continue;
+    const dist = hexDistance(airship.position, target.position);
+    if (dist < 1 || dist > AIRSHIP_HIGH_ALTITUDE_BOMBARD_RANGE) continue;
+    const fireRes = Math.min(75, target.resistances?.fire ?? 0);
+    const estimatedDamage = Math.max(
+      1,
+      Math.round((emp.highAltitudeBombardDamage * (100 - fireRes)) / 100),
+    );
+    results.push({ unit: target, distance: dist, estimatedDamage });
+  }
+  return results.sort((a, b) => a.distance - b.distance || a.unit.hp - b.unit.hp);
+}
+
+export interface AirshipBombardResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly damageDealt?: number;
+  readonly targetKilled?: boolean;
+  readonly error?: string;
+}
+
+/** 炸彈兵載員賦能：高空投射攻擊（於高空對半徑 2 格敵軍投彈，不強制降為低空，受冷卻限制並寫入戰報） */
+export function castAirshipHighAltitudeBombard(
+  state: GameState,
+  airshipId: string,
+  targetUnitId: string,
+): AirshipBombardResult {
+  if (state.winner !== null) {
+    return { state, ok: false, error: '對戰已結束' };
+  }
+  const airship = state.units.find(
+    (u) => u.id === airshipId && u.hp > 0 && u.faction === state.activeFaction,
+  );
+  if (!airship) {
+    return { state, ok: false, error: '找不到有效的己方飛艇' };
+  }
+  if (airship.hasAttacked) {
+    return { state, ok: false, error: '該飛艇本回合已攻擊過' };
+  }
+  const emp = getAirshipEmpowerments(airship);
+  if (!emp.hasHighAltitudeBombard) {
+    return { state, ok: false, error: '艙內無炸彈兵載員，無法發動高空投射' };
+  }
+  if (getAirshipAltitude(airship) !== 'high') {
+    return { state, ok: false, error: '高空投射僅可於高空（high）狀態發動' };
+  }
+  if (emp.highAltitudeBombardCooldown > 0) {
+    return {
+      state,
+      ok: false,
+      error: `高空投射冷卻中（剩餘 ${emp.highAltitudeBombardCooldown} 回合）`,
+    };
+  }
+  const target = state.units.find((u) => u.id === targetUnitId && u.hp > 0);
+  if (
+    !target ||
+    target.id === airship.id ||
+    !isRacialSkillHostileTarget(state, state.activeFaction, target, airship)
+  ) {
+    return { state, ok: false, error: '目標無效或非敵對單位' };
+  }
+  const dist = hexDistance(airship.position, target.position);
+  if (dist < 1 || dist > AIRSHIP_HIGH_ALTITUDE_BOMBARD_RANGE) {
+    return {
+      state,
+      ok: false,
+      error: `目標超出高空投射射程（上限 ${AIRSHIP_HIGH_ALTITUDE_BOMBARD_RANGE} 格）`,
+    };
+  }
+
+  const fireRes = Math.min(75, target.resistances?.fire ?? 0);
+  const rawDmg = Math.max(
+    1,
+    Math.round((emp.highAltitudeBombardDamage * (100 - fireRes)) / 100),
+  );
+  const nextHp = Math.max(0, target.hp - rawDmg);
+  const actualDamage = target.hp - nextHp;
+  const killed = nextHp <= 0;
+
+  const nextCooldowns: Partial<Record<AirshipSkillId, number>> = {
+    ...(airship.airshipSkillCooldowns ?? {}),
+    'high-altitude-bombard': AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
+  };
+
+  let nextUnits: GameUnit[] = [];
+  const newlyFallen: FallenUnitRecord[] = [];
+  const newlyFallenHeroes: FallenHeroRecord[] = [];
+  const newLogs: string[] = [];
+
+  for (const u of state.units) {
+    if (u.id === airship.id) {
+      nextUnits.push({
+        ...u,
+        hasAttacked: true,
+        isLowAltitude: false,
+        altitude: 'high',
+        airshipSkillCooldowns: nextCooldowns,
+      });
+      continue;
+    }
+    if (u.id === target.id) {
+      if (killed) {
+        newlyFallen.push(
+          buildFallenUnitRecord(target, state.turn, `${airship.name}（高空投射）`),
+        );
+        if (target.isHero && target.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...target, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: `${airship.name}（高空投射）`,
+          });
+        }
+        continue;
+      }
+      nextUnits.push({ ...u, hp: nextHp });
+      continue;
+    }
+    nextUnits.push(u);
+  }
+
+  newLogs.push(
+    `💣 【高空投射】「${airship.name}」於高空由艙內炸彈兵（×${emp.sapperCount}）投彈轟炸 ${target.name}，造成 -${actualDamage} 火焰傷害${killed ? '並將其擊倒' : `（剩 ${nextHp}/${target.maxHp} HP）`}，飛艇維持高空狀態（冷卻 ${AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN} 回合）！`,
+  );
+
+  if (killed && (target.passengers?.length ?? 0) > 0) {
+    const crash = resolveAirshipCrashLanding(
+      state,
+      target,
+      nextUnits,
+      `${airship.name}（高空投射）`,
+      state.turn,
+    );
+    nextUnits = [...nextUnits, ...crash.landedUnits];
+    newlyFallen.push(...crash.lostFallen);
+    newlyFallenHeroes.push(...crash.lostHeroes);
+    newLogs.push(...crash.logs);
+  }
+
+  const nextFallenUnits =
+    newlyFallen.length > 0 ? [...newlyFallen, ...state.fallenUnits] : state.fallenUnits;
+  const nextFallenHeroes =
+    newlyFallenHeroes.length > 0
+      ? upsertFallenHeroRecords(state.fallenHeroes ?? [], newlyFallenHeroes)
+      : state.fallenHeroes;
+
+  const updatedState = refreshFogForState({
+    ...state,
+    units: nextUnits,
+    fallenUnits: nextFallenUnits,
+    ...(nextFallenHeroes ? { fallenHeroes: nextFallenHeroes } : {}),
+    winner: checkWinner(nextUnits),
+    log: appendLog(state.log, ...newLogs),
+  });
+
+  return {
+    state: updatedState,
+    ok: true,
+    damageDealt: actualDamage,
+    targetKilled: killed,
+  };
 }
 
 export function getHeroReviveCost(
@@ -4827,6 +5392,10 @@ export function createGameUnit(
       | 'flying'
       | 'highAltitudeCapable'
       | 'isLowAltitude'
+      | 'altitude'
+      | 'transportCapacity'
+      | 'passengers'
+      | 'airshipSkillCooldowns'
       | 'summonerId'
       | 'companionKey'
       | 'companionCooldowns'
@@ -4869,8 +5438,25 @@ export function createGameUnit(
     ...(tpl.highAltitudeCapable || overrides.highAltitudeCapable
       ? {
           highAltitudeCapable: true,
-          isLowAltitude: overrides.isLowAltitude ?? false,
+          isLowAltitude:
+            overrides.altitude === 'low' ? true : (overrides.isLowAltitude ?? false),
+          altitude:
+            overrides.altitude ?? (overrides.isLowAltitude ? 'low' : 'high'),
         }
+      : overrides.altitude
+        ? {
+            altitude: overrides.altitude,
+            isLowAltitude: overrides.altitude === 'low',
+          }
+        : {}),
+    ...(typeof (overrides.transportCapacity ?? tpl.transportCapacity) === 'number'
+      ? { transportCapacity: overrides.transportCapacity ?? tpl.transportCapacity }
+      : {}),
+    ...(overrides.passengers
+      ? { passengers: overrides.passengers.slice(0, MAX_AIRSHIP_PASSENGERS) }
+      : {}),
+    ...(overrides.airshipSkillCooldowns
+      ? { airshipSkillCooldowns: overrides.airshipSkillCooldowns }
       : {}),
     unique: tpl.unique,
     abilities: tpl.abilities,
@@ -8357,6 +8943,109 @@ function resolveCaravanEscortSupport(
   };
 }
 
+/**
+ * 遠程載員賦能：空戰支援／對空反制輸出（含遠程英雄／領主）。
+ * - 一般遠程兵種：75% 係數、上限 2 擊；
+ * - 遠程英雄／領主：90% 係數、上限 3 擊；
+ * - 混編時依艙內順序逐名齊射並於目標倒下後立即中止，避免傷害溢位；
+ * - 回傳總傷害、總齊射次數與最後一擊載員名稱，供擊殺／XP／戰報一致歸屬。
+ */
+function resolveAirshipAerialSupport(
+  state: GameState,
+  airship: GameUnit,
+  target: GameUnit,
+  targetDefense: number,
+  rng: Rng,
+): {
+  readonly targetHpAfter: number;
+  readonly totalDamage: number;
+  readonly totalStrikesFired: number;
+  readonly targetKilled: boolean;
+  readonly killerPassengerName?: string;
+  readonly logs: readonly string[];
+} {
+  const emp = getAirshipEmpowerments(airship);
+  if (!emp.hasAerialCombat || !target.flying || target.hp <= 0) {
+    return {
+      targetHpAfter: target.hp,
+      totalDamage: 0,
+      totalStrikesFired: 0,
+      targetKilled: false,
+      logs: [],
+    };
+  }
+  let hp = target.hp;
+  let totalDamage = 0;
+  let totalStrikesFired = 0;
+  let killerPassengerName: string | undefined;
+  const logs: string[] = [];
+
+  for (const passenger of emp.rangedPassengers) {
+    if (hp <= 0) break;
+    const rangedWeapons = passenger.weapons.filter((w) => w.range === 'ranged');
+    if (rangedWeapons.length === 0) continue;
+    const weapon = [...rangedWeapons].sort(
+      (a, b) => b.damage * b.strikes - a.damage * a.strikes,
+    )[0];
+    const targetRes = Math.min(
+      75,
+      (target.resistances?.[weapon.type] ?? 0) + getRunicDefenseBonus(target),
+    );
+    const baseDmg = calculateModifiedDamage(
+      weapon.damage,
+      passenger.alignment,
+      state.timeOfDay,
+      targetRes,
+      0,
+      Boolean(passenger.slowed),
+      0,
+      getRunicOffenseBonus(passenger),
+    );
+    const isHeroPassenger = Boolean(passenger.isHero);
+    const ratio = isHeroPassenger
+      ? AIRSHIP_HERO_AERIAL_COMBAT_DAMAGE_RATIO
+      : AIRSHIP_AERIAL_COMBAT_DAMAGE_RATIO;
+    const maxStrikes = isHeroPassenger
+      ? AIRSHIP_AERIAL_MAX_STRIKES_HERO
+      : AIRSHIP_AERIAL_MAX_STRIKES_REGULAR;
+    const dmg = Math.max(1, Math.round(baseDmg * ratio));
+    const strikes = Math.max(1, Math.min(maxStrikes, weapon.strikes));
+    const hitChance = calculateEffectiveHitChance(targetDefense, weapon, true);
+    let dealt = 0;
+    for (let i = 0; i < strikes && hp > 0; i++) {
+      totalStrikesFired += 1;
+      if (rng.next() * 100 < hitChance) {
+        const applied = Math.min(hp, dmg);
+        hp -= applied;
+        dealt += applied;
+        totalDamage += applied;
+      }
+    }
+    const roleTag = isHeroPassenger ? '👑 英雄載員' : '載員';
+    if (dealt > 0) {
+      if (hp <= 0 && !killerPassengerName) {
+        killerPassengerName = passenger.name;
+      }
+      logs.push(
+        `🏹 【空戰支援】${roleTag}「${passenger.name}」（${weapon.name}）自「${airship.name}」對空中目標 ${target.name} 齊射，造成 ${dealt} 傷害${hp <= 0 ? '並將其擊落' : ''}！`,
+      );
+    } else {
+      logs.push(
+        `🏹 【空戰支援】${roleTag}「${passenger.name}」（${weapon.name}）自「${airship.name}」對空中目標 ${target.name} 齊射未命中。`,
+      );
+    }
+  }
+
+  return {
+    targetHpAfter: Math.max(0, hp),
+    totalDamage,
+    totalStrikesFired,
+    targetKilled: hp <= 0,
+    killerPassengerName,
+    logs,
+  };
+}
+
 function evacuateCaravanEscorts(
   state: GameState,
   caravan: GameUnit,
@@ -8427,6 +9116,166 @@ function evacuateCaravanEscorts(
   }
 
   return { evacuatedUnits, lostFallen, lostHeroes, logs };
+}
+
+/** 判斷某格是否為飛艇載員的合法陸地可通行空位（排除水域 river、不可通行地形與已佔據格） */
+function isValidAirshipCrashLandingHex(
+  map: GameMap,
+  coord: OffsetCoord,
+  occupied: ReadonlySet<string>,
+  passenger: Pick<GameUnit, 'race' | 'affinityRaces' | 'flying'>,
+): boolean {
+  if (!isInBounds(coord, map)) return false;
+  if (occupied.has(hexKey(coord))) return false;
+  const terrain = getTerrainAt(map, coord);
+  if (!terrain) return false;
+  if (terrain.id === 'river' || terrain.moveCost >= 99) return false;
+  return (
+    getUnitMoveCost(
+      map,
+      coord,
+      passenger.race,
+      passenger.affinityRaces,
+      passenger.flying,
+    ) < 99
+  );
+}
+
+/**
+ * 尋找飛艇載員迫降落點：
+ * 1. 優先使用飛艇原格；
+ * 2. 若原格為水域／不可通行或已被佔據，以 BFS 由近至遠搜尋半徑 `maxRadius`（預設 2）內的最近陸地可通行空位；
+ * 3. 無合法空位則回傳 null。
+ */
+export function findAirshipCrashLandingHex(
+  map: GameMap,
+  origin: OffsetCoord,
+  occupied: ReadonlySet<string>,
+  passenger: Pick<GameUnit, 'race' | 'affinityRaces' | 'flying'>,
+  maxRadius: number = AIRSHIP_CRASH_SEARCH_RADIUS,
+): OffsetCoord | null {
+  if (isValidAirshipCrashLandingHex(map, origin, occupied, passenger)) {
+    return origin;
+  }
+
+  const visited = new Set<string>([hexKey(origin)]);
+  const queue: Array<{ readonly coord: OffsetCoord; readonly dist: number }> = [
+    { coord: origin, dist: 0 },
+  ];
+
+  let head = 0;
+  while (head < queue.length) {
+    const { coord, dist } = queue[head++];
+    if (dist >= maxRadius) continue;
+
+    for (const nb of getNeighbors(coord, map)) {
+      const key = hexKey(nb);
+      if (visited.has(key)) continue;
+      visited.add(key);
+
+      if (isValidAirshipCrashLandingHex(map, nb, occupied, passenger)) {
+        return nb;
+      }
+      if (dist + 1 < maxRadius) {
+        queue.push({ coord: nb, dist: dist + 1 });
+      }
+    }
+  }
+
+  return null;
+}
+
+export interface AirshipCrashLandingResult {
+  readonly landedUnits: readonly GameUnit[];
+  readonly lostFallen: readonly FallenUnitRecord[];
+  readonly lostHeroes: readonly FallenHeroRecord[];
+  readonly logs: readonly string[];
+}
+
+/**
+ * 哥布林飛艇支援艦（或任意載運飛艇）HP 歸零被擊毀時，結算車上最多 3 名載員的迫降扣血邏輯：
+ * - 優先使用飛艇原格；若為水域／不可通行／已佔據，BFS 搜尋半徑 2 內最近陸地可通行空位；
+ * - 高空（high）扣最大 HP 50%，低空（low）扣最大 HP 25%，HP 保底 1（不因迫降直接致死）；
+ * - 成功迫降者設為當回合已行動（movesLeft=0, hasMoved=true, hasAttacked=true）；
+ * - 無合法落點則判定墜毀陣亡並寫入陣亡紀錄與戰報。
+ */
+export function resolveAirshipCrashLanding(
+  state: GameState,
+  airship: GameUnit,
+  existingUnits: readonly GameUnit[],
+  killerName: string,
+  turn: number,
+): AirshipCrashLandingResult {
+  const passengers = (airship.passengers ?? []).slice(0, MAX_AIRSHIP_PASSENGERS);
+  if (passengers.length === 0) {
+    return { landedUnits: [], lostFallen: [], lostHeroes: [], logs: [] };
+  }
+
+  const altitude = getAirshipAltitude(airship);
+  const damageRatio =
+    altitude === 'high'
+      ? AIRSHIP_HIGH_ALTITUDE_CRASH_DAMAGE_RATIO
+      : AIRSHIP_LOW_ALTITUDE_CRASH_DAMAGE_RATIO;
+  const altLabel = altitude === 'high' ? '高空' : '低空';
+  const pctLabel = altitude === 'high' ? '50%' : '25%';
+
+  const occupied = new Set(
+    existingUnits.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
+  );
+  const landedUnits: GameUnit[] = [];
+  const lostFallen: FallenUnitRecord[] = [];
+  const lostHeroes: FallenHeroRecord[] = [];
+  const logs: string[] = [];
+
+  for (const passenger of passengers) {
+    const dest = findAirshipCrashLandingHex(
+      state.map,
+      airship.position,
+      occupied,
+      passenger,
+      AIRSHIP_CRASH_SEARCH_RADIUS,
+    );
+    if (dest) {
+      occupied.add(hexKey(dest));
+      const rawCrashDamage =
+        passenger.maxHp > 0
+          ? Math.max(1, Math.round(passenger.maxHp * damageRatio))
+          : 0;
+      const nextHp = Math.max(1, passenger.hp - rawCrashDamage);
+      const actualDamage = Math.max(0, passenger.hp - nextHp);
+      landedUnits.push({
+        ...passenger,
+        position: dest,
+        hp: nextHp,
+        movesLeft: 0,
+        hasMoved: true,
+        hasAttacked: true,
+      });
+      logs.push(
+        `🪂 飛艇「${airship.name}」於${altLabel}遭擊毀，載員「${passenger.name}」迫降至 (${dest.col},${dest.row})，承受 -${actualDamage} 迫降傷害（${pctLabel} 最大HP，剩 ${nextHp}/${passenger.maxHp} HP，本回合已行動）！`,
+      );
+    } else {
+      lostFallen.push(
+        buildFallenUnitRecord(
+          passenger,
+          turn,
+          `${killerName}（飛艇墜毀無合法落點）`,
+        ),
+      );
+      if (passenger.isHero && passenger.faction !== 'creep') {
+        lostHeroes.push({
+          unit: { ...passenger, hp: 0, poisoned: false, slowed: false },
+          turnFallen: turn,
+          killerName: `${killerName}（飛艇墜毀無合法落點）`,
+        });
+      }
+      logs.push(
+        `💥 飛艇「${airship.name}」遭擊毀且半徑 ${AIRSHIP_CRASH_SEARCH_RADIUS} 內無合法陸地落點，載員「${passenger.name}」墜毀陣亡！`,
+      );
+    }
+  }
+
+  return { landedUnits, lostFallen, lostHeroes, logs };
 }
 
 export function getCaravanTradeOptions(
@@ -10100,6 +10949,13 @@ export function attackUnit(
         newLogs.push(`💀 ${attacker.name} 戰死於 ${defender.name} 的反擊！`);
         continue;
       }
+      const atkEmp = getAirshipEmpowerments(u);
+      const canRetainHighAltitude = Boolean(
+        u.highAltitudeCapable &&
+          getAirshipAltitude(u) === 'high' &&
+          atkEmp.hasHighAltitudeBombard &&
+          atkEmp.highAltitudeBombardCooldown === 0,
+      );
       const updatedBase: GameUnit = {
         ...u,
         hp: resolution.attackerHpAfter,
@@ -10108,12 +10964,30 @@ export function attackUnit(
         movesLeft: 0,
         hasMoved: true,
         hasAttacked: true,
-        ...(u.highAltitudeCapable ? { isLowAltitude: true } : {}),
+        ...(u.highAltitudeCapable
+          ? canRetainHighAltitude
+            ? {
+                isLowAltitude: false,
+                altitude: 'high' as const,
+                airshipSkillCooldowns: {
+                  ...(u.airshipSkillCooldowns ?? {}),
+                  'high-altitude-bombard': AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
+                },
+              }
+            : { isLowAltitude: true, altitude: 'low' as const }
+          : {}),
       };
       if (u.highAltitudeCapable) {
-        newLogs.push(
-          `🛬 貿易飛艇「${u.name}」主動出擊切換為低空狀態（下次升空前地面單位可攻擊）！`,
-        );
+        if (canRetainHighAltitude) {
+          newLogs.push(
+            `💣 【高空投射】「${u.name}」藉由艙內炸彈兵（×${atkEmp.sapperCount}）於高空完成投射攻擊，維持高空狀態（冷卻 ${AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN} 回合）！`,
+          );
+        } else {
+          const airshipLabel = u.isCaravan ? '貿易飛艇' : '飛艇';
+          newLogs.push(
+            `🛬 ${airshipLabel}「${u.name}」主動出擊切換為低空狀態（下次升空前地面單位可攻擊）！`,
+          );
+        }
       }
       if (resolution.attackerDrainedHp > 0) {
         newLogs.push(`🩸 ${u.name} 吸取生命回復 +${resolution.attackerDrainedHp} HP！`);
@@ -10274,6 +11148,126 @@ export function attackUnit(
       }
     }
   }
+  // 飛艇遠程載員【空戰支援】／對空反制結算（含遠程英雄／領主，雙方遇飛行目標時並發觸發且正確歸屬擊殺與 XP）
+  if (defender.flying && getAirshipEmpowerments(attacker).hasAerialCombat) {
+    const survivingDefIdx = nextUnits.findIndex((u) => u.id === defender.id && u.hp > 0);
+    if (survivingDefIdx >= 0) {
+      const airRes = resolveAirshipAerialSupport(
+        state,
+        attacker,
+        nextUnits[survivingDefIdx],
+        defenderDefense,
+        rng,
+      );
+      newLogs.push(...airRes.logs);
+      if (airRes.targetKilled) {
+        const fallenDef = nextUnits[survivingDefIdx];
+        nextUnits.splice(survivingDefIdx, 1);
+        if (fallenDef.summonerId && fallenDef.companionKey) {
+          fallenCompanions.push({
+            summonerId: fallenDef.summonerId,
+            key: fallenDef.companionKey,
+            name: fallenDef.name,
+          });
+        }
+        if (fallenDef.typeId === 'hero-hybrid-rexxar') {
+          deadSummonerIds.add(fallenDef.id);
+        }
+        const killerLabel = airRes.killerPassengerName
+          ? `${attacker.name}（空戰支援：${airRes.killerPassengerName}）`
+          : `${attacker.name}（空戰支援）`;
+        newlyFallen.push(buildFallenUnitRecord(fallenDef, state.turn, killerLabel));
+        if (fallenDef.isHero && fallenDef.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...fallenDef, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: killerLabel,
+          });
+        }
+        // 補發擊殺 XP 差額給存活的攻擊方飛艇（避免與主戰鬥 XP 重複溢位）
+        const survivingAtkIdx = nextUnits.findIndex((u) => u.id === attacker.id && u.hp > 0);
+        if (survivingAtkIdx >= 0) {
+          const fullKillXp = Math.max(4, fallenDef.level * 8);
+          const xpDelta = Math.max(0, fullKillXp - attackerXpGain);
+          if (xpDelta > 0) {
+            const xpRes = applyXpAndLevelUp(nextUnits[survivingAtkIdx], xpDelta);
+            nextUnits[survivingAtkIdx] = xpRes.unit;
+            if (xpRes.leveledUp) {
+              leveledUpUnitIds.push(xpRes.unit.id);
+              newLogs.push(
+                `★ ${xpRes.unit.name} 憑空戰擊落升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+              );
+            }
+          }
+        }
+      } else if (airRes.totalDamage > 0) {
+        nextUnits[survivingDefIdx] = {
+          ...nextUnits[survivingDefIdx],
+          hp: airRes.targetHpAfter,
+        };
+      }
+    }
+  }
+  if (attacker.flying && getAirshipEmpowerments(defender).hasAerialCombat) {
+    const survivingAtkIdx = nextUnits.findIndex((u) => u.id === attacker.id && u.hp > 0);
+    if (survivingAtkIdx >= 0) {
+      const airRes = resolveAirshipAerialSupport(
+        state,
+        defender,
+        nextUnits[survivingAtkIdx],
+        attackerDefense,
+        rng,
+      );
+      newLogs.push(...airRes.logs);
+      if (airRes.targetKilled) {
+        const fallenAtk = nextUnits[survivingAtkIdx];
+        nextUnits.splice(survivingAtkIdx, 1);
+        if (fallenAtk.summonerId && fallenAtk.companionKey) {
+          fallenCompanions.push({
+            summonerId: fallenAtk.summonerId,
+            key: fallenAtk.companionKey,
+            name: fallenAtk.name,
+          });
+        }
+        if (fallenAtk.typeId === 'hero-hybrid-rexxar') {
+          deadSummonerIds.add(fallenAtk.id);
+        }
+        const killerLabel = airRes.killerPassengerName
+          ? `${defender.name}（空戰支援：${airRes.killerPassengerName}）`
+          : `${defender.name}（空戰支援）`;
+        newlyFallen.push(buildFallenUnitRecord(fallenAtk, state.turn, killerLabel));
+        if (fallenAtk.isHero && fallenAtk.faction !== 'creep') {
+          newlyFallenHeroes.push({
+            unit: { ...fallenAtk, hp: 0, poisoned: false, slowed: false },
+            turnFallen: state.turn,
+            killerName: killerLabel,
+          });
+        }
+        // 補發擊殺 XP 差額給存活的防守方飛艇
+        const survivingDefIdx = nextUnits.findIndex((u) => u.id === defender.id && u.hp > 0);
+        if (survivingDefIdx >= 0) {
+          const fullKillXp = Math.max(4, fallenAtk.level * 8);
+          const xpDelta = Math.max(0, fullKillXp - defenderXpGain);
+          if (xpDelta > 0) {
+            const xpRes = applyXpAndLevelUp(nextUnits[survivingDefIdx], xpDelta);
+            nextUnits[survivingDefIdx] = xpRes.unit;
+            if (xpRes.leveledUp) {
+              leveledUpUnitIds.push(xpRes.unit.id);
+              newLogs.push(
+                `★ ${xpRes.unit.name} 憑空戰反制擊落升至 Lv${xpRes.unit.level}（HP 全滿 ${xpRes.unit.maxHp}、傷害 +${LEVEL_UP_DAMAGE_BONUS}）！`,
+              );
+            }
+          }
+        }
+      } else if (airRes.totalDamage > 0) {
+        nextUnits[survivingAtkIdx] = {
+          ...nextUnits[survivingAtkIdx],
+          hp: airRes.targetHpAfter,
+        };
+      }
+    }
+  }
+
   // 商隊陣亡時優先疏散隨扈至鄰近空地，無格才折損
   if (
     attacker.isCaravan &&
@@ -10310,6 +11304,7 @@ export function attackUnit(
       Math.round(resolution.totalDamageToDefender * BREATH_SPLASH_RATIO),
     );
     const afterSplash: GameUnit[] = [];
+    const splashKilledAirships: GameUnit[] = [];
     for (const u of nextUnits) {
       if (
         u.id !== defender.id &&
@@ -10352,6 +11347,9 @@ export function attackUnit(
           newLogs.push(
             `🐉 ${attacker.name} 吐息範圍濺射擊倒了鄰格的 ${u.name}（-${u.hp - nextHp}）！`,
           );
+          if ((u.passengers?.length ?? 0) > 0) {
+            splashKilledAirships.push(u);
+          }
           continue;
         }
         newLogs.push(
@@ -10362,7 +11360,42 @@ export function attackUnit(
       }
       afterSplash.push(u);
     }
+    for (const crashedShip of splashKilledAirships) {
+      const crash = resolveAirshipCrashLanding(
+        state,
+        crashedShip,
+        afterSplash,
+        `${attacker.name}（吐息濺射）`,
+        state.turn,
+      );
+      afterSplash.push(...crash.landedUnits);
+      newlyFallen.push(...crash.lostFallen);
+      newlyFallenHeroes.push(...crash.lostHeroes);
+      newLogs.push(...crash.logs);
+    }
     finalUnits = afterSplash;
+  }
+
+  // 飛艇遭擊毀時，車上最多 3 名載員結算迫降扣血（置於吐息濺射之後，避免剛迫降載員被同一擊濺射波及）
+  if (
+    (attacker.passengers?.length ?? 0) > 0 &&
+    !finalUnits.some((u) => u.id === attacker.id && u.hp > 0)
+  ) {
+    const crash = resolveAirshipCrashLanding(state, attacker, finalUnits, defender.name, state.turn);
+    finalUnits = [...finalUnits, ...crash.landedUnits];
+    newlyFallen.push(...crash.lostFallen);
+    newlyFallenHeroes.push(...crash.lostHeroes);
+    newLogs.push(...crash.logs);
+  }
+  if (
+    (defender.passengers?.length ?? 0) > 0 &&
+    !finalUnits.some((u) => u.id === defender.id && u.hp > 0)
+  ) {
+    const crash = resolveAirshipCrashLanding(state, defender, finalUnits, attacker.name, state.turn);
+    finalUnits = [...finalUnits, ...crash.landedUnits];
+    newlyFallen.push(...crash.lostFallen);
+    newlyFallenHeroes.push(...crash.lostHeroes);
+    newLogs.push(...crash.logs);
   }
 
   // 【吞噬】擊殺敵方單位時永久吞噬並新增對方技能
@@ -11283,9 +12316,23 @@ export function endTurn(state: GameState): GameState {
       }
     }
 
+    let nextAirshipCooldowns: Partial<Record<AirshipSkillId, number>> | undefined;
+    if (u.airshipSkillCooldowns) {
+      const decAir: Partial<Record<AirshipSkillId, number>> = {};
+      for (const [k, v] of Object.entries(u.airshipSkillCooldowns)) {
+        if (typeof v === 'number' && v > 1) {
+          decAir[k as AirshipSkillId] = v - 1;
+        }
+      }
+      if (Object.keys(decAir).length > 0) {
+        nextAirshipCooldowns = decAir;
+      }
+    }
+
     const unitRest = { ...u } as GameUnit & {
       companionCooldowns?: unknown;
       racialSkillCooldowns?: unknown;
+      airshipSkillCooldowns?: unknown;
       armorBrokenTurns?: unknown;
       stunnedTurns?: unknown;
       weakenedTurns?: unknown;
@@ -11296,6 +12343,7 @@ export function endTurn(state: GameState): GameState {
     };
     delete unitRest.companionCooldowns;
     delete unitRest.racialSkillCooldowns;
+    delete unitRest.airshipSkillCooldowns;
     delete unitRest.armorBrokenTurns;
     delete unitRest.stunnedTurns;
     delete unitRest.weakenedTurns;
@@ -11303,14 +12351,18 @@ export function endTurn(state: GameState): GameState {
     delete unitRest.racialAtkBuffPct;
     delete unitRest.racialAtkBuffTurns;
     delete unitRest.ogreDevourHealedTurn;
-    const ascendFromLowAltitude = Boolean(u.highAltitudeCapable && u.isLowAltitude);
+    const ascendFromLowAltitude = Boolean(
+      u.highAltitudeCapable && (u.isLowAltitude || u.altitude === 'low'),
+    );
     if (ascendFromLowAltitude) {
-      newLogs.push(`🛫 貿易飛艇「${u.name}」自動重新升至高空飛行狀態！`);
+      const airshipLabel = u.isCaravan ? '貿易飛艇' : '飛艇';
+      newLogs.push(`🛫 ${airshipLabel}「${u.name}」自動重新升至高空飛行狀態！`);
     }
     return {
       ...(unitRest as GameUnit),
       ...(nextCompanionCooldowns ? { companionCooldowns: nextCompanionCooldowns } : {}),
       ...(nextRacialCooldowns ? { racialSkillCooldowns: nextRacialCooldowns } : {}),
+      ...(nextAirshipCooldowns ? { airshipSkillCooldowns: nextAirshipCooldowns } : {}),
       ...(nextArmorBroken > 0 ? { armorBrokenTurns: nextArmorBroken } : {}),
       ...(nextStunned > 0 ? { stunnedTurns: nextStunned } : {}),
       ...(nextWeakened > 0 ? { weakenedTurns: nextWeakened } : {}),
@@ -11318,7 +12370,7 @@ export function endTurn(state: GameState): GameState {
       ...(nextAtkBuffTurns > 0 && nextAtkBuffPct
         ? { racialAtkBuffPct: nextAtkBuffPct, racialAtkBuffTurns: nextAtkBuffTurns }
         : {}),
-      ...(u.highAltitudeCapable ? { isLowAltitude: false } : {}),
+      ...(u.highAltitudeCapable ? { isLowAltitude: false, altitude: 'high' as const } : {}),
       hp: nextHp,
       poisoned: nextPoisoned,
       slowed: nextSlowed,
@@ -12685,6 +13737,37 @@ export function runCreepPhase(state: GameState): GameState {
           }
         }
 
+        // 防守飛艇遠程載員對飛行野怪發動【空戰支援】反制
+        if (
+          updatedCreep.flying &&
+          updatedCreep.hp > 0 &&
+          getAirshipEmpowerments(updatedDefender).hasAerialCombat
+        ) {
+          const creepDef = getUnitTerrainDefense(
+            state.map,
+            updatedCreep.position,
+            updatedCreep.race,
+            updatedCreep.affinityRaces,
+          );
+          const airRes = resolveAirshipAerialSupport(
+            state,
+            updatedDefender,
+            updatedCreep,
+            creepDef,
+            rng,
+          );
+          creepLogs.push(...airRes.logs);
+          updatedCreep = { ...updatedCreep, hp: airRes.targetHpAfter };
+          if (airRes.targetKilled) {
+            const killerLabel = airRes.killerPassengerName
+              ? `${updatedDefender.name}（空戰支援：${airRes.killerPassengerName}）`
+              : `${updatedDefender.name}（空戰支援）`;
+            newlyFallen.push(
+              buildFallenUnitRecord(updatedCreep, state.turn, killerLabel),
+            );
+          }
+        }
+
         nextUnits = nextUnits
           .map((u) => {
             if (u.id === updatedCreep.id) return updatedCreep;
@@ -12710,6 +13793,24 @@ export function runCreepPhase(state: GameState): GameState {
             fallenHeroes = upsertFallenHeroRecords(fallenHeroes, evac.lostHeroes);
           }
           creepLogs.push(...evac.logs);
+        }
+        if (
+          resolution.defenderKilled &&
+          (updatedDefender.passengers?.length ?? 0) > 0
+        ) {
+          const crash = resolveAirshipCrashLanding(
+            state,
+            updatedDefender,
+            nextUnits,
+            updatedCreep.name,
+            state.turn,
+          );
+          nextUnits = [...nextUnits, ...crash.landedUnits];
+          newlyFallen.push(...crash.lostFallen);
+          if (crash.lostHeroes.length > 0) {
+            fallenHeroes = upsertFallenHeroRecords(fallenHeroes, crash.lostHeroes);
+          }
+          creepLogs.push(...crash.logs);
         }
         if (newlyFallen.length > 0) {
           fallenUnits = [...newlyFallen, ...fallenUnits];
@@ -14475,6 +15576,7 @@ export function applyRacialPostKillPassives(
         let blastKills = 0;
         let hitCount = 0;
 
+        const blastKilledAirships: GameUnit[] = [];
         for (const target of units) {
           const dist = hexDistance(victim.position, target.position);
           if (
@@ -14508,6 +15610,9 @@ export function applyRacialPostKillPassives(
               logs.push(
                 `💣 【陣亡自爆】${victim.name} 殉爆炸死了 ${target.name}（-${target.hp} HP）！`,
               );
+              if ((target.passengers?.length ?? 0) > 0) {
+                blastKilledAirships.push(target);
+              }
               continue;
             }
             const shouldSlow =
@@ -14523,6 +15628,19 @@ export function applyRacialPostKillPassives(
             continue;
           }
           survivingAfterBlast.push(target);
+        }
+        for (const crashedShip of blastKilledAirships) {
+          const crash = resolveAirshipCrashLanding(
+            state,
+            crashedShip,
+            survivingAfterBlast,
+            `${victim.name}（陣亡自爆）`,
+            state.turn,
+          );
+          survivingAfterBlast.push(...crash.landedUnits);
+          extraFallen.push(...crash.lostFallen);
+          extraFallenHeroes.push(...crash.lostHeroes);
+          logs.push(...crash.logs);
         }
         units = survivingAfterBlast;
         if (goblinTier >= 3 && blastKills > 0) {
@@ -14718,6 +15836,7 @@ export function castUnitRacialActiveSkill(
   ) => {
     const byId = new Map(targets.map((t) => [t.unit.id, t]));
     const nextArr: GameUnit[] = [];
+    const skillKilledAirships: GameUnit[] = [];
     for (const u of units) {
       const hit = byId.get(u.id);
       if (!hit) {
@@ -14737,6 +15856,9 @@ export function castUnitRacialActiveSkill(
           });
         }
         newLogs.push(`💥 【${skillLabel}】${caster.name} 擊倒了 ${u.name}（-${u.hp} HP）！`);
+        if ((u.passengers?.length ?? 0) > 0) {
+          skillKilledAirships.push(u);
+        }
         continue;
       }
       const dwarfImmune = isDwarfT3Immune(state, u);
@@ -14756,6 +15878,19 @@ export function castUnitRacialActiveSkill(
           ? { voodooDotTurns: Math.max(u.voodooDotTurns ?? 0, hit.voodooDotTurns) }
           : {}),
       });
+    }
+    for (const crashedShip of skillKilledAirships) {
+      const crash = resolveAirshipCrashLanding(
+        state,
+        crashedShip,
+        nextArr,
+        `${caster.name}（${skillLabel}）`,
+        state.turn,
+      );
+      nextArr.push(...crash.landedUnits);
+      newlyFallen.push(...crash.lostFallen);
+      newlyFallenHeroes.push(...crash.lostHeroes);
+      newLogs.push(...crash.logs);
     }
     units = nextArr;
   };

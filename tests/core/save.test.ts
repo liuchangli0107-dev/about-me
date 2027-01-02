@@ -168,6 +168,44 @@ describe('Save/Load serialization and validation', () => {
       const loadedLegacyShip = legacyParsed.payload.state.units.find((u) => u.id === 'ship-1')!;
       expect(loadedLegacyShip.escorts ?? []).toEqual([]);
     }
+
+    // Goblin Zeppelin passengers (incl. ranged hero), altitude & empowerment cooldowns round-trip + legacy save compatibility
+    const passengerSnap = createGameUnit('pass-1', 'goblin-engineer', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+    const heroPassengerSnap = createGameUnit('pass-hero', 'hero-goblin', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+    const zeppelin = createGameUnit('zep-1', 'goblin-zeppelin', 'player', { col: 4, row: 4 }, {
+      race: 'goblin',
+      altitude: 'low',
+      passengers: [passengerSnap, heroPassengerSnap],
+      airshipSkillCooldowns: { 'emergency-repair': 2, 'high-altitude-bombard': 1 },
+    });
+    const zepRaw = serializeGameSave({ ...base, units: [...base.units, zeppelin] }, true);
+    const zepParsed = parseGameSave(zepRaw);
+    expect(zepParsed.ok).toBe(true);
+    if (zepParsed.ok) {
+      const loadedZep = zepParsed.payload.state.units.find((u) => u.id === 'zep-1')!;
+      expect(loadedZep.altitude).toBe('low');
+      expect(loadedZep.passengers).toHaveLength(2);
+      expect(loadedZep.passengers![0].id).toBe('pass-1');
+      expect(loadedZep.passengers![1].isHero).toBe(true);
+      expect(loadedZep.passengers![1].typeId).toBe('hero-goblin');
+      expect(loadedZep.airshipSkillCooldowns).toEqual({
+        'emergency-repair': 2,
+        'high-altitude-bombard': 1,
+      });
+    }
+    const legacyZepObj = JSON.parse(zepRaw);
+    const rawZep = legacyZepObj.state.units.find((u: { id: string }) => u.id === 'zep-1');
+    delete rawZep.passengers;
+    delete rawZep.altitude;
+    delete rawZep.transportCapacity;
+    delete rawZep.airshipSkillCooldowns;
+    const legacyZepParsed = parseGameSave(JSON.stringify(legacyZepObj));
+    expect(legacyZepParsed.ok).toBe(true);
+    if (legacyZepParsed.ok) {
+      const loadedLegacyZep = legacyZepParsed.payload.state.units.find((u) => u.id === 'zep-1')!;
+      expect(loadedLegacyZep.passengers ?? []).toEqual([]);
+      expect(loadedLegacyZep.airshipSkillCooldowns).toBeUndefined();
+    }
   });
 
   it('preserves dragonRiderFeudTriggered on round-trip and defaults legacy saves to false', () => {

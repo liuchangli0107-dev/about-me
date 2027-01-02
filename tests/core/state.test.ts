@@ -40,6 +40,11 @@ import { computeReachableHexes, getEnemyZocHexes } from '../../src/core/pathfind
 import { createFixedRng } from '../../src/core/rng';
 import { parseGameSave, serializeGameSave } from '../../src/core/save';
 import {
+  AIRSHIP_CRASH_SEARCH_RADIUS,
+  AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL,
+  AIRSHIP_EMERGENCY_REPAIR_COOLDOWN,
+  AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER,
+  AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
   BASE_TURN_INCOME,
   ALL_WILD_FAMILY_IDS,
   CARAVAN_MEDIATION_COST,
@@ -175,6 +180,14 @@ import {
   getResearchedRacialTechs,
   getRevivableFallenUnits,
   getSideHeroCounts,
+  boardAirship,
+  castAirshipEmergencyRepair,
+  castAirshipHighAltitudeBombard,
+  getAirshipAltitude,
+  getAirshipEmpowerments,
+  getAirshipHighAltitudeBombardTargets,
+  isAirshipRangedPassenger,
+  unloadAirshipPassenger,
   getSidePopulationCap,
   getSidePopulationUsed,
   getStartingLordClassCandidates,
@@ -8183,6 +8196,623 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(canRecruitHero(afterZeroCastles, 'player', 'hero-hybrid-rexxar').reason).toContain('已達英雄上限：0/0');
       // Living heroes are still preserved even at 0 castles
       expect(afterZeroCastles.units.filter((u) => u.faction === 'player' && !u.isStartingLord && u.isHero)).toHaveLength(2);
+    });
+  });
+
+  describe('Goblin Airship Support Ship crash-landing resolution', () => {
+    it('deducts 50% max HP (min 1 HP) and marks passengers acted when a high-altitude airship is destroyed', () => {
+      const landMap = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(
+        20270102,
+        landMap,
+        { player: 'goblin', enemy: 'orc' },
+        2,
+      );
+      // 3 onboard passengers: two full HP and one already wounded to verify min 1 HP floor
+      const p1 = createGameUnit('p-pass-1', 'warrior', 'player', { col: 1, row: 1 }, {
+        race: 'goblin',
+        hp: 40,
+      });
+      const p2 = createGameUnit('p-pass-2', 'hunter', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        hp: 10, // lower than 50% of maxHp -> must be clamped to 1 HP, not killed
+      });
+      const p3 = createGameUnit('p-pass-3', 'rogue', 'player', { col: 3, row: 1 }, {
+        race: 'goblin',
+        hp: 34,
+      });
+      const zeppelin = createGameUnit('p-zep', 'goblin-zeppelin', 'player', { col: 2, row: 2 }, {
+        race: 'goblin',
+        hp: 1,
+        altitude: 'high',
+        passengers: [p1, p2, p3],
+      });
+      expect(getAirshipAltitude(zeppelin)).toBe('high');
+
+      // Flying enemy attacker can strike high-altitude airship and destroy it
+      const flyingEnemy = createGameUnit('e-fly', 'whelp-black', 'enemy', { col: 1, row: 2 }, {
+        race: 'orc',
+        flying: true,
+        hp: 40,
+      });
+
+      const combatSt: GameState = {
+        ...base,
+        activeFaction: 'enemy',
+        units: [zeppelin, flyingEnemy],
+      };
+
+      const res = attackUnit(
+        combatSt,
+        'e-fly',
+        'p-zep',
+        flyingEnemy.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(res.resolution?.defenderKilled).toBe(true);
+      expect(res.state.units.some((u) => u.id === 'p-zep')).toBe(false);
+
+      const landed1 = res.state.units.find((u) => u.id === 'p-pass-1');
+      const landed2 = res.state.units.find((u) => u.id === 'p-pass-2');
+      const landed3 = res.state.units.find((u) => u.id === 'p-pass-3');
+      expect(landed1).toBeDefined();
+      expect(landed2).toBeDefined();
+      expect(landed3).toBeDefined();
+
+      // 1st passenger prioritizes airship's original hex (2,2)
+      expect(landed1!.position).toEqual({ col: 2, row: 2 });
+      // All 3 occupy distinct valid land hexes within radius 2
+      const posKeys = new Set([
+        hexKey(landed1!.position),
+        hexKey(landed2!.position),
+        hexKey(landed3!.position),
+      ]);
+      expect(posKeys.size).toBe(3);
+      for (const u of [landed1!, landed2!, landed3!]) {
+        expect(hexDistance(zeppelin.position, u.position)).toBeLessThanOrEqual(
+          AIRSHIP_CRASH_SEARCH_RADIUS,
+  AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL,
+  AIRSHIP_EMERGENCY_REPAIR_COOLDOWN,
+  AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER,
+  AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
+        );
+        // Marked as acted this turn
+        expect(u.movesLeft).toBe(0);
+        expect(u.hasMoved).toBe(true);
+        expect(u.hasAttacked).toBe(true);
+      }
+
+      // 50% max HP crash damage with minimum 1 HP floor
+      expect(landed1!.hp).toBe(Math.max(1, p1.hp - Math.round(p1.maxHp * 0.5)));
+      expect(landed2!.hp).toBe(1);
+      expect(landed3!.hp).toBe(Math.max(1, p3.hp - Math.round(p3.maxHp * 0.5)));
+
+      // Battle log records crash-landing damage and coordinates
+      const crashLogs = res.state.log.filter((line) => line.includes('迫降至'));
+      expect(crashLogs).toHaveLength(3);
+      expect(crashLogs[0]).toContain('高空');
+      expect(crashLogs[0]).toContain('(2,2)');
+      expect(crashLogs[0]).toContain('50%');
+    });
+
+    it('deducts 25% max HP when a low-altitude airship is destroyed by a ground attacker', () => {
+      const landMap = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(
+        20270103,
+        landMap,
+        { player: 'goblin', enemy: 'orc' },
+        2,
+      );
+      const p1 = createGameUnit('p-low-1', 'warrior', 'player', { col: 1, row: 1 }, {
+        race: 'goblin',
+        hp: 40,
+      });
+      const zeppelin = createGameUnit('p-zep-low', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        hp: 1,
+        altitude: 'low',
+        passengers: [p1],
+      });
+      expect(getAirshipAltitude(zeppelin)).toBe('low');
+
+      const groundEnemy = createGameUnit('e-ground', 'warrior', 'enemy', { col: 1, row: 1 }, {
+        race: 'orc',
+        hp: 40,
+      });
+
+      const combatSt: GameState = {
+        ...base,
+        activeFaction: 'enemy',
+        units: [zeppelin, groundEnemy],
+      };
+
+      const res = attackUnit(
+        combatSt,
+        'e-ground',
+        'p-zep-low',
+        groundEnemy.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(res.resolution?.defenderKilled).toBe(true);
+      const landed = res.state.units.find((u) => u.id === 'p-low-1')!;
+      expect(landed).toBeDefined();
+      expect(landed.position).toEqual({ col: 2, row: 1 });
+      const expectedDmg = Math.round(p1.maxHp * 0.25);
+      expect(landed.hp).toBe(Math.max(1, p1.hp - expectedDmg));
+      expect(landed.movesLeft).toBe(0);
+      expect(landed.hasMoved).toBe(true);
+      expect(landed.hasAttacked).toBe(true);
+      expect(res.state.log.some((l) => l.includes('低空') && l.includes('25%') && l.includes('(2,1)'))).toBe(true);
+    });
+
+    it('BFS crash-lands passengers to nearest empty land hex within radius 2 over water, and kills passengers if none exist within radius 2', () => {
+      // Case A: Airship dies over river at (2,2); nearest land hexes are at distance 2: (0,2) and (4,2)
+      const waterWithCoastMap = createMapFromAscii([
+        'RRRRRR',
+        'RRRRRR',
+        'GRRRGR',
+        'RRRRRR',
+        'RRRRRR',
+      ]);
+      const baseA = createInitialSkirmishState(
+        20270104,
+        waterWithCoastMap,
+        { player: 'goblin', enemy: 'orc' },
+        2,
+      );
+      const p1 = createGameUnit('w-p1', 'warrior', 'player', { col: 0, row: 2 }, { race: 'goblin', hp: 40 });
+      const p2 = createGameUnit('w-p2', 'hunter', 'player', { col: 0, row: 2 }, { race: 'goblin', hp: 36 });
+      const p3 = createGameUnit('w-p3', 'rogue', 'player', { col: 0, row: 2 }, { race: 'goblin', hp: 34 });
+      const zepOverWater = createGameUnit('p-zep-water', 'goblin-zeppelin', 'player', { col: 2, row: 2 }, {
+        race: 'goblin',
+        hp: 1,
+        altitude: 'high',
+        passengers: [p1, p2, p3],
+      });
+      const flyingEnemyA = createGameUnit('e-fly-a', 'whelp-black', 'enemy', { col: 2, row: 1 }, {
+        race: 'orc',
+        flying: true,
+        hp: 40,
+      });
+
+      const resA = attackUnit(
+        { ...baseA, activeFaction: 'enemy', units: [zepOverWater, flyingEnemyA] },
+        'e-fly-a',
+        'p-zep-water',
+        flyingEnemyA.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(resA.resolution?.defenderKilled).toBe(true);
+      // Only 2 land hexes exist within radius 2: (0,2) and (4,2) -> 2 passengers land on them, 3rd crashes and dies!
+      const landedA1 = resA.state.units.find((u) => u.id === 'w-p1');
+      const landedA2 = resA.state.units.find((u) => u.id === 'w-p2');
+      const landedA3 = resA.state.units.find((u) => u.id === 'w-p3');
+      expect(landedA1).toBeDefined();
+      expect(landedA2).toBeDefined();
+      expect(landedA3).toBeUndefined();
+      const landedCoords = new Set([hexKey(landedA1!.position), hexKey(landedA2!.position)]);
+      expect(landedCoords).toEqual(new Set(['0,2', '4,2']));
+      for (const u of [landedA1!, landedA2!]) {
+        expect(getTerrainAt(waterWithCoastMap, u.position)?.id).toBe('grassland');
+        expect(u.hasMoved).toBe(true);
+        expect(u.hasAttacked).toBe(true);
+      }
+      // 3rd passenger has no remaining land hex within radius 2 -> dies and recorded in fallenUnits + log
+      expect(resA.state.fallenUnits.some((f) => f.id === 'w-p3')).toBe(true);
+      expect(resA.state.log.some((l) => l.includes('w-p3') || l.includes('墜毀陣亡'))).toBe(true);
+
+      // Case B: Airship dies over open water where nearest land is at distance 3 (outside radius 2) -> all passengers die
+      const deepWaterMap = createMapFromAscii([
+        'GRRRRRRG',
+        'GRRRRRRG',
+        'GRRRRRRG',
+        'GRRRRRRG',
+        'GRRRRRRG',
+        'GRRRRRRG',
+        'GRRRRRRG',
+      ]);
+      const baseB = createInitialSkirmishState(
+        20270105,
+        deepWaterMap,
+        { player: 'goblin', enemy: 'orc' },
+        2,
+      );
+      const deepP1 = createGameUnit('d-p1', 'warrior', 'player', { col: 0, row: 0 }, { race: 'goblin', hp: 40 });
+      const deepZep = createGameUnit('p-zep-deep', 'goblin-zeppelin', 'player', { col: 3, row: 3 }, {
+        race: 'goblin',
+        hp: 1,
+        altitude: 'low',
+        passengers: [deepP1],
+      });
+      const flyingEnemyB = createGameUnit('e-fly-b', 'whelp-black', 'enemy', { col: 3, row: 2 }, {
+        race: 'orc',
+        flying: true,
+        hp: 40,
+      });
+
+      const resB = attackUnit(
+        { ...baseB, activeFaction: 'enemy', units: [deepZep, flyingEnemyB] },
+        'e-fly-b',
+        'p-zep-deep',
+        flyingEnemyB.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(resB.resolution?.defenderKilled).toBe(true);
+      expect(resB.state.units.some((u) => u.id === 'd-p1')).toBe(false);
+      expect(resB.state.fallenUnits.some((f) => f.id === 'd-p1')).toBe(true);
+      expect(resB.state.log.some((l) => l.includes('無合法陸地落點') && l.includes('墜毀陣亡'))).toBe(true);
+
+      // Boarding & unloading helper sanity check (max 3 passengers)
+      const boardMap = createMapFromAscii(['GGGG', 'GGGG', 'GGGG']);
+      const baseC = createInitialSkirmishState(20270106, boardMap, { player: 'goblin', enemy: 'orc' }, 2);
+      const zShip = createGameUnit('z-ship', 'goblin-zeppelin', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const u1 = createGameUnit('b1', 'warrior', 'player', { col: 0, row: 1 }, { race: 'goblin' });
+      const u2 = createGameUnit('b2', 'hunter', 'player', { col: 2, row: 1 }, { race: 'goblin' });
+      const u3 = createGameUnit('b3', 'rogue', 'player', { col: 1, row: 0 }, { race: 'goblin' });
+      const u4 = createGameUnit('b4', 'mage', 'player', { col: 1, row: 2 }, { race: 'goblin' });
+      let stC: GameState = { ...baseC, activeFaction: 'player', units: [zShip, u1, u2, u3, u4] };
+      expect(boardAirship(stC, 'z-ship', 'b1').ok).toBe(true);
+      stC = boardAirship(stC, 'z-ship', 'b1').state;
+      stC = boardAirship(stC, 'z-ship', 'b2').state;
+      stC = boardAirship(stC, 'z-ship', 'b3').state;
+      expect(boardAirship(stC, 'z-ship', 'b4').ok).toBe(false);
+      const unloaded = unloadAirshipPassenger(stC, 'z-ship', 'b1');
+      expect(unloaded.ok).toBe(true);
+      expect(unloaded.state.units.find((u) => u.id === 'z-ship')?.passengers).toHaveLength(2);
+    });
+
+    it('enables Engineer emergency repair with cooldown, Sapper high-altitude bombardment keeping high altitude, and Ranged aerial combat support', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(
+        20270110,
+        map,
+        { player: 'bilgewater-goblin', enemy: 'human' },
+        2,
+      );
+
+      // 1. Engineer -> Emergency Repair + cooldown decrement across turns
+      const eng1 = createGameUnit('eng-1', 'goblin-engineer', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const eng2 = createGameUnit('eng-2', 'goblin-engineer', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const injuredZep = createGameUnit('zep-eng', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        hp: 20,
+        passengers: [eng1, eng2],
+      });
+      const dummyEnemy = createGameUnit('e-dummy', 'warrior', 'enemy', { col: 5, row: 3 }, { race: 'orc' });
+      const stEng: GameState = { ...base, activeFaction: 'player', units: [injuredZep, dummyEnemy] };
+
+      const empEng = getAirshipEmpowerments(injuredZep);
+      expect(empEng.hasEmergencyRepair).toBe(true);
+      expect(empEng.hasHighAltitudeBombard).toBe(false);
+      expect(empEng.hasAerialCombat).toBe(false);
+      expect(empEng.emergencyRepairHealAmount).toBe(
+        AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL + AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER,
+      );
+
+      const repairRes = castAirshipEmergencyRepair(stEng, 'zep-eng');
+      expect(repairRes.ok).toBe(true);
+      expect(repairRes.healedAmount).toBe(16);
+      const repairedZep = repairRes.state.units.find((u) => u.id === 'zep-eng')!;
+      expect(repairedZep.hp).toBe(36);
+      expect(repairedZep.airshipSkillCooldowns?.['emergency-repair']).toBe(
+        AIRSHIP_EMERGENCY_REPAIR_COOLDOWN,
+      );
+      expect(repairRes.state.log.some((l) => l.includes('【緊急修復】') && l.includes('+16 HP'))).toBe(true);
+
+      // Immediately reusing is blocked by cooldown
+      expect(castAirshipEmergencyRepair(repairRes.state, 'zep-eng').ok).toBe(false);
+
+      // Advance 2 full player turn cycles -> cooldown reaches 0 and repair is usable again
+      let turnSt = endTurn(repairRes.state); // -> enemy
+      turnSt = endTurn(turnSt); // -> player (CD 2 -> 1)
+      expect(
+        getAirshipEmpowerments(turnSt.units.find((u) => u.id === 'zep-eng')!).emergencyRepairCooldown,
+      ).toBe(1);
+      expect(castAirshipEmergencyRepair(turnSt, 'zep-eng').ok).toBe(false);
+      turnSt = endTurn(turnSt); // -> enemy
+      turnSt = endTurn(turnSt); // -> player (CD 1 -> 0)
+      expect(
+        getAirshipEmpowerments(turnSt.units.find((u) => u.id === 'zep-eng')!).emergencyRepairCooldown,
+      ).toBe(0);
+      expect(castAirshipEmergencyRepair(turnSt, 'zep-eng').ok).toBe(true);
+
+      // 2. Sapper -> High-Altitude Bombardment within range 2 without dropping to low altitude
+      const sapper = createGameUnit('sap-1', 'goblin-sapper', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const zepSapper = createGameUnit('zep-sap', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+        passengers: [sapper],
+      });
+      const groundTarget = createGameUnit('e-grnd', 'warrior', 'enemy', { col: 4, row: 1 }, {
+        race: 'orc',
+        hp: 40,
+      });
+      const stSap: GameState = { ...base, activeFaction: 'player', units: [zepSapper, groundTarget] };
+      expect(getAirshipHighAltitudeBombardTargets(stSap, zepSapper)).toHaveLength(1);
+
+      const bombardRes = castAirshipHighAltitudeBombard(stSap, 'zep-sap', 'e-grnd');
+      expect(bombardRes.ok).toBe(true);
+      expect(bombardRes.damageDealt).toBeGreaterThan(0);
+      const afterBombardZep = bombardRes.state.units.find((u) => u.id === 'zep-sap')!;
+      expect(getAirshipAltitude(afterBombardZep)).toBe('high');
+      expect(afterBombardZep.isLowAltitude).toBe(false);
+      expect(afterBombardZep.airshipSkillCooldowns?.['high-altitude-bombard']).toBe(
+        AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
+      );
+      expect(bombardRes.state.units.find((u) => u.id === 'e-grnd')!.hp).toBeLessThan(40);
+      expect(bombardRes.state.log.some((l) => l.includes('【高空投射】') && l.includes('維持高空狀態'))).toBe(true);
+
+      // Blocked when on cooldown or when at low altitude
+      const lowZepSapper = createGameUnit('zep-sap-low', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'low',
+        passengers: [sapper],
+      });
+      expect(
+        castAirshipHighAltitudeBombard(
+          { ...base, activeFaction: 'player', units: [lowZepSapper, groundTarget] },
+          'zep-sap-low',
+          'e-grnd',
+        ).ok,
+      ).toBe(false);
+
+      // 3. Ranged unit -> Aerial Combat support triggers against flying enemies (and NOT ground enemies)
+      const hunter = createGameUnit('hunt-1', 'hunter', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const zepRanged = createGameUnit('zep-rng', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'low',
+        passengers: [hunter],
+      });
+      const flyingEnemy = createGameUnit('e-fly', 'whelp-black', 'enemy', { col: 3, row: 1 }, {
+        race: 'orc',
+        flying: true,
+        hp: 50,
+      });
+      const airCombatRes = attackUnit(
+        { ...base, activeFaction: 'enemy', units: [zepRanged, flyingEnemy] },
+        'e-fly',
+        'zep-rng',
+        flyingEnemy.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(airCombatRes.state.log.some((l) => l.includes('【空戰支援】'))).toBe(true);
+
+      // Ground attacker does NOT trigger aerial combat support
+      const groundAtk = createGameUnit('e-g2', 'warrior', 'enemy', { col: 3, row: 1 }, {
+        race: 'orc',
+        hp: 50,
+      });
+      const groundCombatRes = attackUnit(
+        { ...base, activeFaction: 'enemy', units: [zepRanged, groundAtk] },
+        'e-g2',
+        'zep-rng',
+        groundAtk.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(groundCombatRes.state.log.some((l) => l.includes('【空戰支援】'))).toBe(false);
+    });
+
+    it('supports mixed crew (Engineer + Sapper + Ranged) simultaneously without overwriting empowerments', () => {
+      const map = createMapFromAscii([
+        'GGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(20270111, map, { player: 'goblin', enemy: 'orc' }, 2);
+      const eng = createGameUnit('mix-eng', 'goblin-engineer', 'player', { col: 0, row: 0 }, { race: 'goblin' });
+      const sap = createGameUnit('mix-sap', 'goblin-sapper', 'player', { col: 0, row: 0 }, { race: 'goblin' });
+      const hunter = createGameUnit('mix-hunt', 'hunter', 'player', { col: 0, row: 0 }, { race: 'goblin' });
+
+      const mixedZep = createGameUnit('zep-mix', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        hp: 26,
+        altitude: 'high',
+        passengers: [eng, sap, hunter],
+      });
+      const flyingTarget = createGameUnit('e-fly-mix', 'whelp-black', 'enemy', { col: 3, row: 1 }, {
+        race: 'orc',
+        flying: true,
+        hp: 60,
+      });
+
+      const emp = getAirshipEmpowerments(mixedZep);
+      expect(emp.hasEmergencyRepair).toBe(true);
+      expect(emp.hasHighAltitudeBombard).toBe(true);
+      expect(emp.hasAerialCombat).toBe(true);
+      expect(emp.engineerCount).toBe(1);
+      expect(emp.sapperCount).toBe(1);
+      expect(emp.rangedCount).toBe(1);
+
+      // Step 1: Emergency Repair heals the airship without consuming normal attack
+      const afterRepair = castAirshipEmergencyRepair(
+        { ...base, activeFaction: 'player', units: [mixedZep, flyingTarget] },
+        'zep-mix',
+      );
+      expect(afterRepair.ok).toBe(true);
+      expect(afterRepair.state.units.find((u) => u.id === 'zep-mix')!.hp).toBe(
+        26 + AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL,
+      );
+
+      // Step 2: Same turn, attack flying enemy -> Sapper retains high altitude AND Hunter fires aerial combat support!
+      const atkRes = attackUnit(
+        afterRepair.state,
+        'zep-mix',
+        'e-fly-mix',
+        mixedZep.weapons[1].id,
+        createFixedRng([0.01]),
+      );
+      const afterAtkZep = atkRes.state.units.find((u) => u.id === 'zep-mix')!;
+      expect(getAirshipAltitude(afterAtkZep)).toBe('high');
+      expect(afterAtkZep.isLowAltitude).toBe(false);
+      expect(afterAtkZep.airshipSkillCooldowns?.['emergency-repair']).toBe(
+        AIRSHIP_EMERGENCY_REPAIR_COOLDOWN,
+      );
+      expect(afterAtkZep.airshipSkillCooldowns?.['high-altitude-bombard']).toBe(
+        AIRSHIP_HIGH_ALTITUDE_BOMBARD_COOLDOWN,
+      );
+      expect(atkRes.state.log.some((l) => l.includes('【高空投射】'))).toBe(true);
+      expect(atkRes.state.log.some((l) => l.includes('【空戰支援】'))).toBe(true);
+    });
+
+    it('varies aerial combat output across regular ranged units, ranged heroes, mixed ranged+hero crews, and excludes melee heroes while keeping hero state consistent', () => {
+      const map = createMapFromAscii([
+        'CGGGGG',
+        'GGGGGG',
+        'GGGGGG',
+      ]);
+      const base = createInitialSkirmishState(
+        20270115,
+        map,
+        { player: 'bilgewater-goblin', enemy: 'human' },
+        2,
+      );
+
+      const hunter = createGameUnit('ar-hunt', 'hunter', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const rangedHero = createGameUnit('ar-rhero', 'hero-night-elf', 'player', { col: 1, row: 1 }, { race: 'night-elf' });
+      const goblinHero = createGameUnit('ar-ghero', 'hero-bilgewater-goblin', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+      const meleeHeroVarian = createGameUnit('ar-mhero-1', 'hero-human', 'player', { col: 1, row: 1 }, { race: 'human' });
+      const meleeHeroMuradin = createGameUnit('ar-mhero-2', 'hero-dwarf', 'player', { col: 1, row: 1 }, { race: 'dwarf' });
+      const meleeHeroGrom = createGameUnit('ar-mhero-3', 'hero-orc-grommash', 'player', { col: 1, row: 1 }, { race: 'orc' });
+      const meleeWarrior = createGameUnit('ar-war', 'warrior', 'player', { col: 1, row: 1 }, { race: 'goblin' });
+
+      // Classification accuracy: ranged units & ranged heroes included; melee units & melee heroes (with secondary throws) excluded
+      expect(isAirshipRangedPassenger(hunter)).toBe(true);
+      expect(isAirshipRangedPassenger(rangedHero)).toBe(true);
+      expect(isAirshipRangedPassenger(goblinHero)).toBe(true);
+      expect(isAirshipRangedPassenger(meleeHeroVarian)).toBe(false);
+      expect(isAirshipRangedPassenger(meleeHeroMuradin)).toBe(false);
+      expect(isAirshipRangedPassenger(meleeHeroGrom)).toBe(false);
+      expect(isAirshipRangedPassenger(meleeWarrior)).toBe(false);
+
+      const makeFlyTarget = (hp: number) =>
+        createGameUnit('e-fly-t', 'mini-dragon-red', 'enemy', { col: 3, row: 1 }, {
+          race: 'dragonkin',
+          flying: true,
+          hp,
+        });
+
+      // 1. Pure regular ranged unit (hunter): 75% coeff, max 2 strikes
+      const zepReg = createGameUnit('zep-reg', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+        passengers: [hunter],
+      });
+      const empReg = getAirshipEmpowerments(zepReg);
+      expect(empReg).toMatchObject({ rangedCount: 1, rangedRegularCount: 1, rangedHeroCount: 0, hasAerialCombat: true });
+      const resReg = attackUnit(
+        { ...base, activeFaction: 'player', units: [zepReg, makeFlyTarget(90)] },
+        'zep-reg',
+        'e-fly-t',
+        zepReg.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      const hpAfterReg = resReg.state.units.find((u) => u.id === 'e-fly-t')!.hp;
+      expect(resReg.state.log.some((l) => l.includes('【空戰支援】載員「獵人」'))).toBe(true);
+
+      // 2. Ranged hero alone (Tyrande): 90% coeff, max 3 strikes -> deals strictly more damage than regular hunter
+      const zepHero = createGameUnit('zep-hero', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+        passengers: [rangedHero],
+      });
+      const empHero = getAirshipEmpowerments(zepHero);
+      expect(empHero).toMatchObject({ rangedCount: 1, rangedRegularCount: 0, rangedHeroCount: 1, hasAerialCombat: true });
+      const resHero = attackUnit(
+        { ...base, activeFaction: 'player', units: [zepHero, makeFlyTarget(90)] },
+        'zep-hero',
+        'e-fly-t',
+        zepHero.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      const hpAfterHero = resHero.state.units.find((u) => u.id === 'e-fly-t')!.hp;
+      expect(hpAfterHero).toBeLessThan(hpAfterReg);
+      expect(resHero.state.log.some((l) => l.includes('【空戰支援】👑 英雄載員「泰蘭妲・語風」'))).toBe(true);
+
+      // 3. Mixed regular ranged + ranged hero crew: combined output > hero alone, clean kill/XP attribution without overflow
+      const zepMixed = createGameUnit('zep-mix-r', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+        passengers: [hunter, rangedHero],
+      });
+      const empMixed = getAirshipEmpowerments(zepMixed);
+      expect(empMixed).toMatchObject({ rangedCount: 2, rangedRegularCount: 1, rangedHeroCount: 1, hasAerialCombat: true });
+      const resMixedSurvive = attackUnit(
+        { ...base, activeFaction: 'player', units: [zepMixed, makeFlyTarget(90)] },
+        'zep-mix-r',
+        'e-fly-t',
+        zepMixed.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      const hpAfterMixed = resMixedSurvive.state.units.find((u) => u.id === 'e-fly-t')!.hp;
+      expect(hpAfterMixed).toBeLessThan(hpAfterHero);
+
+      // Kill via aerial support awards full kill XP to surviving airship & logs killer passenger cleanly
+      const resMixedKill = attackUnit(
+        { ...base, activeFaction: 'player', units: [zepMixed, makeFlyTarget(35)] },
+        'zep-mix-r',
+        'e-fly-t',
+        zepMixed.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(resMixedKill.state.units.some((u) => u.id === 'e-fly-t')).toBe(false);
+      const fallenDragon = resMixedKill.state.fallenUnits.find((f) => f.id === 'e-fly-t');
+      expect(fallenDragon).toBeDefined();
+      expect(fallenDragon!.killerName).toContain('空戰支援');
+      const survivingZep = resMixedKill.state.units.find((u) => u.id === 'zep-mix-r')!;
+      // Kill XP (16) levels up Lv2 zeppelin (BASE_MAX_XP = 16) to Lv3
+      expect(
+        survivingZep.level > zepMixed.level ||
+          survivingZep.xp >= Math.max(4, makeFlyTarget(35).level * 8),
+      ).toBe(true);
+      expect(survivingZep.level).toBe(zepMixed.level + 1);
+
+      // 4. Melee hero alone does NOT falsely trigger aerial combat
+      const zepMeleeHero = createGameUnit('zep-mhero', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, {
+        race: 'goblin',
+        altitude: 'high',
+        passengers: [meleeHeroVarian],
+      });
+      expect(getAirshipEmpowerments(zepMeleeHero).hasAerialCombat).toBe(false);
+      const resMeleeHero = attackUnit(
+        { ...base, activeFaction: 'player', units: [zepMeleeHero, makeFlyTarget(90)] },
+        'zep-mhero',
+        'e-fly-t',
+        zepMeleeHero.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(resMeleeHero.state.log.some((l) => l.includes('【空戰支援】'))).toBe(false);
+
+      // 5. Hero boarding / unloading consistency: hero count & global uniqueness remain enforced while hero is aboard
+      const zepBoard = createGameUnit('zep-b', 'goblin-zeppelin', 'player', { col: 2, row: 1 }, { race: 'goblin' });
+      const stBeforeBoard: GameState = {
+        ...base,
+        activeFaction: 'player',
+        castleOwners: { '0,0': 'player' },
+        units: [zepBoard, goblinHero],
+      };
+      expect(getSideHeroCounts(stBeforeBoard, 'player').formalRacialHeroCount).toBe(1);
+      const boarded = boardAirship(stBeforeBoard, 'zep-b', 'ar-ghero');
+      expect(boarded.ok).toBe(true);
+      expect(getSideHeroCounts(boarded.state, 'player').formalRacialHeroCount).toBe(1);
+      expect(canRecruitHero(boarded.state, 'player', 'hero-bilgewater-goblin').allowed).toBe(false);
+      const unloaded = unloadAirshipPassenger(boarded.state, 'zep-b', 'ar-ghero');
+      expect(unloaded.ok).toBe(true);
+      expect(unloaded.state.units.find((u) => u.id === 'ar-ghero')?.isHero).toBe(true);
+      expect(getSideHeroCounts(unloaded.state, 'player').formalRacialHeroCount).toBe(1);
     });
   });
 });

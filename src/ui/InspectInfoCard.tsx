@@ -41,6 +41,7 @@ import {
   LAIR_SPAWN_INTERVAL,
   MAJOR_RAID_CLEAR_GOLD,
   MAJOR_RAID_PARTICIPATION_GOLD,
+  MAX_AIRSHIP_PASSENGERS,
   MAX_CARAVAN_ESCORTS,
   MAX_CASTLE_ANNEX_COUNT,
   MAX_CASTLE_LEVEL,
@@ -59,6 +60,10 @@ import {
   WILD_NEST_WANDERING_CAP_PER_NEST,
   calcWildKillReward,
   canAssignCaravanEscort,
+  canBoardAirship,
+  getAirshipAltitude,
+  getAirshipEmpowerments,
+  getAirshipHighAltitudeBombardTargets,
   getBuildingHp,
   getBuildingMaxHpAt,
   getBuildingRegenAt,
@@ -117,6 +122,10 @@ interface InspectInfoCardProps {
   readonly onClearCaravanRoute?: (unitId: string) => void;
   readonly onAssignCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
   readonly onUnloadCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
+  readonly onBoardAirship?: (airshipId: string, passengerUnitId: string) => void;
+  readonly onUnloadAirshipPassenger?: (airshipId: string, passengerUnitId: string) => void;
+  readonly onCastAirshipEmergencyRepair?: (airshipId: string) => void;
+  readonly onCastAirshipHighAltitudeBombard?: (airshipId: string, targetUnitId: string) => void;
   readonly onCastRacialActiveSkill?: (unitId: string, skillId: RacialActiveSkillId) => void;
   readonly onClose: () => void;
 }
@@ -168,6 +177,10 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onClearCaravanRoute,
   onAssignCaravanEscort,
   onUnloadCaravanEscort,
+  onBoardAirship,
+  onUnloadAirshipPassenger,
+  onCastAirshipEmergencyRepair,
+  onCastAirshipHighAltitudeBombard,
   onCastRacialActiveSkill,
   onClose,
 }) => {
@@ -566,6 +579,47 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                   : '🛬 低空（地面可攻·下回合升空）'}
               </span>
             )}
+            {(unit.transportCapacity ?? 0) > 0 && (() => {
+              const emp = getAirshipEmpowerments(unit);
+              const maxCap = Math.min(unit.transportCapacity ?? MAX_AIRSHIP_PASSENGERS, MAX_AIRSHIP_PASSENGERS);
+              return (
+                <>
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/45 text-[10px] font-mono">
+                    🚁 載員 {unit.passengers?.length ?? 0}/{maxCap}
+                  </span>
+                  {emp.hasEmergencyRepair && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                        emp.emergencyRepairCooldown > 0
+                          ? 'bg-slate-800 text-slate-400 border-slate-600'
+                          : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/45'
+                      }`}
+                    >
+                      🔧 緊急修復+{emp.emergencyRepairHealAmount}
+                      {emp.emergencyRepairCooldown > 0 ? ` (CD ${emp.emergencyRepairCooldown})` : ' (就緒)'}
+                    </span>
+                  )}
+                  {emp.hasHighAltitudeBombard && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                        emp.highAltitudeBombardCooldown > 0
+                          ? 'bg-slate-800 text-slate-400 border-slate-600'
+                          : 'bg-orange-500/20 text-orange-200 border-orange-400/45'
+                      }`}
+                    >
+                      💣 高空投射
+                      {emp.highAltitudeBombardCooldown > 0 ? ` (CD ${emp.highAltitudeBombardCooldown})` : ' (就緒)'}
+                    </span>
+                  )}
+                  {emp.hasAerialCombat && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/45 text-[10px] font-semibold">
+                      🏹 空戰支援 ×{emp.rangedCount}
+                      {emp.rangedHeroCount > 0 ? `（含👑${emp.rangedHeroCount}英雄）` : ''}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {(unit.stunnedTurns ?? 0) > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/60 text-[10px] font-bold">
                 💫 暈眩 ({unit.stunnedTurns}回合)
@@ -904,6 +958,139 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                           ＋ 指派隨扈：{cand.name} Lv{cand.level}
                         </button>
                       ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+          {/* Airship Passenger Crew & Empowerment Controls (Engineer Repair / Sapper High-Altitude Bombard / Ranged Aerial Combat) */}
+          {isOwn &&
+            (unit.transportCapacity ?? 0) > 0 &&
+            !isAiTurn &&
+            state.winner === null &&
+            (onBoardAirship ||
+              onUnloadAirshipPassenger ||
+              onCastAirshipEmergencyRepair ||
+              onCastAirshipHighAltitudeBombard) && (() => {
+              const passengers = unit.passengers ?? [];
+              const maxCap = Math.min(unit.transportCapacity ?? MAX_AIRSHIP_PASSENGERS, MAX_AIRSHIP_PASSENGERS);
+              const emp = getAirshipEmpowerments(unit);
+              const altitude = getAirshipAltitude(unit);
+              const boardable = state.units.filter(
+                (u) => canBoardAirship(state, unit.id, u.id).ok,
+              );
+              const bombardTargets = getAirshipHighAltitudeBombardTargets(state, unit);
+              const canRepairNow =
+                emp.hasEmergencyRepair &&
+                emp.emergencyRepairCooldown === 0 &&
+                unit.hp < unit.maxHp;
+              const canBombardNow =
+                emp.hasHighAltitudeBombard &&
+                altitude === 'high' &&
+                emp.highAltitudeBombardCooldown === 0 &&
+                !unit.hasAttacked;
+
+              return (
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-indigo-300">
+                      🚁 飛艇載員與賦能 {passengers.length}/{maxCap}（工程師修復 · 炸彈兵高空投射 · 遠程空戰）
+                    </span>
+                  </div>
+                  {passengers.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {passengers.map((p) => (
+                        <span
+                          key={p.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-indigo-500/35 text-[10px] text-slate-200"
+                        >
+                          <span>
+                            {p.isHero ? '👑 ' : ''}
+                            {p.name} Lv{p.level} ({p.hp}/{p.maxHp})
+                          </span>
+                          {onUnloadAirshipPassenger && (
+                            <button
+                              type="button"
+                              onClick={() => onUnloadAirshipPassenger(unit.id, p.id)}
+                              className="px-1.5 py-0.2 rounded bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-200 font-bold"
+                            >
+                              ↓ 卸載
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {onBoardAirship && boardable.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {boardable.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => onBoardAirship(unit.id, cand.id)}
+                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-500/40 text-[10px] font-semibold transition-colors"
+                        >
+                          ＋ 登艦：{cand.name} Lv{cand.level}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(emp.hasEmergencyRepair || emp.hasHighAltitudeBombard || emp.hasAerialCombat) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {emp.hasEmergencyRepair && onCastAirshipEmergencyRepair && (
+                        <button
+                          type="button"
+                          disabled={!canRepairNow}
+                          onClick={() => onCastAirshipEmergencyRepair(unit.id)}
+                          className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
+                            canRepairNow
+                              ? 'bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-100 border-emerald-400/50'
+                              : 'bg-slate-800/80 text-slate-400 border-slate-700 cursor-not-allowed'
+                          }`}
+                        >
+                          🔧 緊急修復 +{emp.emergencyRepairHealAmount} HP
+                          {emp.emergencyRepairCooldown > 0
+                            ? `（CD ${emp.emergencyRepairCooldown} 回合）`
+                            : unit.hp >= unit.maxHp
+                              ? '（滿血）'
+                              : ''}
+                        </button>
+                      )}
+                      {emp.hasHighAltitudeBombard && onCastAirshipHighAltitudeBombard && (
+                        canBombardNow && bombardTargets.length > 0 ? (
+                          bombardTargets.slice(0, 3).map((bt) => (
+                            <button
+                              key={bt.unit.id}
+                              type="button"
+                              onClick={() => onCastAirshipHighAltitudeBombard(unit.id, bt.unit.id)}
+                              className="px-2 py-1 rounded bg-orange-500/25 hover:bg-orange-500/40 text-orange-100 border border-orange-400/50 text-[10px] font-bold transition-colors"
+                            >
+                              💣 高空投射 → {bt.unit.name}（約-{bt.estimatedDamage} 火 · 維持高空）
+                            </button>
+                          ))
+                        ) : (
+                          <span className="px-2 py-1 rounded bg-slate-800/80 text-slate-400 border border-slate-700 text-[10px]">
+                            💣 高空投射
+                            {emp.highAltitudeBombardCooldown > 0
+                              ? `（CD ${emp.highAltitudeBombardCooldown} 回合）`
+                              : altitude !== 'high'
+                                ? '（需高空狀態）'
+                                : unit.hasAttacked
+                                  ? '（本回合已攻擊）'
+                                  : '（2 格內無敵軍）'}
+                          </span>
+                        )
+                      )}
+                      {emp.hasAerialCombat && (
+                        <span className="px-2 py-1 rounded bg-sky-500/15 text-sky-200 border border-sky-400/35 text-[10px] font-semibold">
+                          🏹 空戰支援就緒（
+                          {emp.rangedRegularCount > 0 ? `一般遠程 ×${emp.rangedRegularCount}` : ''}
+                          {emp.rangedRegularCount > 0 && emp.rangedHeroCount > 0 ? ' ＋ ' : ''}
+                          {emp.rangedHeroCount > 0 ? `👑遠程英雄 ×${emp.rangedHeroCount}` : ''}
+                          ：對飛行單位自動齊射）
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

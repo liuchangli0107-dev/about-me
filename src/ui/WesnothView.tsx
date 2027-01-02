@@ -75,6 +75,9 @@ import {
   WILD_FAMILY_DEFS,
   advanceUnit,
   assignCaravanEscort,
+  boardAirship,
+  castAirshipEmergencyRepair,
+  castAirshipHighAltitudeBombard,
   attackBuilding,
   attackUnit,
   buildVillageWithTownCore,
@@ -158,6 +161,7 @@ import {
   toggleFogOfWar,
   tradeWithCastle,
   undoLastAction,
+  unloadAirshipPassenger,
   unloadCaravanEscort,
   upgradeBuilding,
   waitUnit,
@@ -2945,6 +2949,50 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     }
   };
 
+  const handleBoardAirship = (airshipId: string, passengerUnitId: string) => {
+    const res = boardAirship(gameState, airshipId, passengerUnitId);
+    if (res.ok && res.unit) {
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`🚁 「${res.unit.name}」已登上飛艇！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleUnloadAirshipPassenger = (airshipId: string, passengerUnitId: string) => {
+    const res = unloadAirshipPassenger(gameState, airshipId, passengerUnitId);
+    if (res.ok && res.unit) {
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`⬇️ 載員「${res.unit.name}」已自飛艇卸載至鄰近空地！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleCastAirshipEmergencyRepair = (airshipId: string) => {
+    const res = castAirshipEmergencyRepair(gameState, airshipId);
+    if (res.ok) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(`🔧 緊急修復完成，飛艇回復 +${res.healedAmount ?? 0} HP！`);
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleCastAirshipHighAltitudeBombard = (airshipId: string, targetUnitId: string) => {
+    const res = castAirshipHighAltitudeBombard(gameState, airshipId, targetUnitId);
+    if (res.ok) {
+      playSoundEffect('attack', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      setSaveNotice(
+        `💣 高空投射命中（-${res.damageDealt ?? 0} HP${res.targetKilled ? '，已擊倒' : ''}），飛艇維持高空狀態！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
   const handleResearchRacialTech = (techId: string) => {
     const res = researchRacialTech(gameState, techId);
     if (res.researched && res.tech) {
@@ -5150,6 +5198,10 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             onClearCaravanRoute={handleClearCaravanRoute}
             onAssignCaravanEscort={handleAssignCaravanEscort}
             onUnloadCaravanEscort={handleUnloadCaravanEscort}
+            onBoardAirship={handleBoardAirship}
+            onUnloadAirshipPassenger={handleUnloadAirshipPassenger}
+            onCastAirshipEmergencyRepair={handleCastAirshipEmergencyRepair}
+            onCastAirshipHighAltitudeBombard={handleCastAirshipHighAltitudeBombard}
             onCastRacialActiveSkill={handleCastRacialActiveSkill}
             onClose={() => setInspectedTarget(null)}
           />

@@ -335,6 +335,31 @@ function validateGameState(raw: unknown): raw is GameState {
     ) {
       return false;
     }
+    if (
+      u.altitude !== undefined &&
+      u.altitude !== 'high' &&
+      u.altitude !== 'low'
+    ) {
+      return false;
+    }
+    if (
+      u.transportCapacity !== undefined &&
+      (typeof u.transportCapacity !== 'number' || !Number.isFinite(u.transportCapacity))
+    ) {
+      return false;
+    }
+    if (u.passengers !== undefined && !Array.isArray(u.passengers)) {
+      return false;
+    }
+    if (
+      u.airshipSkillCooldowns !== undefined &&
+      (!isRecord(u.airshipSkillCooldowns) ||
+        !Object.values(u.airshipSkillCooldowns).every(
+          (val) => typeof val === 'number' && Number.isFinite(val),
+        ))
+    ) {
+      return false;
+    }
   }
 
   // Validate optional fallenUnits array (backward-compatible with older v1 saves)
