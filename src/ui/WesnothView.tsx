@@ -222,7 +222,12 @@ import MercenaryCampModal from './MercenaryCampModal';
 import MultiplayerLobbyModal from './MultiplayerLobbyModal';
 import RecruitModal from './RecruitModal';
 import SaveLoadModal from './SaveLoadModal';
+import Unit3DOverlay from './Unit3DOverlay';
 import UnitCodexModal from './UnitCodexModal';
+import {
+  loadUnit3DPrototypeEnabled,
+  saveUnit3DPrototypeEnabled,
+} from './unit3dScale';
 
 const BASE_HEX_SIZE = 44;
 const ZOOM_MIN = 0.8;
@@ -305,6 +310,16 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
   const [showStatsDrawer, setShowStatsDrawer] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'units' | 'log'>('units');
   const [showCoordinates, setShowCoordinates] = useState<boolean>(false);
+  const [showUnit3DPrototype, setShowUnit3DPrototype] = useState<boolean>(() =>
+    loadUnit3DPrototypeEnabled(),
+  );
+  const handleToggleUnit3DPrototype = useCallback(() => {
+    setShowUnit3DPrototype((prev) => {
+      const next = !prev;
+      saveUnit3DPrototypeEnabled(next);
+      return next;
+    });
+  }, []);
   const [promotingUnitId, setPromotingUnitId] = useState<string | null>(null);
   const [cameraView, setCameraView] = useState<{
     readonly zoomScale: number;
@@ -3635,6 +3650,22 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
           aria-label="奇幻六角戰棋戰場地圖"
         />
 
+        {/* Static 3D Chess Piece Prototype Overlay (pointer-events-none, synced with camera zoom & pan) */}
+        {showUnit3DPrototype && (
+          <Unit3DOverlay
+            state={gameState}
+            hexSize={BASE_HEX_SIZE}
+            viewportWidth={viewport.width}
+            viewportHeight={viewport.height}
+            zoomScale={cameraView.zoomScale}
+            panX={mapScrollMetrics.clampedPanX}
+            panY={mapScrollMetrics.clampedPanY}
+            selectedUnitId={selectedUnitId}
+            fogView={fogView}
+            viewerSides={viewerSides}
+          />
+        )}
+
         {/* Horizontal Map Scrollbar (visible when zoomed in beyond viewport width) */}
         {mapScrollMetrics.showX && (
           <div
@@ -5083,15 +5114,30 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                 📜 紀錄 ({gameState.log.length})
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsDesktopDockOpen(false)}
-              title="收合側欄（檢視全圖）"
-              aria-label="收合側欄"
-              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold"
-            >
-              收合 »
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-pressed={showUnit3DPrototype}
+                onClick={handleToggleUnit3DPrototype}
+                title="切換靜態 3D 棋子原型顯示（領主／快速移動／騎兵／龍族與 21 種族體型縮放）"
+                className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                  showUnit3DPrototype
+                    ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/60'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                }`}
+              >
+                🧊 3D棋子
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDesktopDockOpen(false)}
+                title="收合側欄（檢視全圖）"
+                aria-label="收合側欄"
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold"
+              >
+                收合 »
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
@@ -5184,14 +5230,29 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                   📜 戰況紀錄 ({gameState.log.length})
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowStatsDrawer(false)}
-                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
-                aria-label="關閉抽屜"
-              >
-                ✕
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={showUnit3DPrototype}
+                  onClick={handleToggleUnit3DPrototype}
+                  title="切換靜態 3D 棋子原型顯示"
+                  className={`px-2 py-1 rounded-lg border text-xs font-bold transition-colors ${
+                    showUnit3DPrototype
+                      ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/60'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🧊 3D棋子
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowStatsDrawer(false)}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                  aria-label="關閉抽屜"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
