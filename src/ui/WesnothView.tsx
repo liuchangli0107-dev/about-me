@@ -15,7 +15,10 @@ import {
   type Weapon,
 } from '../core/combat';
 import {
+  MAX_FRIENDLINESS,
   RACES,
+  getFriendlinessStatusLabel,
+  getRacialFriendliness,
   getUnitMoveCost,
   getUnitTerrainDefense,
   FACTION_PRESETS,
@@ -64,6 +67,8 @@ import {
 } from '../core/save';
 import {
   DEFAULT_FACTION_MATCHUP,
+  DIPLOMATIC_GIFT_TIERS,
+  DIPLOMATIC_GIFT_TIER_IDS,
   ENVOY_DISPATCH_COST,
   FACTION_SHORT_LABELS,
   MAX_ACTIVE_ENVOYS_PER_SIDE,
@@ -74,6 +79,7 @@ import {
   REXXAR_COMPANIONS,
   WILD_FAMILY_DEFS,
   advanceUnit,
+  addCaravanTradeRouteStop,
   assignCaravanEscort,
   boardAirship,
   castAirshipEmergencyRepair,
@@ -85,6 +91,7 @@ import {
   canCompleteEnvoyMission,
   canPromoteUnit,
   canReviveRegularUnitsAtStartingCastle,
+  canSendDiplomaticGift,
   canSignNestKinPact,
   canSubjugateCreep,
   canUndo,
@@ -109,6 +116,7 @@ import {
   getBuildingUpgradeInfo,
   getCaravanRouteTargets,
   getCaravanTradeOptions,
+  getDiplomaticGiftCooldownRemaining,
   getEnvoyMercTreatyOption,
   getEnvoyTreatyOptions,
   getFactionIncome,
@@ -149,15 +157,18 @@ import {
   recallRexxarCompanions,
   recruitCaravanAtGoblinCastle,
   recruitUnit,
+  removeCaravanTradeRouteStop,
   researchRacialTech,
   reviveFallenUnit,
   reviveHero,
+  sendDiplomaticGift,
   setCaravanTradeRoute,
   signOrCancelMercTreaty,
   signOrCancelTreaty,
   signNestKinPact,
   splitRexxarCompanions,
   subjugateCreep,
+  toggleCaravanTradeRouteLoop,
   toggleFogOfWar,
   tradeWithCastle,
   undoLastAction,
@@ -166,6 +177,7 @@ import {
   upgradeBuilding,
   waitUnit,
   type AiDifficulty,
+  type DiplomaticGiftTierId,
   type DiplomaticTreatyType,
   type EnvoyMissionType,
   type HistoryState,
@@ -3237,6 +3249,44 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
     }
   };
 
+  const handleSendDiplomaticGift = (
+    target: PlayableFactionId,
+    tier: DiplomaticGiftTierId,
+  ) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const res = sendDiplomaticGift(gameState, gameState.activeFaction, target, tier);
+    if (res.ok) {
+      playSoundEffect('recruit', soundEnabled);
+      setHistory((prev) => commitState(prev, res.state));
+      const tierLabel = DIPLOMATIC_GIFT_TIERS[tier].label;
+      setSaveNotice(
+        `🎁 已派遣使者執行${tierLabel}（${res.goldSent ?? 0}G）予 ${getSideLabel(gameState, target)}（友好度 +${res.friendlinessGain ?? 0} → ${res.friendlinessAfter ?? 0}，CD ${res.cooldownTurns ?? 1} 回合）！`,
+      );
+    } else if (res.error) {
+      setSaveNotice(`⚠️ ${res.error}`);
+    }
+  };
+
+  const handleAddCaravanTradeRouteStop = (unitId: string, stopCoord: OffsetCoord) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const next = addCaravanTradeRouteStop(gameState, unitId, stopCoord);
+    setHistory((prev) => commitState(prev, next));
+    setSaveNotice(`🗺️ 已加入多點貿易站點 (${stopCoord.col},${stopCoord.row})！`);
+  };
+
+  const handleRemoveCaravanTradeRouteStop = (unitId: string, stopIndex: number) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const next = removeCaravanTradeRouteStop(gameState, unitId, stopIndex);
+    setHistory((prev) => commitState(prev, next));
+    setSaveNotice(`🗺️ 已移除多點貿易第 ${stopIndex + 1} 站！`);
+  };
+
+  const handleToggleCaravanTradeRouteLoop = (unitId: string) => {
+    if (isInteractionLocked || gameState.winner !== null) return;
+    const next = toggleCaravanTradeRouteLoop(gameState, unitId);
+    setHistory((prev) => commitState(prev, next));
+  };
+
   const handleConfirmCombat = (weapon: Weapon) => {
     if (!pendingCombat) {
       return;
@@ -5196,6 +5246,9 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
             onPromoteUnit={(unitId) => setPromotingUnitId(unitId)}
             onSetCaravanRoute={handleSetCaravanRoute}
             onClearCaravanRoute={handleClearCaravanRoute}
+            onAddCaravanRouteStop={handleAddCaravanTradeRouteStop}
+            onRemoveCaravanRouteStop={handleRemoveCaravanTradeRouteStop}
+            onToggleCaravanRouteLoop={handleToggleCaravanTradeRouteLoop}
             onAssignCaravanEscort={handleAssignCaravanEscort}
             onUnloadCaravanEscort={handleUnloadCaravanEscort}
             onBoardAirship={handleBoardAirship}
@@ -5992,6 +6045,87 @@ const WesnothView: React.FC<WesnothViewProps> = ({ isActive = true, onExitToHome
                     </button>
                   </div>
                 </div>
+
+                {/* Diplomatic Gold Gift Panel (Small / Large 2-Tier · AI or Player Target) */}
+                {(() => {
+                  const myRace = FACTION_PRESETS[gameState.factions[mySide]]?.raceId;
+                  const targetRace = FACTION_PRESETS[gameState.factions[targetSide]]?.raceId;
+                  const curFriendliness =
+                    myRace && targetRace
+                      ? getRacialFriendliness(myRace, targetRace, gameState.racialHatred)
+                      : 0;
+                  const cdRemaining = getDiplomaticGiftCooldownRemaining(
+                    gameState,
+                    mySide,
+                    targetSide,
+                  );
+                  const smallGiftCheck = canSendDiplomaticGift(
+                    gameState,
+                    mySide,
+                    targetSide,
+                    'small',
+                  );
+                  return (
+                    <div className="p-4 rounded-xl bg-slate-950/75 border border-emerald-500/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-extrabold text-emerald-200">
+                          🎁 派遣使者外交金援（對 {getSideLabel(gameState, targetSide)} · 小額／大額兩檔）
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                            cdRemaining > 0
+                              ? 'bg-slate-800 text-amber-300 border-amber-500/40'
+                              : 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40'
+                          }`}
+                        >
+                          {cdRemaining > 0 ? `⏳ 冷卻中（剩 ${cdRemaining} 回合）` : '✅ 金援就緒'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                        <span>
+                          當前雙方友好度：
+                          <strong className="text-sky-200 font-mono">
+                            {curFriendliness > 0 ? `+${curFriendliness}` : curFriendliness}
+                          </strong>
+                          （{getFriendlinessStatusLabel(curFriendliness)} · 上限 +{MAX_FRIENDLINESS}）
+                        </span>
+                        <span className="text-slate-400">目標勢力（AI 或玩家）同步獲得等額金幣</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {DIPLOMATIC_GIFT_TIER_IDS.map((tierId) => {
+                          const tier = DIPLOMATIC_GIFT_TIERS[tierId];
+                          const check = canSendDiplomaticGift(gameState, mySide, targetSide, tierId);
+                          const disabled = isInteractionLocked || !check.ok;
+                          return (
+                            <button
+                              key={tierId}
+                              type="button"
+                              disabled={disabled}
+                              title={
+                                check.ok
+                                  ? `${tier.label}：扣除 ${tier.goldCost}G，雙方友好度 +${tier.friendlinessGain}，冷卻 ${tier.cooldownTurns} 回合`
+                                  : check.reason
+                              }
+                              onClick={() => handleSendDiplomaticGift(targetSide, tierId)}
+                              className={`px-3 py-2 rounded-xl text-xs font-extrabold disabled:bg-slate-800 disabled:text-slate-500 text-white border disabled:border-slate-700 transition-colors ${
+                                tierId === 'large'
+                                  ? 'bg-amber-600 hover:bg-amber-500 border-amber-400/50'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/40'
+                              }`}
+                            >
+                              {tierId === 'large' ? '💎' : '💰'} {tier.label} {tier.goldCost}G（+{tier.friendlinessGain} 友好 · CD {tier.cooldownTurns}）
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {!smallGiftCheck.ok && smallGiftCheck.reason && (
+                        <div className="text-[11px] text-amber-300/90">
+                          ⚠️ {smallGiftCheck.reason}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

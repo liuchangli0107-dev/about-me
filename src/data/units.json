@@ -734,6 +734,24 @@
     ],
     "resistances": { "blade": 15, "pierce": 5, "impact": 15, "fire": 15 }
   },
+  "armored-apc": {
+    "typeId": "armored-apc",
+    "name": "裝甲運兵車",
+    "race": "dwarf",
+    "unique": true,
+    "transportCapacity": 3,
+    "specialSummary": "矮人／土靈／侏儒通用重裝地面運兵車（MP 7 比照騎兵 · 載員上限 3）：受一般地面地形影響；可裝載最多 3 名友軍（含英雄），遭擊毀時載員迫離至原格或半徑 2 內陸地空位並扣 15% 最大 HP（保底 1 HP、已行動）",
+    "level": 1,
+    "cost": 24,
+    "alignment": "lawful",
+    "maxHp": 52,
+    "maxMoves": 7,
+    "weapons": [
+      { "id": "apc-ram", "name": "重裝衝角", "damage": 7, "strikes": 2, "range": "melee", "type": "impact" },
+      { "id": "apc-repeater", "name": "車載連發火槍", "damage": 6, "strikes": 3, "range": "ranged", "type": "pierce" }
+    ],
+    "resistances": { "blade": 25, "pierce": 25, "impact": 15, "fire": 10 }
+  },
   "kodo-caravan": {
     "typeId": "kodo-caravan",
     "name": "科多獸商隊",

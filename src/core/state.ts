@@ -38,6 +38,7 @@ import {
 import {
   CAMPS,
   FACTION_PRESETS,
+  MAX_FRIENDLINESS,
   RACES,
   adjustRacialFriendliness,
   getFactionHeroIds,
@@ -193,6 +194,14 @@ export interface CaravanTradeRoute {
   readonly heading: 'to' | 'from';
 }
 
+export interface MultiStopTradeRoute {
+  readonly stops: readonly OffsetCoord[];
+  readonly currentIndex: number;
+  readonly loop: boolean;
+  readonly paused?: boolean;
+  readonly pauseReason?: string;
+}
+
 export interface CaravanRouteTarget {
   readonly castleCoord: OffsetCoord;
   readonly owner: PlayableFactionId | null;
@@ -244,6 +253,8 @@ export interface GameUnit extends CombatUnit {
   readonly caravanOrigin?: OffsetCoord;
   readonly caravanTradesCompleted?: number;
   readonly caravanRoute?: CaravanTradeRoute;
+  /** 多點貿易路線（站點陣列、目前索引、是否循環、異常暫停狀態；舊存檔無此欄不報錯） */
+  readonly tradeRoute?: MultiStopTradeRoute;
   /** 商隊隨扈單位快照（上限 3 名，指派後釋放人口，戰鬥時參戰、商隊陣亡時優先疏散至鄰近空地） */
   readonly escorts?: readonly GameUnit[];
   /** 商隊貿易運量倍率（預設 1.0；人類馬車 0.7、貿易飛艇 1.25） */
@@ -567,6 +578,56 @@ export const PRISONER_CAPTURE_CHANCE_NORMAL = 0.25;
 export const NON_AGGRESSION_MIN_FRIENDLINESS = 50;
 export const MUTUAL_DEFENSE_MIN_FRIENDLINESS = 100;
 export const MUTUAL_DEFENSE_RETALIATION_PENALTY = -60;
+export type DiplomaticGiftTierId = 'small' | 'large';
+
+export interface DiplomaticGiftTierDef {
+  readonly id: DiplomaticGiftTierId;
+  readonly label: string;
+  readonly goldCost: number;
+  readonly friendlinessGain: number;
+  readonly cooldownTurns: number;
+}
+
+export const DIPLOMATIC_GIFT_TIERS: Readonly<
+  Record<DiplomaticGiftTierId, DiplomaticGiftTierDef>
+> = {
+  small: {
+    id: 'small',
+    label: '小額金援',
+    goldCost: 20,
+    friendlinessGain: 10,
+    cooldownTurns: 1,
+  },
+  large: {
+    id: 'large',
+    label: '大額金援',
+    goldCost: 60,
+    friendlinessGain: 25,
+    cooldownTurns: 2,
+  },
+};
+
+export const DIPLOMATIC_GIFT_TIER_IDS: readonly DiplomaticGiftTierId[] = [
+  'small',
+  'large',
+];
+
+export const DIPLOMATIC_GIFT_MIN_AMOUNT = 20;
+export const DIPLOMATIC_GIFT_MAX_AMOUNT = 60;
+export const DIPLOMATIC_GIFT_DEFAULT_AMOUNT = 20;
+export const DIPLOMATIC_GIFT_COOLDOWN_TURNS = 2;
+
+export interface DiplomaticGiftResult {
+  readonly state: GameState;
+  readonly ok: boolean;
+  readonly tier?: DiplomaticGiftTierId;
+  readonly goldSent?: number;
+  readonly cooldownTurns?: number;
+  readonly friendlinessBefore?: number;
+  readonly friendlinessAfter?: number;
+  readonly friendlinessGain?: number;
+  readonly error?: string;
+}
 
 export interface PendingAwakening {
   readonly unitId: string;
@@ -654,6 +715,10 @@ export interface GameState {
   /** 各勢力已研發的城堡 Lv3/5/7 種族科技 ID 列表 */
   readonly researchedRacialTechs?: Readonly<Partial<Record<PlayableFactionId, readonly string[]>>>;
   readonly racialHatred?: RacialHatredMap;
+  /** 各組「派出勢力->目標勢力」外交金援冷卻到期回合（舊存檔無此欄時預設無冷卻） */
+  readonly diplomaticGiftCooldownUntil?: Readonly<Partial<Record<string, number>>>;
+  /** 每回合各組「派出勢力->目標勢力@回合」商隊貿易已獲得的友好度累計（防單回合多商隊無上限刷友好） */
+  readonly caravanTradeFriendlinessTurn?: Readonly<Partial<Record<string, number>>>;
   readonly gold: Readonly<Record<PlayableFactionId, number>>;
   readonly nextUnitSeq: number;
   readonly winner: GameWinner;
@@ -3440,6 +3505,7 @@ export const MAX_AIRSHIP_PASSENGERS = 3;
 export const AIRSHIP_CRASH_SEARCH_RADIUS = 2;
 export const AIRSHIP_HIGH_ALTITUDE_CRASH_DAMAGE_RATIO = 0.5;
 export const AIRSHIP_LOW_ALTITUDE_CRASH_DAMAGE_RATIO = 0.25;
+export const GROUND_TRANSPORT_DESTROY_DAMAGE_RATIO = 0.15;
 export const AIRSHIP_EMERGENCY_REPAIR_BASE_HEAL = 12;
 export const AIRSHIP_EMERGENCY_REPAIR_EXTRA_PER_ENGINEER = 4;
 export const AIRSHIP_EMERGENCY_REPAIR_COOLDOWN = 2;
@@ -3900,12 +3966,13 @@ export function boardAirship(
     .filter((u) => u.id !== passengerUnitId)
     .map((u) => (u.id === airshipId ? { ...u, passengers: nextPassengers } : u));
 
+  const isGroundTransport = !airship.flying && !airship.highAltitudeCapable;
   const nextState = refreshFogForState({
     ...state,
     units: nextUnits,
     log: appendLog(
       state.log,
-      `🚁 「${passenger.name}」登上「${airship.name}」（載員 ${nextPassengers.length}/${maxCap}）！`,
+      `${isGroundTransport ? '🚙' : '🚁'} 「${passenger.name}」登上「${airship.name}」（載員 ${nextPassengers.length}/${maxCap}）！`,
     ),
   });
   return { state: nextState, ok: true, unit: snapshot };
@@ -4048,10 +4115,32 @@ export interface AirshipEmpowermentSummary {
   readonly rangedPassengers: readonly GameUnit[];
 }
 
-/** 統整飛艇目前艙內載員觸發的三種賦能與冷卻狀態（工程師／炸彈兵／遠程兵種含遠程英雄可混編並發、互不覆蓋） */
+/** 統整飛艇目前艙內載員觸發的三種賦能與冷卻狀態（工程師／炸彈兵／遠程兵種含遠程英雄可混編並發、互不覆蓋；地面載具不觸發飛艇專屬賦能） */
 export function getAirshipEmpowerments(
-  unit: Pick<GameUnit, 'passengers' | 'airshipSkillCooldowns'>,
+  unit: Pick<
+    GameUnit,
+    'passengers' | 'airshipSkillCooldowns' | 'flying' | 'highAltitudeCapable' | 'transportCapacity'
+  >,
 ): AirshipEmpowermentSummary {
+  const isGroundOnlyTransport =
+    (unit.transportCapacity ?? 0) > 0 && !unit.flying && !unit.highAltitudeCapable;
+  if (isGroundOnlyTransport) {
+    return {
+      engineerCount: 0,
+      sapperCount: 0,
+      rangedCount: 0,
+      rangedRegularCount: 0,
+      rangedHeroCount: 0,
+      hasEmergencyRepair: false,
+      emergencyRepairHealAmount: 0,
+      emergencyRepairCooldown: 0,
+      hasHighAltitudeBombard: false,
+      highAltitudeBombardDamage: 0,
+      highAltitudeBombardCooldown: 0,
+      hasAerialCombat: false,
+      rangedPassengers: [],
+    };
+  }
   const passengers = (unit.passengers ?? []).slice(0, MAX_AIRSHIP_PASSENGERS);
   const engineers = passengers.filter((p) => p.hp > 0 && isAirshipEngineerPassenger(p));
   const sappers = passengers.filter((p) => p.hp > 0 && isAirshipSapperPassenger(p));
@@ -7037,7 +7126,10 @@ export function transformUnitToTemplate(
       ? { caravanTradeMultiplier: targetTpl.caravanTradeMultiplier }
       : {}),
     ...(targetTpl.highAltitudeCapable
-      ? { highAltitudeCapable: true, isLowAltitude: false }
+      ? { highAltitudeCapable: true, isLowAltitude: false, altitude: 'high' as const }
+      : {}),
+    ...(typeof targetTpl.transportCapacity === 'number'
+      ? { transportCapacity: targetTpl.transportCapacity }
       : {}),
     level: promotedLevel,
     alignment: unit.alignment,
@@ -8730,6 +8822,8 @@ export const CARAVAN_TRADE_BASE_GOLD = 10;
 export const CARAVAN_TRADE_CROSS_FACTION_BONUS = 4;
 export const CARAVAN_TRADE_PARTNER_GOLD = 6;
 export const CARAVAN_TRADE_FRIENDLINESS_GAIN = 15;
+/** 每目標勢力每回合透過商隊貿易可獲得的友好度上限（防同回合多商隊無限刷友好） */
+export const CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN = 30;
 export const CARAVAN_TRADE_XP_GAIN = 6;
 export const CARAVAN_MIN_ROUTE_DISTANCE = 3;
 export const CARAVAN_MEDIATION_COST = 12;
@@ -9211,13 +9305,15 @@ export function resolveAirshipCrashLanding(
     return { landedUnits: [], lostFallen: [], lostHeroes: [], logs: [] };
   }
 
+  const isFlyingTransport = Boolean(airship.flying || airship.highAltitudeCapable);
   const altitude = getAirshipAltitude(airship);
-  const damageRatio =
-    altitude === 'high'
+  const damageRatio = !isFlyingTransport
+    ? GROUND_TRANSPORT_DESTROY_DAMAGE_RATIO
+    : altitude === 'high'
       ? AIRSHIP_HIGH_ALTITUDE_CRASH_DAMAGE_RATIO
       : AIRSHIP_LOW_ALTITUDE_CRASH_DAMAGE_RATIO;
   const altLabel = altitude === 'high' ? '高空' : '低空';
-  const pctLabel = altitude === 'high' ? '50%' : '25%';
+  const pctLabel = !isFlyingTransport ? '15%' : altitude === 'high' ? '50%' : '25%';
 
   const occupied = new Set(
     existingUnits.filter((u) => u.hp > 0).map((u) => hexKey(u.position)),
@@ -9252,25 +9348,26 @@ export function resolveAirshipCrashLanding(
         hasAttacked: true,
       });
       logs.push(
-        `🪂 飛艇「${airship.name}」於${altLabel}遭擊毀，載員「${passenger.name}」迫降至 (${dest.col},${dest.row})，承受 -${actualDamage} 迫降傷害（${pctLabel} 最大HP，剩 ${nextHp}/${passenger.maxHp} HP，本回合已行動）！`,
+        isFlyingTransport
+          ? `🪂 飛艇「${airship.name}」於${altLabel}遭擊毀，載員「${passenger.name}」迫降至 (${dest.col},${dest.row})，承受 -${actualDamage} 迫降傷害（${pctLabel} 最大HP，剩 ${nextHp}/${passenger.maxHp} HP，本回合已行動）！`
+          : `🚙 裝甲載具「${airship.name}」遭擊毀，載員「${passenger.name}」緊急迫離至 (${dest.col},${dest.row})，承受 -${actualDamage} 迫離傷害（${pctLabel} 最大HP，剩 ${nextHp}/${passenger.maxHp} HP，本回合已行動）！`,
       );
     } else {
-      lostFallen.push(
-        buildFallenUnitRecord(
-          passenger,
-          turn,
-          `${killerName}（飛艇墜毀無合法落點）`,
-        ),
-      );
+      const deathCause = isFlyingTransport
+        ? `${killerName}（飛艇墜毀無合法落點）`
+        : `${killerName}（裝甲載具遭毀無合法落點）`;
+      lostFallen.push(buildFallenUnitRecord(passenger, turn, deathCause));
       if (passenger.isHero && passenger.faction !== 'creep') {
         lostHeroes.push({
           unit: { ...passenger, hp: 0, poisoned: false, slowed: false },
           turnFallen: turn,
-          killerName: `${killerName}（飛艇墜毀無合法落點）`,
+          killerName: deathCause,
         });
       }
       logs.push(
-        `💥 飛艇「${airship.name}」遭擊毀且半徑 ${AIRSHIP_CRASH_SEARCH_RADIUS} 內無合法陸地落點，載員「${passenger.name}」墜毀陣亡！`,
+        isFlyingTransport
+          ? `💥 飛艇「${airship.name}」遭擊毀且半徑 ${AIRSHIP_CRASH_SEARCH_RADIUS} 內無合法陸地落點，載員「${passenger.name}」墜毀陣亡！`
+          : `💥 裝甲載具「${airship.name}」遭擊毀且半徑 ${AIRSHIP_CRASH_SEARCH_RADIUS} 內無合法陸地落點，載員「${passenger.name}」隨車陣亡！`,
       );
     }
   }
@@ -9627,7 +9724,10 @@ export function tradeWithCastle(
   let nextRacialHatred = state.racialHatred;
   let nextMercHatred = state.mercHatred;
   let nextKinAffinity = state.kinAffinity;
+  let nextCaravanTradeFriendlinessTurn = state.caravanTradeFriendlinessTurn;
   let nextFriendliness: number | undefined;
+  let actualFriendlinessGain = option.friendlinessGain;
+  let friendlinessCappedThisTurn = false;
   const isNeutralMercCampTarget =
     option.targetKind === 'merc-camp' && option.targetCastleOwner === null;
   const isWildNestTarget = option.targetKind === 'wild-nest' && Boolean(option.targetNestId);
@@ -9650,15 +9750,37 @@ export function tradeWithCastle(
     nextMercHatred = { ...(state.mercHatred ?? {}), [faction]: updatedHatred };
     nextFriendliness = 100 - updatedHatred;
   } else if (option.targetRace && option.friendlinessGain > 0) {
-    const adjusted = adjustRacialFriendliness(
-      state.racialHatred,
-      actorRace,
-      option.targetRace,
-      option.friendlinessGain,
-      true,
+    const targetOwnerKey = option.targetCastleOwner ?? option.targetRace;
+    const capKey = `${faction}->${targetOwnerKey}@${state.turn}`;
+    const alreadyGainedThisTurn = state.caravanTradeFriendlinessTurn?.[capKey] ?? 0;
+    const remainingCap = Math.max(
+      0,
+      CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN - alreadyGainedThisTurn,
     );
-    nextRacialHatred = adjusted.map;
-    nextFriendliness = adjusted.nextValue;
+    const appliedGain = Math.min(option.friendlinessGain, remainingCap);
+    actualFriendlinessGain = appliedGain;
+    if (appliedGain > 0) {
+      const adjusted = adjustRacialFriendliness(
+        state.racialHatred,
+        actorRace,
+        option.targetRace,
+        appliedGain,
+        true,
+      );
+      nextRacialHatred = adjusted.map;
+      nextFriendliness = adjusted.nextValue;
+      nextCaravanTradeFriendlinessTurn = {
+        ...(state.caravanTradeFriendlinessTurn ?? {}),
+        [capKey]: alreadyGainedThisTurn + appliedGain,
+      };
+    } else {
+      friendlinessCappedThisTurn = true;
+      nextFriendliness = getRacialFriendliness(
+        actorRace,
+        option.targetRace,
+        state.racialHatred,
+      );
+    }
   }
 
   let nextRoute = unit.caravanRoute;
@@ -9680,11 +9802,46 @@ export function tradeWithCastle(
     }
   }
 
+  let nextMultiRoute = unit.tradeRoute;
+  if (nextMultiRoute && nextMultiRoute.stops.length >= 2) {
+    const currentStop =
+      nextMultiRoute.stops[
+        Math.max(0, Math.min(nextMultiRoute.currentIndex, nextMultiRoute.stops.length - 1))
+      ];
+    const stopAnchorKey = hexKey(getCastleClusterAnchor(state.map, currentStop));
+    const tradedAnchorKey = hexKey(
+      getCastleClusterAnchor(state.map, option.targetCastleCoord),
+    );
+    if (stopAnchorKey === tradedAnchorKey) {
+      const nextIdx = nextMultiRoute.currentIndex + 1;
+      if (nextIdx < nextMultiRoute.stops.length) {
+        nextMultiRoute = {
+          ...nextMultiRoute,
+          currentIndex: nextIdx,
+          paused: false,
+        };
+      } else if (nextMultiRoute.loop) {
+        nextMultiRoute = {
+          ...nextMultiRoute,
+          currentIndex: 0,
+          paused: false,
+        };
+      } else {
+        nextMultiRoute = {
+          ...nextMultiRoute,
+          paused: true,
+          pauseReason: '已完成單程多點貿易路線',
+        };
+      }
+    }
+  }
+
   const updatedBase: GameUnit = {
     ...unit,
     caravanOrigin: option.targetCastleCoord,
     caravanTradesCompleted: (unit.caravanTradesCompleted ?? 0) + 1,
     ...(nextRoute ? { caravanRoute: nextRoute } : {}),
+    ...(nextMultiRoute ? { tradeRoute: nextMultiRoute } : {}),
     movesLeft: 0,
     hasMoved: true,
     hasAttacked: true,
@@ -9703,7 +9860,9 @@ export function tradeWithCastle(
     : isNeutralMercCampTarget
       ? `，中立傭兵營地貿易完成（傭兵友好度 +${MERC_CAMP_TRADE_HATRED_REDUCTION}，目前 +${nextFriendliness ?? getMercFriendliness({ mercHatred: nextMercHatred }, faction)}）`
       : option.targetCastleOwner && option.targetRace && nextFriendliness !== undefined
-        ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${option.friendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方分紅 +${option.partnerGoldEarned}G`
+        ? friendlinessCappedThisTurn
+          ? `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}本回合貿易友好度增量已達上限（${CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN}，目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方分紅 +${option.partnerGoldEarned}G`
+          : `，${RACES[actorRace].name}↔${RACES[option.targetRace].name}友好度 +${actualFriendlinessGain}（目前 ${nextFriendliness >= 0 ? `+${nextFriendliness}` : nextFriendliness}・${getFriendlinessStatusLabel(nextFriendliness)}），對方分紅 +${option.partnerGoldEarned}G`
         : option.targetKind === 'merc-camp'
           ? '（己方傭兵營地商路往返）'
           : '（己方主城間商路往返）';
@@ -9724,12 +9883,15 @@ export function tradeWithCastle(
       ...(nextRacialHatred ? { racialHatred: nextRacialHatred } : {}),
       ...(nextMercHatred ? { mercHatred: nextMercHatred } : {}),
       ...(nextKinAffinity ? { kinAffinity: nextKinAffinity } : {}),
+      ...(nextCaravanTradeFriendlinessTurn
+        ? { caravanTradeFriendlinessTurn: nextCaravanTradeFriendlinessTurn }
+        : {}),
       log: appendLog(state.log, ...newLogs),
     },
     traded: true,
     goldEarned: option.goldEarned,
     partnerGoldEarned: option.partnerGoldEarned,
-    friendlinessGain: option.friendlinessGain,
+    friendlinessGain: actualFriendlinessGain,
     xpGained: CARAVAN_TRADE_XP_GAIN,
     leveledUp: xpRes.leveledUp,
     nextFriendliness,
@@ -9800,7 +9962,8 @@ export function getCaravanRouteTargets(
 }
 
 /**
- * 推進單一科多獸商隊沿其自動交易路線移動並在抵達目標主城時自動交易。
+ * 推進單一商隊沿其多點貿易路線（tradeRoute）或傳統往返路線（caravanRoute）移動並在抵達站點時自動交易；
+ * 若多點路線的目標站點轉為敵對（友好度 < 0）或無法通行，則安全暫停並寫入提示戰報。
  */
 export function advanceCaravanAlongRoute(
   state: GameState,
@@ -9812,11 +9975,114 @@ export function advanceCaravanAlongRoute(
   if (
     !unit ||
     !unit.isCaravan ||
-    !unit.caravanRoute ||
     unit.hp <= 0 ||
     unit.faction !== current.activeFaction ||
     unit.hasAttacked
   ) {
+    return current;
+  }
+
+  // 優先處理多點貿易路線（tradeRoute）
+  if (unit.tradeRoute) {
+    const route = unit.tradeRoute;
+    if (route.paused || route.stops.length < 2) {
+      return current;
+    }
+    const idx = Math.max(0, Math.min(route.currentIndex, route.stops.length - 1));
+    const targetCoord = route.stops[idx];
+    const targetAnchor = getCastleClusterAnchor(current.map, targetCoord);
+    const targetAnchorKey = hexKey(targetAnchor);
+
+    const pauseRoute = (st: GameState, reason: string, logMsg: string): GameState => ({
+      ...st,
+      units: st.units.map((u) =>
+        u.id === unitId && u.tradeRoute
+          ? {
+              ...u,
+              tradeRoute: {
+                ...u.tradeRoute,
+                paused: true,
+                pauseReason: reason,
+              },
+            }
+          : u,
+      ),
+      log: appendLog(st.log, logMsg),
+    });
+
+    // 檢查目標站點是否轉為敵對（友好度 < 0）
+    const targetOwner = current.castleOwners[targetAnchorKey] ?? null;
+    if (targetOwner && targetOwner !== unit.faction) {
+      const ownRace = FACTION_PRESETS[current.factions[unit.faction]]?.raceId;
+      const targetRace = FACTION_PRESETS[current.factions[targetOwner]]?.raceId;
+      if (ownRace && targetRace) {
+        const rel = getRacialFriendliness(ownRace, targetRace, current.racialHatred);
+        if (rel < 0) {
+          return pauseRoute(
+            current,
+            `站點 (${targetAnchor.col},${targetAnchor.row}) 已轉為敵對（友好度 ${rel}）`,
+            `⚠️ ${unit.name} 的多點貿易路線因站點 (${targetAnchor.col},${targetAnchor.row}) 轉為敵對（友好度 ${rel}）而安全暫停！`,
+          );
+        }
+      }
+    }
+
+    const tryTradeAtMultiStop = (st: GameState): { state: GameState; traded: boolean } => {
+      const u = st.units.find((x) => x.id === unitId);
+      if (!u || !u.isCaravan || u.hasAttacked) return { state: st, traded: false };
+      const opt = getCaravanTradeOptions(st, u).find(
+        (o) =>
+          o.canTrade &&
+          hexKey(getCastleClusterAnchor(st.map, o.targetCastleCoord)) === targetAnchorKey,
+      );
+      if (!opt) return { state: st, traded: false };
+      const res = tradeWithCastle(st, unitId, opt.targetCastleCoord);
+      return { state: res.state, traded: res.traded };
+    };
+
+    const immediate = tryTradeAtMultiStop(current);
+    if (immediate.traded) {
+      return immediate.state;
+    }
+
+    if (unit.movesLeft <= 0) {
+      return current;
+    }
+
+    const reach = computeReachableForUnit(current, unit);
+    const curDist = hexDistance(unit.position, targetAnchor);
+    let bestHex: OffsetCoord | null = null;
+    let bestDist = curDist;
+
+    for (const node of reach.reachable.values()) {
+      if (hexEquals(node.coord, unit.position)) continue;
+      const d = hexDistance(node.coord, targetAnchor);
+      if (d < bestDist) {
+        bestDist = d;
+        bestHex = node.coord;
+      }
+    }
+
+    if (!bestHex) {
+      return pauseRoute(
+        current,
+        `站點 (${targetAnchor.col},${targetAnchor.row}) 無法通行`,
+        `⚠️ ${unit.name} 的多點貿易路線因站點 (${targetAnchor.col},${targetAnchor.row}) 無法通行而安全暫停！`,
+      );
+    }
+
+    const moved = moveUnit(current, unitId, bestHex);
+    if (moved.moved) {
+      current = moved.state;
+      const afterMove = tryTradeAtMultiStop(current);
+      if (afterMove.traded) {
+        return afterMove.state;
+      }
+    }
+    return current;
+  }
+
+  if (!unit.caravanRoute) {
     return current;
   }
 
@@ -9932,17 +10198,148 @@ export function clearCaravanTradeRoute(
   unitId: string,
 ): GameState {
   const unit = state.units.find((u) => u.id === unitId);
-  if (!unit || !unit.caravanRoute) return state;
+  if (!unit || (!unit.caravanRoute && !unit.tradeRoute)) return state;
   const nextUnits = state.units.map((u) => {
     if (u.id !== unitId) return u;
     const rest = { ...u };
     delete (rest as { caravanRoute?: CaravanTradeRoute }).caravanRoute;
+    delete (rest as { tradeRoute?: MultiStopTradeRoute }).tradeRoute;
     return rest;
   });
   return {
     ...state,
     units: nextUnits,
     log: appendLog(state.log, `🛑 ${unit.name} 已取消自動交易路線。`),
+  };
+}
+
+/** 為商隊多點貿易路線（tradeRoute）依序加入一個貿易站點（自動建立起點並支援循環） */
+export function addCaravanTradeRouteStop(
+  state: GameState,
+  unitId: string,
+  stopCoord: OffsetCoord,
+  loop: boolean = true,
+): GameState {
+  if (state.winner !== null) return state;
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !unit.isCaravan || unit.hp <= 0 || unit.faction === 'creep') {
+    return state;
+  }
+  const stopAnchor = getCastleClusterAnchor(state.map, stopCoord);
+  const existing = unit.tradeRoute;
+  let nextStops: OffsetCoord[];
+  let nextIndex: number;
+  let nextLoop: boolean;
+
+  if (existing && existing.stops.length > 0) {
+    const lastStop = existing.stops[existing.stops.length - 1];
+    if (hexKey(getCastleClusterAnchor(state.map, lastStop)) === hexKey(stopAnchor)) {
+      return state;
+    }
+    nextStops = [...existing.stops, stopAnchor];
+    nextIndex = existing.currentIndex;
+    nextLoop = existing.loop;
+  } else {
+    const originAnchor = getCastleClusterAnchor(
+      state.map,
+      unit.caravanOrigin ?? unit.position,
+    );
+    if (hexKey(originAnchor) === hexKey(stopAnchor)) {
+      return state;
+    }
+    nextStops = [originAnchor, stopAnchor];
+    nextIndex = 1;
+    nextLoop = loop;
+  }
+
+  const nextRoute: MultiStopTradeRoute = {
+    stops: nextStops,
+    currentIndex: Math.max(0, Math.min(nextIndex, nextStops.length - 1)),
+    loop: nextLoop,
+    paused: false,
+  };
+
+  const nextUnits = state.units.map((u) => {
+    if (u.id !== unitId) return u;
+    const rest = { ...u, tradeRoute: nextRoute };
+    delete (rest as { caravanRoute?: CaravanTradeRoute }).caravanRoute;
+    return rest;
+  });
+
+  return {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🗺️ ${unit.name} 加入多點貿易站點 (${stopAnchor.col},${stopAnchor.row})（共 ${nextStops.length} 站・${nextLoop ? '循環' : '單程'}）！`,
+    ),
+  };
+}
+
+/** 自商隊多點貿易路線移除指定索引站點（不足 2 站時自動清除路線） */
+export function removeCaravanTradeRouteStop(
+  state: GameState,
+  unitId: string,
+  stopIndex: number,
+): GameState {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !unit.tradeRoute) return state;
+  if (stopIndex < 0 || stopIndex >= unit.tradeRoute.stops.length) return state;
+  const remaining = unit.tradeRoute.stops.filter((_, idx) => idx !== stopIndex);
+  if (remaining.length < 2) {
+    return clearCaravanTradeRoute(state, unitId);
+  }
+  const nextIndex = Math.max(0, Math.min(unit.tradeRoute.currentIndex, remaining.length - 1));
+  const nextUnits = state.units.map((u) =>
+    u.id === unitId && u.tradeRoute
+      ? {
+          ...u,
+          tradeRoute: {
+            ...u.tradeRoute,
+            stops: remaining,
+            currentIndex: nextIndex,
+            paused: false,
+          },
+        }
+      : u,
+  );
+  return {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🗺️ ${unit.name} 已移除多點貿易第 ${stopIndex + 1} 站（剩餘 ${remaining.length} 站）。`,
+    ),
+  };
+}
+
+/** 切換商隊多點貿易路線是否循環（loop）並解除暫停狀態 */
+export function toggleCaravanTradeRouteLoop(
+  state: GameState,
+  unitId: string,
+): GameState {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit || !unit.tradeRoute) return state;
+  const nextLoop = !unit.tradeRoute.loop;
+  const nextUnits = state.units.map((u) =>
+    u.id === unitId && u.tradeRoute
+      ? {
+          ...u,
+          tradeRoute: {
+            ...u.tradeRoute,
+            loop: nextLoop,
+            paused: false,
+          },
+        }
+      : u,
+  );
+  return {
+    ...state,
+    units: nextUnits,
+    log: appendLog(
+      state.log,
+      `🔁 ${unit.name} 多點貿易路線已切換為「${nextLoop ? '循環模式' : '單程模式'}」。`,
+    ),
   };
 }
 
@@ -12488,7 +12885,13 @@ export function endTurn(state: GameState): GameState {
   // 自動推進已設定交易路線的科多獸商隊
   if (nextState.winner === null) {
     const routedCaravanIds = nextState.units
-      .filter((u) => u.faction === nextFaction && u.hp > 0 && u.isCaravan && u.caravanRoute)
+      .filter(
+        (u) =>
+          u.faction === nextFaction &&
+          u.hp > 0 &&
+          u.isCaravan &&
+          (u.caravanRoute || (u.tradeRoute && !u.tradeRoute.paused)),
+      )
       .map((u) => u.id);
     for (const cid of routedCaravanIds) {
       nextState = advanceCaravanAlongRoute(nextState, cid);
@@ -14570,6 +14973,188 @@ export function isEnvoyAdjacentToFactionCastle(
 /**
  * 檢查場上潛行使者是否已抵達目標勢力主堡（或任一附屬城堡格）相鄰 1 格內，可執行外交任務。
  */
+export function getDiplomaticGiftCooldownKey(
+  fromSide: PlayableFactionId,
+  targetSide: PlayableFactionId,
+): string {
+  return `${fromSide}->${targetSide}`;
+}
+
+/** 查詢某勢力對目標勢力的外交金援剩餘冷卻回合數（0 表示可立即金援；舊存檔無欄位預設 0） */
+export function getDiplomaticGiftCooldownRemaining(
+  state: Pick<GameState, 'turn' | 'diplomaticGiftCooldownUntil'>,
+  fromSide: PlayableFactionId,
+  targetSide: PlayableFactionId,
+): number {
+  const untilTurn =
+    state.diplomaticGiftCooldownUntil?.[
+      getDiplomaticGiftCooldownKey(fromSide, targetSide)
+    ];
+  if (typeof untilTurn !== 'number' || !Number.isFinite(untilTurn)) {
+    return 0;
+  }
+  return Math.max(0, untilTurn - state.turn);
+}
+
+/** 解析金援檔次（支援 'small' / 'large' 或金額 20 / 60） */
+export function resolveDiplomaticGiftTier(
+  tierOrAmount: DiplomaticGiftTierId | number = 'small',
+): DiplomaticGiftTierDef | null {
+  if (tierOrAmount === 'small' || tierOrAmount === 20) {
+    return DIPLOMATIC_GIFT_TIERS.small;
+  }
+  if (tierOrAmount === 'large' || tierOrAmount === 60) {
+    return DIPLOMATIC_GIFT_TIERS.large;
+  }
+  return null;
+}
+
+/** 檢核是否可派遣使者金援指定勢力（小額 20G→+10/CD1 或大額 60G→+25/CD2；支援 AI 與玩家） */
+export function canSendDiplomaticGift(
+  state: GameState,
+  fromSide: PlayableFactionId,
+  targetSide: PlayableFactionId,
+  tierOrAmount: DiplomaticGiftTierId | number = 'small',
+): { readonly ok: boolean; readonly reason?: string } {
+  if (state.winner !== null) {
+    return { ok: false, reason: '對戰已結束' };
+  }
+  if (fromSide !== state.activeFaction) {
+    return { ok: false, reason: '僅可於己方回合派遣使者進行外交金援' };
+  }
+  const activeSides = getActiveSides(state);
+  if (
+    targetSide === fromSide ||
+    !activeSides.includes(targetSide) ||
+    !state.units.some((u) => u.faction === targetSide && u.hp > 0)
+  ) {
+    return { ok: false, reason: '目標勢力無效或已被淘汰' };
+  }
+  const tier = resolveDiplomaticGiftTier(tierOrAmount);
+  if (!tier) {
+    return {
+      ok: false,
+      reason: '僅支援小額（20G）或大額（60G）兩檔外交金援',
+    };
+  }
+  const currentGold = state.gold[fromSide] ?? 0;
+  if (currentGold < tier.goldCost) {
+    return {
+      ok: false,
+      reason: `金幣不足（需要 ${tier.goldCost}G，目前 ${currentGold}G）`,
+    };
+  }
+  const cdRemaining = getDiplomaticGiftCooldownRemaining(state, fromSide, targetSide);
+  if (cdRemaining > 0) {
+    return {
+      ok: false,
+      reason: `對 ${getSideLabel(state, targetSide)} 的外交金援冷卻中（剩餘 ${cdRemaining} 回合）`,
+    };
+  }
+  const fromRace = FACTION_PRESETS[state.factions[fromSide]]?.raceId;
+  const targetRace = FACTION_PRESETS[state.factions[targetSide]]?.raceId;
+  if (!fromRace || !targetRace) {
+    return { ok: false, reason: '找不到有效的勢力種族設定' };
+  }
+  const currentFriendliness = getRacialFriendliness(
+    fromRace,
+    targetRace,
+    state.racialHatred,
+  );
+  if (currentFriendliness >= MAX_FRIENDLINESS) {
+    return {
+      ok: false,
+      reason: `雙方友好度已達上限 (+${MAX_FRIENDLINESS})，無需再金援`,
+    };
+  }
+  if (isIrreconcilableFeud(currentFriendliness)) {
+    return {
+      ok: false,
+      reason: '雙方為不可調和世仇 (-100)，無法透過金援改善關係',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * 派遣使者以金幣金援目標勢力（支援 AI 與玩家）：
+ * - 小額（'small'）：20G → 雙方友好度 +10，冷卻 1 回合（CD 1）；
+ * - 大額（'large'）：60G → 雙方友好度 +25，冷卻 2 回合（CD 2）；
+ * - 扣除己方金幣、增加目標勢力金幣並寫入戰報。
+ */
+export function sendDiplomaticGift(
+  state: GameState,
+  fromSide: PlayableFactionId,
+  targetSide: PlayableFactionId,
+  tierOrAmount: DiplomaticGiftTierId | number = 'small',
+): DiplomaticGiftResult {
+  const check = canSendDiplomaticGift(state, fromSide, targetSide, tierOrAmount);
+  const tier = resolveDiplomaticGiftTier(tierOrAmount);
+  if (!check.ok || !tier) {
+    return { state, ok: false, error: check.reason ?? '金援參數無效' };
+  }
+
+  const fromRace = FACTION_PRESETS[state.factions[fromSide]]!.raceId;
+  const targetRace = FACTION_PRESETS[state.factions[targetSide]]!.raceId;
+  const friendlinessBefore = getRacialFriendliness(
+    fromRace,
+    targetRace,
+    state.racialHatred,
+  );
+  const adjusted = adjustRacialFriendliness(
+    state.racialHatred,
+    fromRace,
+    targetRace,
+    tier.friendlinessGain,
+    true,
+  );
+  if (adjusted.blockedByFeud) {
+    return {
+      state,
+      ok: false,
+      error: '雙方為不可調和世仇 (-100)，無法透過金援改善關係',
+    };
+  }
+
+  const friendlinessAfter = adjusted.nextValue;
+  const actualGain = Math.max(0, friendlinessAfter - friendlinessBefore);
+  const nextGold: Record<PlayableFactionId, number> = {
+    ...state.gold,
+    [fromSide]: (state.gold[fromSide] ?? 0) - tier.goldCost,
+    [targetSide]: (state.gold[targetSide] ?? 0) + tier.goldCost,
+  };
+  const cooldownKey = getDiplomaticGiftCooldownKey(fromSide, targetSide);
+  const nextCooldowns: Readonly<Partial<Record<string, number>>> = {
+    ...(state.diplomaticGiftCooldownUntil ?? {}),
+    [cooldownKey]: state.turn + tier.cooldownTurns,
+  };
+
+  const fromLabel = getSideLabel(state, fromSide);
+  const targetLabel = getSideLabel(state, targetSide);
+  const beforeStr = friendlinessBefore > 0 ? `+${friendlinessBefore}` : `${friendlinessBefore}`;
+  const afterStr = friendlinessAfter > 0 ? `+${friendlinessAfter}` : `${friendlinessAfter}`;
+  const logEntry = `🎁 【使者${tier.label}】${fromLabel} 派遣外交使者金援 ${targetLabel} ${tier.goldCost}G，雙方友好度 ${beforeStr} → ${afterStr}（+${actualGain}，CD ${tier.cooldownTurns} 回合）！`;
+
+  const nextState: GameState = {
+    ...state,
+    gold: nextGold,
+    racialHatred: adjusted.map,
+    diplomaticGiftCooldownUntil: nextCooldowns,
+    log: appendLog(state.log, logEntry),
+  };
+
+  return {
+    state: nextState,
+    ok: true,
+    tier: tier.id,
+    goldSent: tier.goldCost,
+    cooldownTurns: tier.cooldownTurns,
+    friendlinessBefore,
+    friendlinessAfter,
+    friendlinessGain: actualGain,
+  };
+}
+
 export function canCompleteEnvoyMission(
   state: GameState,
   envoy: GameUnit,

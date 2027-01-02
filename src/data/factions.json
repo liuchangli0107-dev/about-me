@@ -298,8 +298,8 @@
       "camp": "alliance",
       "raceId": "dwarf",
       "alignment": "lawful",
-      "description": "聯盟重裝山地壁壘，守序白天 +25%，丘陵 70% 閃避，結合聖騎士、火槍獵人與蠻錘薩滿。",
-      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage"],
+      "description": "聯盟重裝山地壁壘，守序白天 +25%，丘陵 70% 閃避，結合聖騎士、火槍獵人、蠻錘薩滿與地面裝甲運兵車。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "armored-apc"],
       "starterIds": ["warrior", "hunter", "paladin"],
       "heroId": "hero-dwarf",
       "heroIds": ["hero-dwarf", "hero-dwarf-moira"]
@@ -334,8 +334,8 @@
       "camp": "neutral",
       "raceId": "gnome",
       "alignment": "neutral",
-      "description": "中立秘法工程天才（Gnome），全時段穩定且與各勢力預設友好度為 0，嬌小靈活具高草地與村莊閃避，以法師、術士與盜賊控場。",
-      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock"],
+      "description": "中立秘法工程天才（Gnome），全時段穩定且與各勢力預設友好度為 0，嬌小靈活具高草地與村莊閃避，以法師、術士、盜賊與地面裝甲運兵車控場。",
+      "recruitIds": ["warrior", "hunter", "rogue", "priest", "mage", "warlock", "armored-apc"],
       "starterIds": ["warrior", "mage", "warlock"],
       "heroId": "hero-gnome",
       "heroIds": ["hero-gnome", "hero-gnome-millhouse"]
@@ -490,8 +490,8 @@
       "camp": "neutral",
       "raceId": "earthen",
       "alignment": "lawful",
-      "description": "中立泰坦造物衛士，守序白天 +25%，丘陵與城堡防禦高達 70%，以聖騎士、薩滿與重裝戰士構築防線。",
-      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage"],
+      "description": "中立泰坦造物衛士，守序白天 +25%，丘陵與城堡防禦高達 70%，以聖騎士、薩滿、重裝戰士與地面裝甲運兵車構築防線。",
+      "recruitIds": ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "armored-apc"],
       "starterIds": ["warrior", "paladin", "shaman"],
       "heroId": "hero-earthen",
       "heroIds": ["hero-earthen", "hero-earthen-brinthe"]

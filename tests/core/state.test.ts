@@ -58,7 +58,10 @@ import {
   CREEP_HERO_TEMPLATE_ID,
   DRAGON_FLIGHT_DEFS,
   CURE_ABILITY_AMOUNT,
+  CARAVAN_TRADE_FRIENDLINESS_GAIN,
+  CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN,
   DEFAULT_FACTION_MATCHUP,
+  DIPLOMATIC_GIFT_TIERS,
   ENVOY_DISPATCH_COST,
   ENVOY_TEMPLATE_ID,
   MAX_ACTIVE_ENVOYS_PER_SIDE,
@@ -185,8 +188,14 @@ import {
   castAirshipHighAltitudeBombard,
   getAirshipAltitude,
   getAirshipEmpowerments,
+  addCaravanTradeRouteStop,
+  advanceCaravanAlongRoute,
   getAirshipHighAltitudeBombardTargets,
+  getDiplomaticGiftCooldownRemaining,
   isAirshipRangedPassenger,
+  removeCaravanTradeRouteStop,
+  sendDiplomaticGift,
+  toggleCaravanTradeRouteLoop,
   unloadAirshipPassenger,
   getSidePopulationCap,
   getSidePopulationUsed,
@@ -813,7 +822,8 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
           Boolean(tpl.isCaravan) ||
           unitId === 'goblin-sapper' ||
           unitId === 'goblin-engineer' ||
-          unitId === 'goblin-zeppelin';
+          unitId === 'goblin-zeppelin' ||
+          unitId === 'armored-apc';
         if (unitId === 'ogre-raider') {
           expect(options).toEqual(['two-headed-ogre']);
         } else if (unitId === 'human-cavalry') {
@@ -831,7 +841,7 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
         }
       }
     }
-    expect(allRecruitableClasses.size).toBe(21);
+    expect(allRecruitableClasses.size).toBe(22); // +1 for dwarf/earthen/gnome armored-apc
     expect(allLv2Specs.size).toBe(30);
   });
 
@@ -8813,6 +8823,367 @@ describe('WoW 9-class roster, 18 Lv2 specializations, and healing/cleansing abil
       expect(unloaded.ok).toBe(true);
       expect(unloaded.state.units.find((u) => u.id === 'ar-ghero')?.isHero).toBe(true);
       expect(getSideHeroCounts(unloaded.state, 'player').formalRacialHeroCount).toBe(1);
+    });
+  });
+
+  describe('Diplomatic Gold Gift (小額/大額兩檔), Caravan Friendliness Cap, and Multi-Stop Trade Route', () => {
+    it('supports small (20G->+10, CD1) and large (60G->+25, CD2) gift tiers for AI and player targets with cooldown enforcement', () => {
+      const base3p = createInitialSkirmishState(
+        20270120,
+        'twin-castles',
+        { player: 'human', enemy: 'orc', side3: 'goblin' },
+        3,
+        undefined,
+        { sideControl: { player: 'manual', enemy: 'ai', side3: 'manual' } },
+      );
+      const st: GameState = {
+        ...base3p,
+        activeFaction: 'player',
+        gold: { ...base3p.gold, player: 140, enemy: 50, side3: 40 },
+      };
+
+      // 1. Small tier (20G -> +10 friendliness, CD 1) to AI target (enemy: orc)
+      const beforeEnemyF = getRacialFriendliness('human', 'orc', st.racialHatred);
+      const resSmall = sendDiplomaticGift(st, 'player', 'enemy', 'small');
+      expect(resSmall.ok).toBe(true);
+      expect(resSmall.tier).toBe('small');
+      expect(resSmall.goldSent).toBe(DIPLOMATIC_GIFT_TIERS.small.goldCost);
+      expect(resSmall.friendlinessGain).toBe(10);
+      expect(resSmall.cooldownTurns).toBe(1);
+      expect(resSmall.state.gold.player).toBe(120);
+      expect(resSmall.state.gold.enemy).toBe(70);
+      expect(getRacialFriendliness('human', 'orc', resSmall.state.racialHatred)).toBe(beforeEnemyF + 10);
+      expect(getDiplomaticGiftCooldownRemaining(resSmall.state, 'player', 'enemy')).toBe(1);
+      expect(resSmall.state.log.some((l) => l.includes('小額金援') && l.includes('20G'))).toBe(true);
+
+      // Immediately gifting same AI target again is blocked by cooldown
+      expect(sendDiplomaticGift(resSmall.state, 'player', 'enemy', 'small').ok).toBe(false);
+
+      // 2. Large tier (60G -> +25 friendliness, CD 2) to human player target (side3: goblin) on the same turn
+      const beforeSide3F = getRacialFriendliness('human', 'goblin', resSmall.state.racialHatred);
+      const resLarge = sendDiplomaticGift(resSmall.state, 'player', 'side3', 'large');
+      expect(resLarge.ok).toBe(true);
+      expect(resLarge.tier).toBe('large');
+      expect(resLarge.goldSent).toBe(60);
+      expect(resLarge.friendlinessGain).toBe(25);
+      expect(resLarge.cooldownTurns).toBe(2);
+      expect(resLarge.state.gold.player).toBe(60);
+      expect(resLarge.state.gold.side3).toBe(100);
+      expect(getRacialFriendliness('human', 'goblin', resLarge.state.racialHatred)).toBe(beforeSide3F + 25);
+      expect(getDiplomaticGiftCooldownRemaining(resLarge.state, 'player', 'side3')).toBe(2);
+      expect(resLarge.state.log.some((l) => l.includes('大額金援') && l.includes('60G'))).toBe(true);
+
+      // After +1 turn: small-tier CD on enemy expires (0), large-tier CD on side3 still has 1 turn left
+      const plus1Turn: GameState = { ...resLarge.state, turn: resLarge.state.turn + 1 };
+      expect(getDiplomaticGiftCooldownRemaining(plus1Turn, 'player', 'enemy')).toBe(0);
+      expect(getDiplomaticGiftCooldownRemaining(plus1Turn, 'player', 'side3')).toBe(1);
+      expect(sendDiplomaticGift(plus1Turn, 'player', 'side3', 'small').ok).toBe(false);
+
+      // After +2 turns: large-tier CD on side3 also expires
+      const plus2Turn: GameState = { ...resLarge.state, turn: resLarge.state.turn + 2 };
+      expect(getDiplomaticGiftCooldownRemaining(plus2Turn, 'player', 'side3')).toBe(0);
+      expect(sendDiplomaticGift(plus2Turn, 'player', 'side3', 'small').ok).toBe(true);
+    });
+
+    it('blocks diplomatic gift when gold is insufficient, friendliness is maxed (+100), or irreconcilable feud (-100)', () => {
+      const base = createInitialSkirmishState(
+        20270121,
+        'twin-castles',
+        { player: 'human', enemy: 'orc' },
+        2,
+      );
+
+      // Insufficient gold for small (20G) and large (60G)
+      const brokeSt: GameState = {
+        ...base,
+        activeFaction: 'player',
+        gold: { ...base.gold, player: 10 },
+      };
+      expect(sendDiplomaticGift(brokeSt, 'player', 'enemy', 'small').error).toContain('金幣不足');
+      expect(
+        sendDiplomaticGift({ ...brokeSt, gold: { ...base.gold, player: 40 } }, 'player', 'enemy', 'large').error,
+      ).toContain('金幣不足');
+
+      // Max friendliness (+100)
+      const maxed = adjustRacialFriendliness(base.racialHatred, 'human', 'orc', 200, true);
+      const maxSt: GameState = {
+        ...base,
+        activeFaction: 'player',
+        gold: { ...base.gold, player: 100 },
+        racialHatred: maxed.map,
+      };
+      expect(sendDiplomaticGift(maxSt, 'player', 'enemy', 'small').error).toContain('上限');
+
+      // Irreconcilable feud (-100): worgen vs undead
+      const feudBase = createInitialSkirmishState(
+        20270122,
+        'twin-castles',
+        { player: 'worgen', enemy: 'undead' },
+        2,
+      );
+      expect(
+        sendDiplomaticGift(
+          { ...feudBase, activeFaction: 'player', gold: { ...feudBase.gold, player: 100 } },
+          'player',
+          'enemy',
+          'large',
+        ).error,
+      ).toContain('不可調和世仇');
+    });
+
+    it('caps caravan trade friendliness gain per target per turn at 30 while still awarding gold and XP', () => {
+      const map = createMapFromAscii([
+        'CGGGGGGC',
+        'GGGGGGGG',
+      ]);
+      const home = { col: 0, row: 0 };
+      const partner = { col: 7, row: 0 };
+      const c1 = createGameUnit('c-1', 'kodo-caravan', 'player', { col: 6, row: 0 }, {
+        race: 'goblin',
+        caravanOrigin: home,
+      });
+      const c2 = createGameUnit('c-2', 'kodo-caravan', 'player', { col: 6, row: 1 }, {
+        race: 'goblin',
+        caravanOrigin: home,
+      });
+      const c3 = createGameUnit('c-3', 'kodo-caravan', 'player', { col: 7, row: 1 }, {
+        race: 'goblin',
+        caravanOrigin: home,
+      });
+      const base = createInitialSkirmishState(20270123, map, { player: 'goblin', enemy: 'human' }, 2);
+      const st: GameState = {
+        ...base,
+        map,
+        activeFaction: 'player',
+        castleOwners: { [hexKey(home)]: 'player', [hexKey(partner)]: 'enemy' },
+        units: [c1, c2, c3],
+      };
+
+      expect(CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN).toBe(30);
+      const fBefore = getRacialFriendliness('goblin', 'human', st.racialHatred);
+      const trade1 = tradeWithCastle(st, 'c-1', partner);
+      expect(trade1.traded).toBe(true);
+      expect(trade1.friendlinessGain).toBe(CARAVAN_TRADE_FRIENDLINESS_GAIN); // +15
+
+      const trade2 = tradeWithCastle(trade1.state, 'c-2', partner);
+      expect(trade2.traded).toBe(true);
+      expect(trade2.friendlinessGain).toBe(CARAVAN_TRADE_FRIENDLINESS_GAIN); // +15 -> total +30 (cap reached)
+      expect(getRacialFriendliness('goblin', 'human', trade2.state.racialHatred)).toBe(
+        fBefore + CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN,
+      );
+
+      // 3rd caravan trading with the SAME partner on the SAME turn: gold & XP awarded, friendliness capped at 0
+      const trade3 = tradeWithCastle(trade2.state, 'c-3', partner);
+      expect(trade3.traded).toBe(true);
+      expect(trade3.goldEarned).toBeGreaterThan(0);
+      expect(trade3.friendlinessGain).toBe(0);
+      expect(getRacialFriendliness('goblin', 'human', trade3.state.racialHatred)).toBe(
+        fBefore + CARAVAN_TRADE_FRIENDLINESS_MAX_PER_TARGET_PER_TURN,
+      );
+      expect(trade3.state.log.some((l) => l.includes('本回合貿易友好度增量已達上限（30'))).toBe(true);
+    });
+
+    it('advances multi-stop tradeRoute with loop wrapping, stop removal, and safely pauses when a stop turns hostile', () => {
+      const map = createMapFromAscii([
+        'CGGGCGGGC',
+        'GGGGGGGGG',
+      ]);
+      const stopA = { col: 0, row: 0 };
+      const stopB = { col: 4, row: 0 };
+      const stopC = { col: 8, row: 0 };
+      const caravan = createGameUnit('m-caravan', 'kodo-caravan', 'player', { col: 1, row: 0 }, {
+        race: 'goblin',
+        caravanOrigin: stopA,
+      });
+      const base = createInitialSkirmishState(
+        20270124,
+        map,
+        { player: 'goblin', enemy: 'human', side3: 'orc' },
+        3,
+      );
+      let st: GameState = {
+        ...base,
+        map,
+        activeFaction: 'player',
+        castleOwners: {
+          [hexKey(stopA)]: 'player',
+          [hexKey(stopB)]: 'enemy',
+          [hexKey(stopC)]: 'side3',
+        },
+        units: [caravan],
+      };
+
+      // Build 3-stop loop: A -> B -> C (loop: true)
+      st = addCaravanTradeRouteStop(st, 'm-caravan', stopB, true);
+      st = addCaravanTradeRouteStop(st, 'm-caravan', stopC, true);
+      let unit = st.units.find((u) => u.id === 'm-caravan')!;
+      expect(unit.tradeRoute?.stops).toEqual([stopA, stopB, stopC]);
+      expect(unit.tradeRoute?.currentIndex).toBe(1);
+      expect(unit.tradeRoute?.loop).toBe(true);
+
+      // Advance -> reaches stopB (distance 3, movesLeft 6), trades at B, advances currentIndex to 2 (stopC)
+      st = advanceCaravanAlongRoute(st, 'm-caravan');
+      unit = st.units.find((u) => u.id === 'm-caravan')!;
+      expect(unit.caravanTradesCompleted).toBe(1);
+      expect(unit.tradeRoute?.currentIndex).toBe(2);
+
+      // Refresh moves & advance -> reaches stopC, trades at C, loops currentIndex back to 0 (stopA)
+      st = {
+        ...st,
+        units: st.units.map((u) =>
+          u.id === 'm-caravan' ? { ...u, movesLeft: u.maxMoves, hasMoved: false, hasAttacked: false } : u,
+        ),
+      };
+      st = advanceCaravanAlongRoute(st, 'm-caravan');
+      unit = st.units.find((u) => u.id === 'm-caravan')!;
+      expect(unit.caravanTradesCompleted).toBe(2);
+      expect(unit.tradeRoute?.currentIndex).toBe(0);
+
+      // Toggle loop & remove stop sanity check
+      st = toggleCaravanTradeRouteLoop(st, 'm-caravan');
+      expect(st.units.find((u) => u.id === 'm-caravan')!.tradeRoute?.loop).toBe(false);
+      st = removeCaravanTradeRouteStop(st, 'm-caravan', 2);
+      expect(st.units.find((u) => u.id === 'm-caravan')!.tradeRoute?.stops).toHaveLength(2);
+
+      // Next stop (stopB, owned by enemy/human) turns hostile (-50) -> route safely pauses with warning log
+      const hostileStopSt: GameState = {
+        ...st,
+        racialHatred: { 'goblin->human': -50, 'human->goblin': -50 },
+        units: st.units.map((u) =>
+          u.id === 'm-caravan' && u.tradeRoute
+            ? {
+                ...u,
+                movesLeft: u.maxMoves,
+                hasMoved: false,
+                hasAttacked: false,
+                tradeRoute: { ...u.tradeRoute, currentIndex: 1, paused: false },
+              }
+            : u,
+        ),
+      };
+      const pausedSt = advanceCaravanAlongRoute(hostileStopSt, 'm-caravan');
+      const pausedUnit = pausedSt.units.find((u) => u.id === 'm-caravan')!;
+      expect(pausedUnit.tradeRoute?.paused).toBe(true);
+      expect(pausedUnit.tradeRoute?.pauseReason).toContain('敵對');
+      expect(pausedSt.log.some((l) => l.includes('安全暫停'))).toBe(true);
+    });
+
+    it('supports Trade Airship passenger boarding/unloading with hero count consistency and Dwarf/Earthen/Gnome Armored APC (MP 7, cap 3, 15% eject damage)', () => {
+      // 1. Trade Airship transport capacity (promoted from Lv5 kodo-caravan) + hero count consistency
+      const map = createMapFromAscii([
+        'CGGGGG',
+        'GFGGGG',
+        'GRXGGG',
+      ]);
+      const baseGob = createInitialSkirmishState(
+        20270125,
+        map,
+        { player: 'goblin', enemy: 'orc' },
+        2,
+      );
+      const lv5Kodo = createGameUnit('k-promo', 'kodo-caravan', 'player', { col: 0, row: 0 }, {
+        race: 'goblin',
+        level: 5,
+      });
+      const promoSt = advanceUnit(
+        {
+          ...baseGob,
+          map,
+          castleOwners: { '0,0': 'player' },
+          gold: createGoldMap({ player: 100, enemy: 100 }),
+          units: [lv5Kodo],
+        },
+        'k-promo',
+        'trade-airship',
+      );
+      const tradeShip = promoSt.units.find((u) => u.id === 'k-promo')!;
+      expect(tradeShip.transportCapacity).toBe(3);
+
+      const gobHero = createGameUnit('g-hero', 'hero-goblin', 'player', { col: 1, row: 0 }, { race: 'goblin' });
+      const stShip: GameState = {
+        ...promoSt,
+        activeFaction: 'player',
+        units: [tradeShip, gobHero],
+      };
+      const boardedShip = boardAirship(stShip, 'k-promo', 'g-hero');
+      expect(boardedShip.ok).toBe(true);
+      expect(boardedShip.state.units.find((u) => u.id === 'k-promo')!.passengers).toHaveLength(1);
+      expect(getSideHeroCounts(boardedShip.state, 'player').formalRacialHeroCount).toBe(1);
+      expect(canRecruitHero(boardedShip.state, 'player', 'hero-goblin').allowed).toBe(false);
+      const unloadedShip = unloadAirshipPassenger(boardedShip.state, 'k-promo', 'g-hero');
+      expect(unloadedShip.ok).toBe(true);
+      expect(unloadedShip.state.units.find((u) => u.id === 'g-hero')?.isHero).toBe(true);
+
+      // 2. Dwarf / Earthen / Gnome Ground Armored APC (MP 7, ground terrain costs, cap 3, 15% eject damage)
+      expect(FACTION_PRESETS.dwarf.recruitIds).toContain('armored-apc');
+      expect(FACTION_PRESETS.earthen.recruitIds).toContain('armored-apc');
+      expect(FACTION_PRESETS.gnome.recruitIds).toContain('armored-apc');
+      expect(FACTION_PRESETS.human.recruitIds).not.toContain('armored-apc');
+      expect(FACTION_PRESETS.orc.recruitIds).not.toContain('armored-apc');
+
+      const apcTpl = UNIT_TEMPLATES['armored-apc'];
+      expect(apcTpl.maxMoves).toBe(7);
+      expect(apcTpl.transportCapacity).toBe(3);
+      expect(apcTpl.flying).toBeUndefined();
+      // Ground terrain movement applies (forest > 1, mountain = 99)
+      expect(getUnitMoveCost(map, { col: 1, row: 1 }, apcTpl.race, undefined, apcTpl.flying)).toBeGreaterThan(1);
+      expect(getUnitMoveCost(map, { col: 2, row: 2 }, apcTpl.race, undefined, apcTpl.flying)).toBe(99);
+
+      const baseDwarf = createInitialSkirmishState(
+        20270126,
+        map,
+        { player: 'dwarf', enemy: 'orc' },
+        2,
+      );
+      const apc = createGameUnit('d-apc', 'armored-apc', 'player', { col: 3, row: 1 }, { race: 'dwarf' });
+      const d1 = createGameUnit('d-p1', 'warrior', 'player', { col: 2, row: 1 }, { race: 'dwarf', hp: 40 });
+      const d2 = createGameUnit('d-p2', 'hunter', 'player', { col: 4, row: 1 }, { race: 'dwarf', hp: 3 }); // low HP -> floor 1 HP
+      const d3 = createGameUnit('d-p3', 'hero-dwarf', 'player', { col: 3, row: 0 }, { race: 'dwarf', hp: 58 });
+      const d4 = createGameUnit('d-p4', 'mage', 'player', { col: 3, row: 2 }, { race: 'dwarf' });
+
+      let stApc: GameState = {
+        ...baseDwarf,
+        map,
+        activeFaction: 'player',
+        castleOwners: { '0,0': 'player' },
+        units: [apc, d1, d2, d3, d4],
+      };
+      stApc = boardAirship(stApc, 'd-apc', 'd-p1').state;
+      stApc = boardAirship(stApc, 'd-apc', 'd-p2').state;
+      stApc = boardAirship(stApc, 'd-apc', 'd-p3').state;
+      // 4th passenger exceeds cap 3 -> blocked
+      expect(boardAirship(stApc, 'd-apc', 'd-p4').ok).toBe(false);
+      // Hero count stays 1 while dwarf hero is aboard APC
+      expect(getSideHeroCounts(stApc, 'player').formalRacialHeroCount).toBe(1);
+      expect(canRecruitHero(stApc, 'player', 'hero-dwarf').allowed).toBe(false);
+
+      // Destroy APC in combat -> passengers eject via BFS, take 15% max HP (min 1 HP), marked acted
+      const loadedApc = { ...stApc.units.find((u) => u.id === 'd-apc')!, hp: 1 };
+      const orcEnemy = createGameUnit('e-orc', 'warrior', 'enemy', { col: 4, row: 1 }, { race: 'orc', hp: 40 });
+      const destroyRes = attackUnit(
+        { ...stApc, activeFaction: 'enemy', units: [loadedApc, orcEnemy] },
+        'e-orc',
+        'd-apc',
+        orcEnemy.weapons[0].id,
+        createFixedRng([0.01]),
+      );
+      expect(destroyRes.resolution?.defenderKilled).toBe(true);
+      const ej1 = destroyRes.state.units.find((u) => u.id === 'd-p1')!;
+      const ej2 = destroyRes.state.units.find((u) => u.id === 'd-p2')!;
+      const ej3 = destroyRes.state.units.find((u) => u.id === 'd-p3')!;
+      expect(ej1).toBeDefined();
+      expect(ej2).toBeDefined();
+      expect(ej3).toBeDefined();
+      expect(ej1.position).toEqual({ col: 3, row: 1 }); // original APC hex prioritized
+      expect(ej1.hp).toBe(Math.max(1, d1.hp - Math.round(d1.maxHp * 0.15)));
+      expect(ej2.hp).toBe(1); // min 1 HP floor
+      expect(ej3.hp).toBe(Math.max(1, d3.hp - Math.round(d3.maxHp * 0.15)));
+      for (const u of [ej1, ej2, ej3]) {
+        expect(u.movesLeft).toBe(0);
+        expect(u.hasMoved).toBe(true);
+        expect(u.hasAttacked).toBe(true);
+      }
+      expect(destroyRes.state.log.filter((l) => l.includes('迫離') && l.includes('15%'))).toHaveLength(3);
     });
   });
 });

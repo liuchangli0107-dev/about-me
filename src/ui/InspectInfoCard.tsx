@@ -120,6 +120,9 @@ interface InspectInfoCardProps {
   readonly onPromoteUnit?: (unitId: string) => void;
   readonly onSetCaravanRoute?: (unitId: string, toCastle: OffsetCoord) => void;
   readonly onClearCaravanRoute?: (unitId: string) => void;
+  readonly onAddCaravanRouteStop?: (unitId: string, stopCoord: OffsetCoord) => void;
+  readonly onRemoveCaravanRouteStop?: (unitId: string, stopIndex: number) => void;
+  readonly onToggleCaravanRouteLoop?: (unitId: string) => void;
   readonly onAssignCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
   readonly onUnloadCaravanEscort?: (caravanId: string, escortUnitId: string) => void;
   readonly onBoardAirship?: (airshipId: string, passengerUnitId: string) => void;
@@ -175,6 +178,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
   onPromoteUnit,
   onSetCaravanRoute,
   onClearCaravanRoute,
+  onAddCaravanRouteStop,
+  onRemoveCaravanRouteStop,
+  onToggleCaravanRouteLoop,
   onAssignCaravanEscort,
   onUnloadCaravanEscort,
   onBoardAirship,
@@ -580,12 +586,13 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               </span>
             )}
             {(unit.transportCapacity ?? 0) > 0 && (() => {
+              const isFlyingTransport = Boolean(unit.flying || unit.highAltitudeCapable);
               const emp = getAirshipEmpowerments(unit);
               const maxCap = Math.min(unit.transportCapacity ?? MAX_AIRSHIP_PASSENGERS, MAX_AIRSHIP_PASSENGERS);
               return (
                 <>
                   <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/45 text-[10px] font-mono">
-                    🚁 載員 {unit.passengers?.length ?? 0}/{maxCap}
+                    {isFlyingTransport ? '🚁' : '🚙'} 載員 {unit.passengers?.length ?? 0}/{maxCap}
                   </span>
                   {emp.hasEmergencyRepair && (
                     <span
@@ -973,6 +980,7 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               onUnloadAirshipPassenger ||
               onCastAirshipEmergencyRepair ||
               onCastAirshipHighAltitudeBombard) && (() => {
+              const isFlyingTransport = Boolean(unit.flying || unit.highAltitudeCapable);
               const passengers = unit.passengers ?? [];
               const maxCap = Math.min(unit.transportCapacity ?? MAX_AIRSHIP_PASSENGERS, MAX_AIRSHIP_PASSENGERS);
               const emp = getAirshipEmpowerments(unit);
@@ -980,12 +988,16 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               const boardable = state.units.filter(
                 (u) => canBoardAirship(state, unit.id, u.id).ok,
               );
-              const bombardTargets = getAirshipHighAltitudeBombardTargets(state, unit);
+              const bombardTargets = isFlyingTransport
+                ? getAirshipHighAltitudeBombardTargets(state, unit)
+                : [];
               const canRepairNow =
+                isFlyingTransport &&
                 emp.hasEmergencyRepair &&
                 emp.emergencyRepairCooldown === 0 &&
                 unit.hp < unit.maxHp;
               const canBombardNow =
+                isFlyingTransport &&
                 emp.hasHighAltitudeBombard &&
                 altitude === 'high' &&
                 emp.highAltitudeBombardCooldown === 0 &&
@@ -995,7 +1007,9 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                 <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-bold text-indigo-300">
-                      🚁 飛艇載員與賦能 {passengers.length}/{maxCap}（工程師修復 · 炸彈兵高空投射 · 遠程空戰）
+                      {isFlyingTransport
+                        ? `🚁 飛艇載員與賦能 ${passengers.length}/${maxCap}（工程師修復 · 炸彈兵高空投射 · 遠程空戰）`
+                        : `🚙 裝甲運兵車載員 ${passengers.length}/${maxCap}（MP 7 地面載具 · 遭擊毀迫離扣 15% 最大HP）`}
                     </span>
                   </div>
                   {passengers.length > 0 && (
@@ -1097,29 +1111,41 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
               );
             })()}
 
-          {/* Kodo Caravan Trade Route Controls */}
+          {/* Kodo Caravan Trade Route Controls (2-point & Multi-stop tradeRoute) */}
           {isOwn &&
             unit.isCaravan &&
             !isAiTurn &&
             state.winner === null &&
-            onSetCaravanRoute && (() => {
+            (onSetCaravanRoute || onAddCaravanRouteStop) && (() => {
               const routeTargets = getCaravanRouteTargets(state, unit);
               const activeRoute = unit.caravanRoute;
+              const multiRoute = unit.tradeRoute;
               return (
                 <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                     <span className="font-bold text-amber-300">
                       🗺️ 商隊自動交易路線（每次交易 +{CARAVAN_TRADE_XP_GAIN} XP）
                     </span>
-                    {activeRoute && onClearCaravanRoute && (
-                      <button
-                        type="button"
-                        onClick={() => onClearCaravanRoute(unit.id)}
-                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 text-[10px] font-semibold"
-                      >
-                        ✖ 取消路線
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1">
+                      {multiRoute && onToggleCaravanRouteLoop && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleCaravanRouteLoop(unit.id)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-900/70 text-indigo-200 border border-indigo-500/40 text-[10px] font-semibold"
+                        >
+                          {multiRoute.loop ? '🔁 循環中' : '➡️ 單程'}
+                        </button>
+                      )}
+                      {(activeRoute || multiRoute) && onClearCaravanRoute && (
+                        <button
+                          type="button"
+                          onClick={() => onClearCaravanRoute(unit.id)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 text-[10px] font-semibold"
+                        >
+                          ✖ 取消路線
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {activeRoute && (
                     <div className="text-[10px] font-mono text-emerald-300">
@@ -1127,17 +1153,68 @@ const InspectInfoCard: React.FC<InspectInfoCardProps> = ({
                       {' · '}目前前往 {activeRoute.heading === 'to' ? `(${activeRoute.toCastle.col},${activeRoute.toCastle.row})` : `(${activeRoute.fromCastle.col},${activeRoute.fromCastle.row})`}
                     </div>
                   )}
+                  {multiRoute && (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {multiRoute.stops.map((stop, idx) => (
+                          <span
+                            key={`${stop.col},${stop.row}-${idx}`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                              idx === multiRoute.currentIndex
+                                ? 'bg-amber-500/25 text-amber-200 border-amber-400/60 font-bold'
+                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                            }`}
+                          >
+                            <span>
+                              #{idx + 1} ({stop.col},{stop.row})
+                            </span>
+                            {onRemoveCaravanRouteStop && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveCaravanRouteStop(unit.id, idx)}
+                                className="text-rose-300 hover:text-rose-200 font-bold"
+                                title="移除此站點"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                      {multiRoute.paused && (
+                        <div className="text-[10px] text-amber-300 font-semibold">
+                          ⚠️ 路線已暫停：{multiRoute.pauseReason ?? '請檢查站點狀態'}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {routeTargets.length > 0 ? (
                     <div className="flex flex-wrap gap-1">
                       {routeTargets.slice(0, 4).map((rt) => (
-                        <button
+                        <span
                           key={`${rt.castleCoord.col},${rt.castleCoord.row}`}
-                          type="button"
-                          onClick={() => onSetCaravanRoute(unit.id, rt.castleCoord)}
-                          className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[10px] font-semibold transition-colors"
+                          className="inline-flex items-center gap-1"
                         >
-                          🐪 設路線 → {rt.label}（約+{rt.estimatedGold}G）
-                        </button>
+                          {onSetCaravanRoute && (
+                            <button
+                              type="button"
+                              onClick={() => onSetCaravanRoute(unit.id, rt.castleCoord)}
+                              className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[10px] font-semibold transition-colors"
+                            >
+                              🐪 往返 → {rt.label}（約+{rt.estimatedGold}G）
+                            </button>
+                          )}
+                          {onAddCaravanRouteStop && (
+                            <button
+                              type="button"
+                              onClick={() => onAddCaravanRouteStop(unit.id, rt.castleCoord)}
+                              className="px-1.5 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-500/40 text-[10px] font-semibold transition-colors"
+                              title={`將 ${rt.label} 加入多點貿易路線`}
+                            >
+                              ＋多點站
+                            </button>
+                          )}
+                        </span>
                       ))}
                     </div>
                   ) : (

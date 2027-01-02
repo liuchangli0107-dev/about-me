@@ -360,6 +360,27 @@ function validateGameState(raw: unknown): raw is GameState {
     ) {
       return false;
     }
+    if (u.tradeRoute !== undefined) {
+      if (
+        !isRecord(u.tradeRoute) ||
+        !Array.isArray(u.tradeRoute.stops) ||
+        typeof u.tradeRoute.currentIndex !== 'number' ||
+        !Number.isFinite(u.tradeRoute.currentIndex) ||
+        typeof u.tradeRoute.loop !== 'boolean'
+      ) {
+        return false;
+      }
+      for (const stop of u.tradeRoute.stops) {
+        if (
+          !isRecord(stop) ||
+          typeof stop.col !== 'number' ||
+          typeof stop.row !== 'number' ||
+          !isInBounds({ col: stop.col, row: stop.row }, bounds)
+        ) {
+          return false;
+        }
+      }
+    }
   }
 
   // Validate optional fallenUnits array (backward-compatible with older v1 saves)
@@ -429,6 +450,30 @@ function validateGameState(raw: unknown): raw is GameState {
       ) {
         return false;
       }
+    }
+  }
+
+  // Validate optional diplomaticGiftCooldownUntil & caravanTradeFriendlinessTurn (backward-compatible with older saves)
+  if (raw.diplomaticGiftCooldownUntil !== undefined) {
+    if (!isRecordOrEmptyArray(raw.diplomaticGiftCooldownUntil)) return false;
+    if (
+      isRecord(raw.diplomaticGiftCooldownUntil) &&
+      !Object.values(raw.diplomaticGiftCooldownUntil).every(
+        (val) => typeof val === 'number' && Number.isFinite(val),
+      )
+    ) {
+      return false;
+    }
+  }
+  if (raw.caravanTradeFriendlinessTurn !== undefined) {
+    if (!isRecordOrEmptyArray(raw.caravanTradeFriendlinessTurn)) return false;
+    if (
+      isRecord(raw.caravanTradeFriendlinessTurn) &&
+      !Object.values(raw.caravanTradeFriendlinessTurn).every(
+        (val) => typeof val === 'number' && Number.isFinite(val),
+      )
+    ) {
+      return false;
     }
   }
 
@@ -537,6 +582,20 @@ export function parseGameSave(rawJson: string): ParseSaveResult {
     nestPactCooldownUntil: isRecord(state.nestPactCooldownUntil)
       ? (state.nestPactCooldownUntil as GameState['nestPactCooldownUntil'])
       : {},
+    ...(state.diplomaticGiftCooldownUntil !== undefined
+      ? {
+          diplomaticGiftCooldownUntil: normalizeRecord<number>(
+            state.diplomaticGiftCooldownUntil,
+          ) as GameState['diplomaticGiftCooldownUntil'],
+        }
+      : {}),
+    ...(state.caravanTradeFriendlinessTurn !== undefined
+      ? {
+          caravanTradeFriendlinessTurn: normalizeRecord<number>(
+            state.caravanTradeFriendlinessTurn,
+          ) as GameState['caravanTradeFriendlinessTurn'],
+        }
+      : {}),
     ...(state.hoggerSpawned !== undefined
       ? { hoggerSpawned: Boolean(state.hoggerSpawned) }
       : {}),

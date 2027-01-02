@@ -206,6 +206,53 @@ describe('Save/Load serialization and validation', () => {
       expect(loadedLegacyZep.passengers ?? []).toEqual([]);
       expect(loadedLegacyZep.airshipSkillCooldowns).toBeUndefined();
     }
+
+    // Diplomatic gift cooldown, caravan trade friendliness cap, trade-airship/APC passengers & multi-stop tradeRoute round-trip + legacy compatibility
+    const apcPassenger = createGameUnit('apc-p1', 'hero-dwarf', 'player', { col: 1, row: 1 }, { race: 'dwarf' });
+    const armoredApc = createGameUnit('apc-1', 'armored-apc', 'player', { col: 3, row: 2 }, {
+      race: 'dwarf',
+      passengers: [apcPassenger],
+    });
+    const routedCaravan = {
+      ...createGameUnit('car-multi', 'kodo-caravan', 'player', { col: 2, row: 2 }, { race: 'goblin' }),
+      tradeRoute: {
+        stops: [{ col: 1, row: 1 }, { col: 3, row: 3 }, { col: 5, row: 5 }],
+        currentIndex: 1,
+        loop: true,
+      },
+    };
+    const giftState = {
+      ...base,
+      units: [...base.units, routedCaravan, armoredApc],
+      diplomaticGiftCooldownUntil: { 'player->enemy': 5 },
+      caravanTradeFriendlinessTurn: { 'player->enemy@1': 30 },
+    };
+    const giftRaw = serializeGameSave(giftState, true);
+    const giftParsed = parseGameSave(giftRaw);
+    expect(giftParsed.ok).toBe(true);
+    if (giftParsed.ok) {
+      expect(giftParsed.payload.state.diplomaticGiftCooldownUntil).toEqual({ 'player->enemy': 5 });
+      expect(giftParsed.payload.state.caravanTradeFriendlinessTurn).toEqual({ 'player->enemy@1': 30 });
+      const loadedCar = giftParsed.payload.state.units.find((u) => u.id === 'car-multi')!;
+      expect(loadedCar.tradeRoute?.stops).toHaveLength(3);
+      expect(loadedCar.tradeRoute?.loop).toBe(true);
+      const loadedApc = giftParsed.payload.state.units.find((u) => u.id === 'apc-1')!;
+      expect(loadedApc.transportCapacity).toBe(3);
+      expect(loadedApc.passengers).toHaveLength(1);
+      expect(loadedApc.passengers![0].isHero).toBe(true);
+    }
+    const legacyGiftObj = JSON.parse(giftRaw);
+    delete legacyGiftObj.state.diplomaticGiftCooldownUntil;
+    delete legacyGiftObj.state.caravanTradeFriendlinessTurn;
+    const rawCar = legacyGiftObj.state.units.find((u: { id: string }) => u.id === 'car-multi');
+    delete rawCar.tradeRoute;
+    const legacyGiftParsed = parseGameSave(JSON.stringify(legacyGiftObj));
+    expect(legacyGiftParsed.ok).toBe(true);
+    if (legacyGiftParsed.ok) {
+      expect(legacyGiftParsed.payload.state.diplomaticGiftCooldownUntil).toBeUndefined();
+      expect(legacyGiftParsed.payload.state.caravanTradeFriendlinessTurn).toBeUndefined();
+      expect(legacyGiftParsed.payload.state.units.find((u) => u.id === 'car-multi')?.tradeRoute).toBeUndefined();
+    }
   });
 
   it('preserves dragonRiderFeudTriggered on round-trip and defaults legacy saves to false', () => {
